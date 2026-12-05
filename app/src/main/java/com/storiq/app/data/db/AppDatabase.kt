@@ -1,0 +1,90 @@
+package com.storiq.app.data.db
+
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+@Entity(tableName = "cleanup_history")
+data class CleanupHistoryEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val timestampMillis: Long,
+  val itemsCount: Int,
+  val bytesFreed: Long,
+  val description: String
+)
+
+/**
+ * Per-file analysis cache so re-scans only analyse new or modified media.
+ * Keyed by content URI; invalidated when size or modification time changes.
+ */
+@Entity(tableName = "analysis_cache")
+data class AnalysisCacheEntity(
+  @PrimaryKey val uri: String,
+  val sizeBytes: Long,
+  val dateModified: Long,
+  val contentHash: String? = null,
+  val dHash: Long? = null,
+  val sharpness: Double? = null,
+  val brightness: Double? = null
+)
+
+@Dao
+interface CleanupHistoryDao {
+  @Query("SELECT * FROM cleanup_history ORDER BY timestampMillis DESC")
+  fun observeAll(): Flow<List<CleanupHistoryEntity>>
+
+  @Insert
+  suspend fun insert(entry: CleanupHistoryEntity)
+
+  @Query("DELETE FROM cleanup_history")
+  suspend fun clear()
+}
+
+@Dao
+interface AnalysisCacheDao {
+  @Query("SELECT * FROM analysis_cache")
+  suspend fun all(): List<AnalysisCacheEntity>
+
+  @Upsert
+  suspend fun upsertAll(entries: List<AnalysisCacheEntity>)
+
+  @Query("DELETE FROM analysis_cache WHERE uri IN (:uris)")
+  suspend fun deleteByUris(uris: List<String>)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(entry: AnalysisCacheEntity)
+}
+
+@Database(
+  entities = [CleanupHistoryEntity::class, AnalysisCacheEntity::class],
+  version = 2,
+  exportSchema = true
+)
+abstract class AppDatabase : RoomDatabase() {
+  abstract fun historyDao(): CleanupHistoryDao
+  abstract fun analysisCacheDao(): AnalysisCacheDao
+
+  companion object {
+    /** v2 adds per-photo brightness for dark / pocket-shot detection. Keeps cleanup history intact. */
+    val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN brightness REAL")
+      }
+    }
+
+    fun build(context: Context): AppDatabase =
+      Room.databaseBuilder(context, AppDatabase::class.java, "storiq.db")
+        .addMigrations(MIGRATION_1_2)
+        .fallbackToDestructiveMigration(dropAllTables = true)
+        .build()
+  }
+}

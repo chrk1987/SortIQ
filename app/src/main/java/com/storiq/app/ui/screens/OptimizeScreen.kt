@@ -1,0 +1,271 @@
+package com.storiq.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.storiq.app.data.AppSettings
+import com.storiq.app.data.CompressionLevel
+import com.storiq.app.data.FileItem
+import com.storiq.app.data.Formatters
+import com.storiq.app.data.OptimizeProgress
+import com.storiq.app.data.OutputImageFormat
+import com.storiq.app.ui.theme.categoryAccent
+import com.storiq.app.ui.theme.categoryContainer
+
+private enum class OptimizeTab(val title: String) { PHOTOS("Photos"), PNG("PNG"), VIDEOS("Videos") }
+
+@Composable
+fun OptimizeScreen(
+  items: List<FileItem>,
+  settings: AppSettings,
+  progress: OptimizeProgress?,
+  hasScanned: Boolean,
+  estimate: (FileItem) -> Long,
+  onToggle: (String) -> Unit,
+  onSelectAll: (videos: Boolean, select: Boolean, onlyPng: Boolean) -> Unit,
+  onPhotoLevel: (CompressionLevel) -> Unit,
+  onVideoLevel: (CompressionLevel) -> Unit,
+  onFormat: (OutputImageFormat) -> Unit,
+  onDeleteOriginals: (Boolean) -> Unit,
+  onStart: () -> Unit,
+  onCancel: () -> Unit
+) {
+  var tab by rememberSaveable { mutableStateOf(OptimizeTab.PHOTOS) }
+  val photos = items.filter { it.isImage && it.mimeType != "image/png" }
+  val pngs = items.filter { it.mimeType == "image/png" }
+  val videos = items.filter { it.isVideo }
+  val list = when (tab) {
+    OptimizeTab.PHOTOS -> photos
+    OptimizeTab.PNG -> pngs
+    OptimizeTab.VIDEOS -> videos
+  }
+  val selected = items.filter { it.isSelected }
+  val selectedSaving = selected.sumOf(estimate)
+  val totalSaving = items.sumOf(estimate)
+
+  Box(Modifier.fillMaxSize()) {
+    LazyColumn(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(horizontal = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      item {
+        Column(Modifier.padding(top = 8.dp, start = 4.dp)) {
+          Text("Optimize & Compress", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+          Text(
+            "Shrink photos & videos and keep them, instead of deleting.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+      }
+
+      // Savings summary
+      item {
+        Card(
+          shape = RoundedCornerShape(14.dp),
+          colors = CardDefaults.cardColors(containerColor = categoryContainer()),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Compress, null, tint = categoryAccent(), modifier = Modifier.size(28.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+              Text(
+                if (hasScanned) "Up to ${Formatters.size(totalSaving)} can be saved" else "Run a scan from Home first",
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp
+              )
+              Text(
+                "${photos.size} photos · ${pngs.size} PNGs · ${videos.size} videos at current settings",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+          }
+        }
+      }
+
+      // Quality settings
+      item {
+        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+          Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Quality", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            SegmentedPicker("Photos", CompressionLevel.entries, settings.photoLevel, { it.displayName }, onPhotoLevel)
+            SegmentedPicker("Videos", CompressionLevel.entries, settings.videoLevel, { it.displayName }, onVideoLevel)
+            SegmentedPicker("Format", OutputImageFormat.entries, settings.imageFormat, { if (it == OutputImageFormat.WEBP) "WebP" else "JPEG" }, onFormat)
+            Text(
+              settings.imageFormat.displayName + " · " + settings.photoLevel.description,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onDeleteOriginals(!settings.deleteOriginalsAfterCompress) },
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Column(Modifier.weight(1f)) {
+                Text("Delete originals after compressing", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                  "Off: the compressed copy is saved to Pictures/StorIQ or Movies/StorIQ next to the original.",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+              }
+              com.storiq.app.ui.components.AppSwitch(checked = settings.deleteOriginalsAfterCompress, onCheckedChange = onDeleteOriginals)
+            }
+          }
+        }
+      }
+
+      // Tabs
+      item {
+        TabRow(selectedTabIndex = tab.ordinal, modifier = Modifier.fillMaxWidth()) {
+          OptimizeTab.entries.forEach { t ->
+            val n = when (t) { OptimizeTab.PHOTOS -> photos.size; OptimizeTab.PNG -> pngs.size; OptimizeTab.VIDEOS -> videos.size }
+            Tab(
+              selected = tab == t,
+              onClick = { tab = t },
+              selectedContentColor = MaterialTheme.colorScheme.primary,
+              unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+              text = { Text(if (n > 0) "${t.title} ($n)" else t.title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp) }
+            )
+          }
+        }
+      }
+
+      if (list.isNotEmpty()) {
+        item {
+          SelectAllRow(
+            label = when (tab) {
+              OptimizeTab.PHOTOS -> "Photos over 1.5 MB"
+              OptimizeTab.PNG -> "PNG images (often screenshots) convert very well"
+              OptimizeTab.VIDEOS -> "Videos over 30 MB · re-encoded to H.264"
+            },
+            allSelected = list.all { it.isSelected },
+            onSelectAll = { onSelectAll(tab == OptimizeTab.VIDEOS, it, tab == OptimizeTab.PNG) }
+          )
+        }
+      } else {
+        item {
+          Text(
+            if (hasScanned) "Nothing to optimise here." else "Scan your storage to find files to compress.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(12.dp)
+          )
+        }
+      }
+
+      items(list, key = { it.id }) { f -> OptimizeRow(f, estimate(f), onToggle) }
+
+      item { Spacer(Modifier.height(if (selected.isNotEmpty()) 64.dp else 8.dp)) }
+    }
+
+    if (selected.isNotEmpty()) {
+      Surface(
+        tonalElevation = 6.dp,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .fillMaxWidth()
+          .padding(10.dp)
+      ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+          Column(Modifier.weight(1f)) {
+            Text("${selected.size} selected", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            Text("Saves about ${Formatters.size(selectedSaving)}", fontSize = 10.sp)
+          }
+          Button(onClick = onStart, shape = RoundedCornerShape(8.dp)) { Text("Compress", fontSize = 12.sp) }
+        }
+      }
+    }
+
+    if (progress != null) {
+      AlertDialog(
+        onDismissRequest = {},
+        icon = { Icon(Icons.Default.Compress, null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("Compressing ${progress.done + 1} of ${progress.total}") },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LinearProgressIndicator(progress = { progress.fraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+            Text(progress.label, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            Text("Videos take a while. Keep StorIQ open.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        },
+        confirmButton = { TextButton(onClick = onCancel) { Text("Stop") } }
+      )
+    }
+  }
+}
+
+/** Label + full-width segmented control; compact height so rows sit close together. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T> SegmentedPicker(label: String, options: List<T>, current: T, name: (T) -> String, onPick: (T) -> Unit) {
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Text(label, modifier = Modifier.width(60.dp), style = MaterialTheme.typography.bodySmall)
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1f).height(36.dp)) {
+      options.forEachIndexed { i, opt ->
+        SegmentedButton(
+          selected = opt == current,
+          onClick = { onPick(opt) },
+          shape = SegmentedButtonDefaults.itemShape(index = i, count = options.size),
+          icon = {},
+          label = { Text(name(opt), fontSize = 12.sp, maxLines = 1) }
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun OptimizeRow(file: FileItem, saving: Long, onToggle: (String) -> Unit) {
+  Card(
+    shape = RoundedCornerShape(12.dp),
+    border = if (file.isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { onToggle(file.id) }
+  ) {
+    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+      Box(
+        Modifier
+          .size(52.dp)
+          .clip(RoundedCornerShape(8.dp))
+          .background(MaterialTheme.colorScheme.surfaceVariant)
+      ) { FileThumbnail(file, Modifier.fillMaxSize()) }
+      Spacer(Modifier.width(10.dp))
+      Column(Modifier.weight(1f)) {
+        Text(file.title, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+          listOf(file.fileSize, file.resolution, file.duration).filter { it.isNotBlank() }.joinToString(" · "),
+          fontSize = 10.sp,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text("≈ saves ${Formatters.size(saving)}", fontSize = 10.sp, color = categoryAccent(), fontWeight = FontWeight.SemiBold)
+      }
+      Checkbox(checked = file.isSelected, onCheckedChange = { onToggle(file.id) })
+    }
+  }
+}

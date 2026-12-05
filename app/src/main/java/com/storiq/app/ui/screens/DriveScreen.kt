@@ -1,0 +1,270 @@
+package com.storiq.app.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.storiq.app.data.FileCategory
+import com.storiq.app.data.Formatters
+import com.storiq.app.data.drive.DriveEvent
+import com.storiq.app.data.drive.DriveViewModel
+import com.storiq.app.ui.theme.ServiceColors
+
+private val DRIVE_TABS = listOf(
+  "Duplicates" to FileCategory.DUPLICATE,
+  "Large videos" to FileCategory.LARGE_VIDEO,
+  "Large photos" to FileCategory.LARGE_PHOTO,
+  "Screenshots" to FileCategory.SCREENSHOT,
+  "Short clips" to FileCategory.SHORT_VIDEO
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DriveScreen(
+  moveToTrash: Boolean,
+  onBack: () -> Unit,
+  vm: DriveViewModel = viewModel()
+) {
+  val state by vm.state.collectAsStateWithLifecycle()
+  val snackbar = remember { SnackbarHostState() }
+  var tab by rememberSaveable { mutableIntStateOf(0) }
+  var confirm by remember { mutableStateOf(false) }
+  var preview by remember { mutableStateOf<com.storiq.app.data.FileItem?>(null) }
+
+  val authLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+    vm.onAuthorizationResult(it.data)
+  }
+  LaunchedEffect(Unit) {
+    vm.uiEvents.collect { e ->
+      when (e) {
+        is DriveEvent.Authorize -> authLauncher.launch(IntentSenderRequest.Builder(e.sender).build())
+        is DriveEvent.Message -> snackbar.showSnackbar(e.text)
+      }
+    }
+  }
+  // Re-scan silently when opening the screen if the account was linked before.
+  LaunchedEffect(state.linked) { if (state.linked && !state.scanned && !state.busy) vm.scan() }
+
+  BackHandler { onBack() }
+
+  val category = DRIVE_TABS[tab].second
+  val list = state.items.filter { it.category == category }
+  val selected = state.items.filter { it.isSelected }
+
+  CompositionLocalProvider(LocalDriveToken provides vm.currentToken()) {
+    Scaffold(
+      snackbarHost = { SnackbarHost(snackbar) },
+      topBar = {
+        TopAppBar(
+          title = { Text("Google Drive Cleanup", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+          navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+          actions = {
+            if (state.linked) {
+              IconButton(onClick = { vm.scan() }, enabled = !state.busy) { Icon(Icons.Default.Refresh, "Rescan") }
+            }
+          }
+        )
+      }
+    ) { pad ->
+      Box(Modifier.padding(pad).fillMaxSize()) {
+        LazyColumn(
+          modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          item { QuotaCard(state, onLink = { vm.link() }, onUnlink = { vm.unlink() }, onEmptyTrash = { vm.emptyTrash() }) }
+
+          if (state.busy) {
+            item {
+              Column(Modifier.fillMaxWidth().padding(8.dp)) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Text(state.progress, style = MaterialTheme.typography.bodySmall)
+              }
+            }
+          }
+          state.error?.let { err ->
+            item {
+              Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                Text(err, Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+              }
+            }
+          }
+
+          if (state.scanned) {
+            item {
+              ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
+                DRIVE_TABS.forEachIndexed { i, (title, cat) ->
+                  val n = state.items.count { it.category == cat }
+                  Tab(selected = tab == i, onClick = { tab = i }, text = { Text(if (n > 0) "$title ($n)" else title, fontSize = 12.sp) })
+                }
+              }
+            }
+            if (list.isEmpty()) {
+              item {
+                Text("Nothing here. Your Drive is tidy.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+              }
+            } else {
+              item {
+                SelectAllRow(
+                  label = category.selectAllHint,
+                  allSelected = list.filter { !it.isOriginal }.all { it.isSelected },
+                  onSelectAll = { vm.selectAll(category, it) }
+                )
+              }
+              items(list, key = { it.id }) { f ->
+                PhotoFileCard(file = f, onToggle = { vm.toggle(f.id) }, onPreview = { preview = f })
+              }
+            }
+          }
+          item { Spacer(Modifier.height(if (selected.isNotEmpty()) 64.dp else 12.dp)) }
+        }
+
+        if (selected.isNotEmpty()) {
+          Surface(
+            tonalElevation = 6.dp,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp)
+          ) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+              Column(Modifier.weight(1f)) {
+                Text("${selected.size} selected on Drive", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text("Frees ${Formatters.size(selected.sumOf { it.fileSizeBytes })} of quota", fontSize = 10.sp)
+              }
+              Button(onClick = { confirm = true }, enabled = !state.busy, shape = RoundedCornerShape(8.dp)) { Text("Clean", fontSize = 12.sp) }
+            }
+          }
+        }
+      }
+    }
+
+    preview?.let { p ->
+      AlertDialog(
+        onDismissRequest = { preview = null },
+        title = { Text(p.title, maxLines = 2) },
+        text = {
+          Column {
+            Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(10.dp))) { FileThumbnail(p, Modifier.fillMaxSize()) }
+            Spacer(Modifier.height(8.dp))
+            Text(listOf(p.fileSize, p.resolution, p.date, p.groupTag).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 12.sp)
+          }
+        },
+        confirmButton = {
+          TextButton(onClick = { vm.toggle(p.id); preview = null }) { Text(if (p.isSelected) "Unselect" else "Select to clean") }
+        },
+        dismissButton = { TextButton(onClick = { preview = null }) { Text("Close") } }
+      )
+    }
+
+    if (confirm) {
+      AlertDialog(
+        onDismissRequest = { confirm = false },
+        icon = { Icon(Icons.Default.CloudOff, null, tint = MaterialTheme.colorScheme.error) },
+        title = { Text("Clean ${selected.size} files from Drive?") },
+        text = {
+          Text(
+            if (moveToTrash) "They'll move to your Google Drive trash (recoverable for 30 days). Quota is freed once the trash is emptied."
+            else "They'll be permanently deleted from Google Drive and can't be recovered."
+          )
+        },
+        confirmButton = {
+          Button(
+            onClick = { confirm = false; vm.removeSelected(permanently = !moveToTrash) },
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+          ) { Text(if (moveToTrash) "Move to Drive trash" else "Delete permanently") }
+        },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+      )
+    }
+  }
+}
+
+@Composable
+private fun QuotaCard(
+  state: com.storiq.app.data.drive.DriveUiState,
+  onLink: () -> Unit,
+  onUnlink: () -> Unit,
+  onEmptyTrash: () -> Unit
+) {
+  Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.padding(12.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Surface(shape = RoundedCornerShape(8.dp), color = ServiceColors.GoogleDrive.copy(alpha = 0.15f), modifier = Modifier.size(38.dp)) {
+          Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.CloudQueue, null, tint = ServiceColors.GoogleDrive) }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+          Text("Google Drive", fontWeight = FontWeight.Bold)
+          Text(
+            when {
+              state.quota != null -> state.quota.email.ifBlank { "Linked" }
+              state.linked -> "Linked"
+              else -> "Not linked"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+        if (state.linked) {
+          TextButton(onClick = onUnlink) { Text("Unlink") }
+        } else {
+          Button(onClick = onLink, enabled = !state.busy, colors = ButtonDefaults.buttonColors(containerColor = ServiceColors.GoogleDrive)) {
+            Text("Link Drive")
+          }
+        }
+      }
+      state.quota?.let { q ->
+        Spacer(Modifier.height(10.dp))
+        if (q.limitBytes > 0) {
+          LinearProgressIndicator(
+            progress = { (q.usedBytes.toFloat() / q.limitBytes).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+            color = ServiceColors.GoogleDrive
+          )
+          Spacer(Modifier.height(4.dp))
+          Text("${Formatters.gb(q.usedBytes)} of ${Formatters.gb(q.limitBytes)} used (shared with Gmail & Photos)", fontSize = 11.sp)
+        } else {
+          Text("${Formatters.gb(q.usedBytes)} used (unlimited plan)", fontSize = 11.sp)
+        }
+        Text(
+          "${state.photoCount} photos & ${state.videoCount} videos on Drive · ${Formatters.size(state.mediaBytes)}",
+          fontSize = 11.sp,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (q.trashBytes > 0) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Drive trash holds ${Formatters.size(q.trashBytes)}", fontSize = 11.sp, modifier = Modifier.weight(1f))
+            TextButton(onClick = onEmptyTrash, enabled = !state.busy) { Text("Empty trash", fontSize = 12.sp) }
+          }
+        }
+      }
+      if (!state.linked) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+          "StorIQ reads your Drive's photo and video list to find exact duplicates (using Drive's own checksums), large videos and screenshots. " +
+            "Files are only removed when you confirm. Google Photos isn't included, because Google no longer allows apps to manage your Photos library.",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+      }
+    }
+  }
+}

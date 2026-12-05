@@ -1,0 +1,446 @@
+package com.storiq.app.data
+
+import android.app.Application
+import android.app.LocaleManager
+import android.content.IntentSender
+import android.os.Build
+import android.os.LocaleList
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.storiq.app.StorIQApp
+import com.storiq.app.data.db.CleanupHistoryEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+sealed interface UiEvent {
+  data class ConfirmWithSystem(val sender: IntentSender) : UiEvent
+  data class Message(val text: String) : UiEvent
+}
+
+class StorIQViewModel(app: Application) : AndroidViewModel(app) {
+
+  private val deps = app as StorIQApp
+  private val scanner = deps.scanner
+  private val deleter = deps.deleter
+  private val settingsRepo = deps.settings
+  private val historyDao = deps.database.historyDao()
+  private val optimizer = deps.optimizer
+
+  private val _storageSummary = MutableStateFlow(StorageSummary())
+  val storageSummary: StateFlow<StorageSummary> = _storageSummary.asStateFlow()
+
+  private val _files = MutableStateFlow<List<FileItem>>(emptyList())
+  val files: StateFlow<List<FileItem>> = _files.asStateFlow()
+
+  val cleanupHistory: StateFlow<List<CleanupHistoryEntry>> = historyDao.observeAll()
+    .map { list ->
+      list.map {
+        CleanupHistoryEntry(
+          id = it.id.toString(),
+          timestamp = Formatters.dateTime(it.timestampMillis),
+          itemsCount = it.itemsCount,
+          spaceFreed = Formatters.size(it.bytesFreed),
+          description = it.description
+        )
+      }
+    }
+    .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+  private val _optimizable = MutableStateFlow<List<FileItem>>(emptyList())
+  val optimizable: StateFlow<List<FileItem>> = _optimizable.asStateFlow()
+
+  private val _optimizeProgress = MutableStateFlow<OptimizeProgress?>(null)
+  val optimizeProgress: StateFlow<OptimizeProgress?> = _optimizeProgress.asStateFlow()
+  private var optimizeJob: Job? = null
+
+  private val _isScanning = MutableStateFlow(false)
+  val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+  private val _scanProgress = MutableStateFlow(ScanProgress("", 0f))
+  val scanProgress: StateFlow<ScanProgress> = _scanProgress.asStateFlow()
+
+  private val _isDeleting = MutableStateFlow(false)
+  val isDeleting: StateFlow<Boolean> = _isDeleting.asStateFlow()
+
+  private val _mediaAccess = MutableStateFlow(scanner.mediaAccessLevel())
+  val mediaAccess: StateFlow<MediaAccess> = _mediaAccess.asStateFlow()
+
+  private val _allFilesAccess = MutableStateFlow(scanner.hasAllFilesAccess())
+  val allFilesAccess: StateFlow<Boolean> = _allFilesAccess.asStateFlow()
+
+  private val _volumes = MutableStateFlow<List<StorageVolumeInfo>>(emptyList())
+  val volumes: StateFlow<List<StorageVolumeInfo>> = _volumes.asStateFlow()
+
+  val settings: StateFlow<AppSettings> = settingsRepo.settings
+    .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+  private val events = Channel<UiEvent>(Channel.BUFFERED)
+  val uiEvents = events.receiveAsFlow()
+
+  private var scanJob: Job? = null
+  private var pendingCleanup: List<FileItem> = emptyList()
+  private var pendingTrash = false
+
+  // Live update when an SD card / USB OTG drive is inserted or removed (Android 11+).
+  private val volumeCallback: Any? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      object : android.os.storage.StorageManager.StorageVolumeCallback() {
+        override fun onStateChanged(volume: android.os.storage.StorageVolume) {
+          refreshDeviceStorage()
+          if (volume.state == android.os.Environment.MEDIA_MOUNTED && _mediaAccess.value != MediaAccess.NONE) startScan()
+        }
+      }
+    } else null
+
+  init {
+    refreshDeviceStorage()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      runCatching {
+        app.getSystemService(android.os.storage.StorageManager::class.java).registerStorageVolumeCallback(
+          app.mainExecutor, volumeCallback as android.os.storage.StorageManager.StorageVolumeCallback
+        )
+      }
+    }
+  }
+
+  override fun onCleared() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      runCatching {
+        getApplication<Application>().getSystemService(android.os.storage.StorageManager::class.java)
+          .unregisterStorageVolumeCallback(volumeCallback as android.os.storage.StorageManager.StorageVolumeCallback)
+      }
+    }
+    super.onCleared()
+  }
+
+  // ---------------------------------------------------------------- permissions & storage
+
+  /** Call on resume / after permission dialogs. Starts the first scan automatically once access is granted. */
+  fun onPermissionsChanged() {
+    val before = _mediaAccess.value
+    val beforeFiles = _allFilesAccess.value
+    _mediaAccess.value = scanner.mediaAccessLevel()
+    _allFilesAccess.value = scanner.hasAllFilesAccess()
+    refreshDeviceStorage()
+    val gainedAccess = before != _mediaAccess.value || beforeFiles != _allFilesAccess.value
+    if (_mediaAccess.value != MediaAccess.NONE && (!_storageSummary.value.hasScanned || gainedAccess)) {
+      startScan()
+    }
+  }
+
+  fun refreshDeviceStorage() {
+    viewModelScope.launch(Dispatchers.IO) {
+      val (total, free) = scanner.deviceStorage()
+      _storageSummary.update { it.copy(totalBytes = total, freeBytes = free) }
+      _volumes.value = scanner.storageVolumes()
+    }
+  }
+
+  // ---------------------------------------------------------------- scanning
+
+  fun startScan() {
+    if (_mediaAccess.value == MediaAccess.NONE || scanJob?.isActive == true) return
+    scanJob = viewModelScope.launch {
+      _isScanning.value = true
+      try {
+        val previousSelection = _files.value.filter { it.isSelected }.map { it.id }.toSet()
+        val result = scanner.scan { _scanProgress.value = it }
+        _files.value = result.files.map { if (it.id in previousSelection) it.copy(isSelected = true) else it }
+        val previousOpt = _optimizable.value.filter { it.isSelected }.map { it.id }.toSet()
+        _optimizable.value = result.optimizable.map { if (it.id in previousOpt) it.copy(isSelected = true) else it }
+        _storageSummary.value = result.summary
+        _volumes.value = withContext(Dispatchers.IO) { scanner.storageVolumes() }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.e(TAG, "Scan failed", e)
+        events.send(UiEvent.Message("Scan failed: ${e.localizedMessage ?: "unknown error"}"))
+      } finally {
+        _isScanning.value = false
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- selection
+
+  fun toggleFileSelection(fileId: String) {
+    _files.update { list -> list.map { if (it.id == fileId) it.copy(isSelected = !it.isSelected) else it } }
+  }
+
+  fun selectAllInCategory(category: FileCategory, select: Boolean) {
+    _files.update { list ->
+      list.map { if (it.category == category && !(select && it.isOriginal)) it.copy(isSelected = select) else it }
+    }
+  }
+
+  fun clearSelection() {
+    _files.update { list -> list.map { if (it.isSelected) it.copy(isSelected = false) else it } }
+  }
+
+  /** Selects only items that are safe to remove (duplicate copies, weaker similar shots, clearly blurry, old screenshots, installers). */
+  fun applyAiPlan(): Long {
+    var total = 0L
+    _files.update { list ->
+      list.map { item ->
+        val select = StorageScanner.isSafeSuggestion(item)
+        if (select) total += item.fileSizeBytes
+        item.copy(isSelected = select)
+      }
+    }
+    return total
+  }
+
+  /** Human-readable breakdown of what the safe plan contains, used for the AI assistant and its offline fallback. */
+  fun planBreakdown(): List<Triple<String, Int, Long>> {
+    val safe = _files.value.filter { StorageScanner.isSafeSuggestion(it) }
+    fun row(label: String, cat: FileCategory) =
+      safe.filter { it.category == cat }.let { Triple(label, it.size, it.sumOf { f -> f.fileSizeBytes }) }
+    return listOf(
+      row("Duplicate copies", FileCategory.DUPLICATE),
+      row("Weaker similar / burst shots", FileCategory.SIMILAR),
+      row("Clearly blurry photos", FileCategory.BLURRY),
+      row("Screenshots older than 30 days", FileCategory.SCREENSHOT),
+      row("Installers & incomplete downloads", FileCategory.DOWNLOADS_CACHE)
+    ).filter { it.second > 0 }
+  }
+
+  fun storageContextForAi(): String {
+    val s = _storageSummary.value
+    val f = _files.value
+    fun cat(c: FileCategory) = f.filter { it.category == c }.let { "${it.size} files (${Formatters.size(it.sumOf { x -> x.fileSizeBytes })})" }
+    return buildString {
+      append("Device storage: ${Formatters.gb(s.usedBytes)} used of ${Formatters.gb(s.totalBytes)}, ${Formatters.gb(s.freeBytes)} free. ")
+      append("Photos: ${s.photosCount} (${Formatters.size(s.photosBytes)}). Videos: ${s.videosCount} (${Formatters.size(s.videosBytes)}). ")
+      append("Duplicates: ${cat(FileCategory.DUPLICATE)}. Similar: ${cat(FileCategory.SIMILAR)}. Blurry: ${cat(FileCategory.BLURRY)}. ")
+      append("Screenshots: ${cat(FileCategory.SCREENSHOT)}. Large videos: ${cat(FileCategory.LARGE_VIDEO)}. ")
+      append("WhatsApp media: ${cat(FileCategory.WHATSAPP_MEDIA)}. Downloads/installers: ${cat(FileCategory.DOWNLOADS_CACHE)}. ")
+      append("Safe reclaimable total: ${Formatters.size(s.potentialCleanupBytes)}.")
+    }
+  }
+
+  // ---------------------------------------------------------------- deletion
+
+  fun setMoveToTrash(trash: Boolean) = viewModelScope.launch { settingsRepo.setMoveToTrash(trash) }
+
+  fun executeCleanup(selectedIds: List<String>) {
+    executeCleanupItems(_files.value.filter { it.id in selectedIds })
+  }
+
+  private fun executeCleanupItems(items: List<FileItem>) {
+    if (items.isEmpty() || _isDeleting.value) return
+    val trash = settings.value.moveToTrash && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    viewModelScope.launch {
+      _isDeleting.value = true
+      try {
+        val sender = withContext(Dispatchers.IO) { deleter.systemRequest(items, trash) }
+        if (sender != null) {
+          pendingCleanup = items
+          pendingTrash = trash
+          events.send(UiEvent.ConfirmWithSystem(sender))
+          return@launch // finished in onSystemDeleteResult
+        }
+        val removed = withContext(Dispatchers.IO) { deleter.deleteDirect(items, mediaAlreadyHandled = false) }
+        finalizeCleanup(items, removed, trash = false)
+      } catch (e: Exception) {
+        Log.e(TAG, "Cleanup failed", e)
+        events.send(UiEvent.Message("Cleanup failed: ${e.localizedMessage}"))
+      }
+      _isDeleting.value = false
+    }
+  }
+
+  fun onSystemDeleteResult(approved: Boolean) {
+    val items = pendingCleanup
+    val trash = pendingTrash
+    pendingCleanup = emptyList()
+    viewModelScope.launch {
+      try {
+        if (approved && items.isNotEmpty()) {
+          val removed = withContext(Dispatchers.IO) { deleter.deleteDirect(items, mediaAlreadyHandled = true) }
+          finalizeCleanup(items, removed, trash)
+        } else {
+          events.send(UiEvent.Message("Cleanup cancelled. Nothing was deleted."))
+        }
+      } finally {
+        _isDeleting.value = false
+      }
+    }
+  }
+
+  private suspend fun finalizeCleanup(requested: List<FileItem>, removed: List<FileItem>, trash: Boolean) {
+    if (removed.isEmpty()) {
+      events.send(UiEvent.Message("No files could be deleted."))
+      return
+    }
+    val removedIds = removed.map { it.id }.toSet()
+    val bytes = removed.sumOf { it.fileSizeBytes }
+
+    _files.update { list -> pruneSingletonGroups(list.filter { it.id !in removedIds }) }
+    _optimizable.update { list -> list.filter { it.id !in removedIds } }
+    val (total, free) = withContext(Dispatchers.IO) { scanner.deviceStorage() }
+    _storageSummary.update { s ->
+      val photos = removed.filter { it.isImage }
+      val videos = removed.filter { it.isVideo }
+      s.copy(
+        totalBytes = total,
+        freeBytes = free,
+        photosCount = (s.photosCount - photos.size).coerceAtLeast(0),
+        photosBytes = (s.photosBytes - photos.sumOf { it.fileSizeBytes }).coerceAtLeast(0),
+        videosCount = (s.videosCount - videos.size).coerceAtLeast(0),
+        videosBytes = (s.videosBytes - videos.sumOf { it.fileSizeBytes }).coerceAtLeast(0),
+        potentialCleanupBytes = _files.value.filter { StorageScanner.isSafeSuggestion(it) }.sumOf { it.fileSizeBytes }
+      )
+    }
+    val categories = removed.groupBy { it.category }.keys.joinToString(", ") { it.label() }
+    historyDao.insert(
+      CleanupHistoryEntity(
+        timestampMillis = System.currentTimeMillis(),
+        itemsCount = removed.size,
+        bytesFreed = bytes,
+        description = (if (trash) "Moved to trash: " else "Deleted: ") + categories
+      )
+    )
+    deps.database.analysisCacheDao().deleteByUris(removed.mapNotNull { it.uri?.toString() })
+    val failed = requested.size - removed.size
+    val msg = buildString {
+      append(if (trash) "Moved ${removed.size} items to trash (${Formatters.size(bytes)}). Space is freed when the trash is emptied."
+      else "Freed ${Formatters.size(bytes)} by removing ${removed.size} items.")
+      if (failed > 0) append(" $failed could not be removed.")
+    }
+    events.send(UiEvent.Message(msg))
+    refreshDeviceStorage()
+  }
+
+  /** After deleting copies, a duplicate/similar group with one file left is no longer a group. */
+  private fun pruneSingletonGroups(list: List<FileItem>): List<FileItem> {
+    val grouped = setOf(FileCategory.DUPLICATE, FileCategory.SIMILAR)
+    val counts = list.filter { it.category in grouped }.groupingBy { it.category to it.groupTag }.eachCount()
+    return list.filter { it.category !in grouped || (counts[it.category to it.groupTag] ?: 0) > 1 }
+  }
+
+  // ---------------------------------------------------------------- optimize (compress / convert)
+
+  fun toggleOptimize(id: String) = _optimizable.update { l -> l.map { if (it.id == id) it.copy(isSelected = !it.isSelected) else it } }
+
+  fun selectOptimize(videos: Boolean, select: Boolean, onlyPng: Boolean = false) = _optimizable.update { l ->
+    l.map {
+      val match = if (videos) it.isVideo else it.isImage && (!onlyPng || it.mimeType == "image/png")
+      if (match) it.copy(isSelected = select) else it
+    }
+  }
+
+  fun estimateSaving(item: FileItem): Long =
+    optimizer.estimateSaving(item, settings.value.photoLevel, settings.value.videoLevel)
+
+  fun startOptimize() {
+    val selected = _optimizable.value.filter { it.isSelected }
+    if (selected.isEmpty() || optimizeJob?.isActive == true) return
+    val s = settings.value
+    optimizeJob = viewModelScope.launch {
+      val results = mutableListOf<OptimizeResult>()
+      try {
+        selected.forEachIndexed { i, item ->
+          val base = i.toFloat() / selected.size
+          _optimizeProgress.value = OptimizeProgress("Compressing ${item.title}", i, selected.size, base)
+          val r = if (item.isVideo) {
+            optimizer.compressVideo(item, s.videoLevel) { p ->
+              _optimizeProgress.value = OptimizeProgress("Compressing ${item.title}", i, selected.size, base + p / selected.size)
+            }
+          } else optimizer.compressPhoto(item, s.photoLevel, s.imageFormat)
+          if (r != null) results += r
+        }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        events.trySend(UiEvent.Message("Compression stopped. ${results.count { it.outputUri != null }} files were finished."))
+      } finally {
+        _optimizeProgress.value = null
+      }
+      val done = results.filter { it.outputUri != null && it.savedBytes > 0 }
+      val skipped = results.size - done.size
+      val failed = selected.size - results.size
+      _optimizable.update { l -> l.filter { item -> done.none { it.original.id == item.id } }.map { it.copy(isSelected = false) } }
+      if (done.isNotEmpty()) {
+        historyDao.insert(
+          CleanupHistoryEntity(
+            timestampMillis = System.currentTimeMillis(),
+            itemsCount = done.size,
+            bytesFreed = done.sumOf { it.savedBytes },
+            description = "Compressed photos & videos (${s.photoLevel.displayName}/${s.videoLevel.displayName})" +
+              if (s.deleteOriginalsAfterCompress) "" else " · originals kept"
+          )
+        )
+      }
+      events.send(
+        UiEvent.Message(
+          buildString {
+            append("Compressed ${done.size} files, saving ${Formatters.size(done.sumOf { it.savedBytes })}.")
+            if (skipped > 0) append(" $skipped already optimal.")
+            if (failed > 0) append(" $failed failed.")
+            if (done.isNotEmpty() && !s.deleteOriginalsAfterCompress) append(" Originals kept. Space is freed when you delete them.")
+          }
+        )
+      )
+      if (done.isNotEmpty() && s.deleteOriginalsAfterCompress) {
+        executeCleanupItems(done.map { it.original })
+      } else {
+        refreshDeviceStorage()
+      }
+    }
+  }
+
+  fun cancelOptimize() {
+    optimizeJob?.cancel()
+  }
+
+  fun setPhotoLevel(v: CompressionLevel) = viewModelScope.launch { settingsRepo.setPhotoLevel(v) }
+  fun setVideoLevel(v: CompressionLevel) = viewModelScope.launch { settingsRepo.setVideoLevel(v) }
+  fun setImageFormat(v: OutputImageFormat) = viewModelScope.launch { settingsRepo.setImageFormat(v) }
+  fun setDeleteOriginals(v: Boolean) = viewModelScope.launch { settingsRepo.setDeleteOriginals(v) }
+  fun setAppLock(v: Boolean) = viewModelScope.launch { settingsRepo.setAppLock(v) }
+
+  // ---------------------------------------------------------------- settings
+
+  fun setThemeMode(mode: AppThemeMode) = viewModelScope.launch { settingsRepo.setThemeMode(mode) }
+  fun setColorTheme(theme: AppColorTheme) = viewModelScope.launch { settingsRepo.setColorTheme(theme) }
+
+  fun setLanguage(lang: AppLanguage) = viewModelScope.launch {
+    settingsRepo.setLanguage(lang)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      getApplication<Application>().getSystemService(LocaleManager::class.java)
+        .applicationLocales = LocaleList.forLanguageTags(lang.code)
+    }
+  }
+
+  fun upgradeToPremium() = viewModelScope.launch { settingsRepo.setPremium(true) }
+
+  fun clearHistory() = viewModelScope.launch { historyDao.clear() }
+
+  private companion object {
+    const val TAG = "StorIQViewModel"
+  }
+}
+
+fun FileCategory.label(): String = when (this) {
+  FileCategory.DUPLICATE -> "duplicates"
+  FileCategory.SIMILAR -> "similar photos"
+  FileCategory.BLURRY -> "blurry photos"
+  FileCategory.SCREENSHOT -> "screenshots"
+  FileCategory.LARGE_VIDEO -> "large videos"
+  FileCategory.WHATSAPP_MEDIA -> "WhatsApp media"
+  FileCategory.DOWNLOADS_CACHE -> "downloads"
+  FileCategory.DARK_PHOTO -> "dark photos"
+  FileCategory.SHORT_VIDEO -> "short clips"
+  FileCategory.SCREEN_RECORDING -> "screen recordings"
+  FileCategory.LARGE_PHOTO -> "large photos"
+}
