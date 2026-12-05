@@ -68,6 +68,10 @@ class StorageScanner(
     val isScreenRecording: Boolean
       get() = SCREEN_REC_HINTS.any { path.contains(it, ignoreCase = true) || name.contains(it, ignoreCase = true) }
     val isStorIQOutput: Boolean get() = path.contains("StorIQ", ignoreCase = true)
+    /** Saved by another social / messaging app (matched on a whole folder name). */
+    val otherApp: String?
+      get() = path.split('/', '\\').firstNotNullOfOrNull { seg -> OTHER_APP_FOLDERS[seg.lowercase()] }
+    val isLowRes: Boolean get() = width > 0 && height > 0 && width.toLong() * height < LOW_RES_PIXELS
   }
 
   private enum class Kind { IMAGE, VIDEO, AUDIO }
@@ -232,13 +236,19 @@ class StorageScanner(
       val bright = entryFor(m).brightness
       when {
         m.isScreenshot -> items += m.toItem(FileCategory.SCREENSHOT, groupTag = if (isOld(m)) "Older than 30 days" else "Recent")
-        bright != null && bright < DARK_THRESHOLD && !m.isWhatsApp ->
+        // Messaging apps recompress media, so quality checks would flag them unfairly.
+        m.isWhatsApp -> items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = "WhatsApp image")
+        m.otherApp != null -> items += m.toItem(FileCategory.OTHER_APPS_MEDIA, groupTag = "${m.otherApp} image")
+        bright != null && bright < DARK_THRESHOLD ->
           items += m.toItem(FileCategory.DARK_PHOTO, groupTag = "Very dark · likely accidental")
-        sharp != null && sharp < BLUR_THRESHOLD && !m.isWhatsApp -> {
+        bright != null && bright > BRIGHT_THRESHOLD ->
+          items += m.toItem(FileCategory.OVEREXPOSED, groupTag = "Almost all white · overexposed")
+        sharp != null && sharp < BLUR_THRESHOLD -> {
           val confidence = (0.5 + 0.5 * (1.0 - sharp / BLUR_THRESHOLD)).toFloat().coerceIn(0.5f, 0.99f)
           items += m.toItem(FileCategory.BLURRY, confidence = confidence, groupTag = "Low sharpness")
         }
-        m.isWhatsApp -> items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = "WhatsApp image")
+        m.isLowRes && !m.isStorIQOutput ->
+          items += m.toItem(FileCategory.LOW_RES, groupTag = "Under 0.3 MP · ${m.width}×${m.height}")
       }
     }
     videos.filter { it.key !in claimed }.forEach { m ->
@@ -248,6 +258,7 @@ class StorageScanner(
         m.durationMs in 1..SHORT_VIDEO_MS && !m.isWhatsApp ->
           items += m.toItem(FileCategory.SHORT_VIDEO, groupTag = "Under 3 seconds · likely accidental")
         m.isWhatsApp -> items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = "WhatsApp video")
+        m.otherApp != null -> items += m.toItem(FileCategory.OTHER_APPS_MEDIA, groupTag = "${m.otherApp} video")
       }
     }
     audio.filter { it.isWhatsApp }.forEach { m ->
@@ -478,6 +489,17 @@ class StorageScanner(
     private const val BLUR_THRESHOLD = 150.0
     const val OLD_MS = 30L * 24 * 60 * 60 * 1000
     private const val DARK_THRESHOLD = 14.0 // mean luma 0..255
+    private const val BRIGHT_THRESHOLD = 245.0 // near-white frame
+    private const val LOW_RES_PIXELS = 300_000L // ≈ 640×480
+    /** Folder name (lowercase) → app name shown to the user. */
+    private val OTHER_APP_FOLDERS = mapOf(
+      "telegram" to "Telegram", "telegram images" to "Telegram", "telegram video" to "Telegram",
+      "instagram" to "Instagram", "facebook" to "Facebook", "messenger" to "Messenger",
+      "snapchat" to "Snapchat", "twitter" to "X / Twitter", "sharechat" to "ShareChat",
+      "moj" to "Moj", "josh" to "Josh", "signal" to "Signal", "viber" to "Viber",
+      "discord" to "Discord", "threads" to "Threads", "pinterest" to "Pinterest",
+      "reddit" to "Reddit", "tiktok" to "TikTok", "likee" to "Likee", "snaptube" to "Snaptube"
+    )
     private const val SHORT_VIDEO_MS = 3_000L
     private const val PHOTO_COMPRESS_MIN = 1_500_000L
     private const val PNG_COMPRESS_MIN = 300_000L
@@ -495,7 +517,8 @@ class StorageScanner(
       FileCategory.SCREENSHOT -> System.currentTimeMillis() - item.dateMillis > OLD_MS
       FileCategory.DOWNLOADS_CACHE -> item.groupTag == "Installer package" || item.groupTag == "Incomplete download"
       FileCategory.LARGE_VIDEO, FileCategory.WHATSAPP_MEDIA, FileCategory.DARK_PHOTO,
-      FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.LARGE_PHOTO -> false
+      FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.LARGE_PHOTO,
+      FileCategory.OVEREXPOSED, FileCategory.LOW_RES, FileCategory.OTHER_APPS_MEDIA -> false
     }
   }
 }

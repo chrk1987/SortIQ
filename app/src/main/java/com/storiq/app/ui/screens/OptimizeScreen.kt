@@ -2,6 +2,7 @@ package com.storiq.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -103,34 +104,95 @@ fun OptimizeScreen(
         }
       }
 
-      // Quality settings
+      // Quality settings: one simple choice; fine-grained controls live under "Advanced".
       item {
+        var advanced by rememberSaveable { mutableStateOf(false) }
+        val custom = settings.photoLevel != settings.videoLevel
         Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
           Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Quality", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            SegmentedPicker("Photos", CompressionLevel.entries, settings.photoLevel, { it.displayName }, onPhotoLevel)
-            SegmentedPicker("Videos", CompressionLevel.entries, settings.videoLevel, { it.displayName }, onVideoLevel)
-            SegmentedPicker("Format", OutputImageFormat.entries, settings.imageFormat, { if (it == OutputImageFormat.WEBP) "WebP" else "JPEG" }, onFormat)
-            Text(
-              settings.imageFormat.displayName + " · " + settings.photoLevel.description,
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text("How much should we shrink?", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            CompressionLevel.entries.reversed().forEach { level ->
+              QualityOption(
+                level = level,
+                selected = !custom && settings.photoLevel == level,
+                onClick = { onPhotoLevel(level); onVideoLevel(level) }
+              )
+            }
+
+            // Delete originals: an important choice, kept visible.
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onDeleteOriginals(!settings.deleteOriginalsAfterCompress) },
+                .clickable { onDeleteOriginals(!settings.deleteOriginalsAfterCompress) }
+                .padding(top = 4.dp),
               verticalAlignment = Alignment.CenterVertically
             ) {
               Column(Modifier.weight(1f)) {
-                Text("Delete originals after compressing", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("Remove originals after compressing", fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                  "Off: the compressed copy is saved to Pictures/StorIQ or Movies/StorIQ next to the original.",
-                  style = MaterialTheme.typography.labelSmall,
+                  if (settings.deleteOriginalsAfterCompress) "On: only the smaller copy is kept. Android asks you to confirm."
+                  else "Off: you keep both. The smaller copy is saved to Pictures/StorIQ or Movies/StorIQ.",
+                  fontSize = 10.sp, lineHeight = 13.sp,
                   color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
               }
+              Spacer(Modifier.width(8.dp))
               com.storiq.app.ui.components.AppSwitch(checked = settings.deleteOriginalsAfterCompress, onCheckedChange = onDeleteOriginals)
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { advanced = !advanced }
+                .padding(vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Icon(Icons.Default.Tune, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                "Advanced" + if (custom || settings.imageFormat == OutputImageFormat.WEBP) " · customised" else "",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+              )
+              Icon(
+                if (advanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+              )
+            }
+            if (advanced) {
+              Text("Set photos and videos separately", fontSize = 10.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              SegmentedPicker("Photos", CompressionLevel.entries, settings.photoLevel, { it.simpleName }, onPhotoLevel)
+              SegmentedPicker("Videos", CompressionLevel.entries, settings.videoLevel, { it.simpleName }, onVideoLevel)
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable { onFormat(if (settings.imageFormat == OutputImageFormat.WEBP) OutputImageFormat.JPEG else OutputImageFormat.WEBP) },
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Column(Modifier.weight(1f)) {
+                  Text("Save photos as WebP", fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
+                  Text(
+                    "About 25% smaller than JPEG. A few older apps can't open WebP.",
+                    fontSize = 10.sp, lineHeight = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                  )
+                }
+                Spacer(Modifier.width(8.dp))
+                com.storiq.app.ui.components.AppSwitch(
+                  checked = settings.imageFormat == OutputImageFormat.WEBP,
+                  onCheckedChange = { onFormat(if (it) OutputImageFormat.WEBP else OutputImageFormat.JPEG) }
+                )
+              }
+              Text(
+                "Photos: up to ${settings.photoLevel.maxImageEdge} px · Videos: ${settings.videoLevel.videoHeight}p",
+                fontSize = 10.sp, lineHeight = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
             }
           }
         }
@@ -193,7 +255,7 @@ fun OptimizeScreen(
         Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
           Column(Modifier.weight(1f)) {
             Text("${selected.size} selected", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            Text("Saves about ${Formatters.size(selectedSaving)}", fontSize = 10.sp)
+            Text("Saves about ${Formatters.size(selectedSaving)}", fontSize = 10.sp, lineHeight = 13.sp)
           }
           Button(onClick = onStart, shape = RoundedCornerShape(8.dp)) { Text("Compress", fontSize = 12.sp) }
         }
@@ -214,6 +276,63 @@ fun OptimizeScreen(
         },
         confirmButton = { TextButton(onClick = onCancel) { Text("Stop") } }
       )
+    }
+  }
+}
+
+private val CompressionLevel.simpleName: String
+  get() = when (this) {
+    CompressionLevel.LOW -> "Small"
+    CompressionLevel.MEDIUM -> "Balanced"
+    CompressionLevel.HIGH -> "Best"
+  }
+
+/** One selectable preset with plain-language guidance. */
+@Composable
+private fun QualityOption(level: CompressionLevel, selected: Boolean, onClick: () -> Unit) {
+  val (title, hint) = when (level) {
+    CompressionLevel.HIGH -> "Best quality" to "Looks like the original. Good for printing or editing."
+    CompressionLevel.MEDIUM -> "Balanced" to "Looks the same on your phone, much smaller."
+    CompressionLevel.LOW -> "Save most space" to "Fine for sharing and social media."
+  }
+  val accent = MaterialTheme.colorScheme.primary
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(10.dp))
+      .background(if (selected) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+      .then(if (selected) Modifier.border(1.dp, accent, RoundedCornerShape(10.dp)) else Modifier)
+      .clickable(onClick = onClick)
+      .padding(horizontal = 8.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    RadioButton(selected = selected, onClick = onClick, modifier = Modifier.size(28.dp))
+    Spacer(Modifier.width(6.dp))
+    Column(Modifier.weight(1f)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
+        if (level == CompressionLevel.MEDIUM) {
+          Spacer(Modifier.width(6.dp))
+          Text(
+            "Recommended",
+            fontSize = 9.sp, lineHeight = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = accent,
+            modifier = Modifier
+              .clip(RoundedCornerShape(4.dp))
+              .background(accent.copy(alpha = 0.15f))
+              .padding(horizontal = 5.dp, vertical = 1.dp)
+          )
+        }
+        Spacer(Modifier.weight(1f))
+        Text(
+          "~${(level.estPhotoSaving * 100).toInt()}% smaller",
+          fontSize = 10.sp, lineHeight = 13.sp,
+          fontWeight = FontWeight.SemiBold,
+          color = categoryAccent()
+        )
+      }
+      Text(hint, fontSize = 10.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
   }
 }
@@ -260,10 +379,10 @@ private fun OptimizeRow(file: FileItem, saving: Long, onToggle: (String) -> Unit
         Text(file.title, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
           listOf(file.fileSize, file.resolution, file.duration).filter { it.isNotBlank() }.joinToString(" · "),
-          fontSize = 10.sp,
+          fontSize = 10.sp, lineHeight = 13.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Text("≈ saves ${Formatters.size(saving)}", fontSize = 10.sp, color = categoryAccent(), fontWeight = FontWeight.SemiBold)
+        Text("≈ saves ${Formatters.size(saving)}", fontSize = 10.sp, lineHeight = 13.sp, color = categoryAccent(), fontWeight = FontWeight.SemiBold)
       }
       Checkbox(checked = file.isSelected, onCheckedChange = { onToggle(file.id) })
     }

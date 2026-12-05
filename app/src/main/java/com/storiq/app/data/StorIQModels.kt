@@ -101,7 +101,13 @@ enum class FileCategory {
   /** Screen recordings. */
   SCREEN_RECORDING,
   /** Large photos on Google Drive (Drive-only bucket). */
-  LARGE_PHOTO
+  LARGE_PHOTO,
+  /** Almost entirely white / blown-out photos: flash glare, accidental shots at bright light. */
+  OVEREXPOSED,
+  /** Tiny images (under ~0.3 MP): thumbnails, saved web images, old low-quality pictures. */
+  LOW_RES,
+  /** Photos & videos saved by Telegram, Instagram, Facebook, Snapchat and similar apps. */
+  OTHER_APPS_MEDIA
 }
 
 /** Quality presets for photo/video compression. */

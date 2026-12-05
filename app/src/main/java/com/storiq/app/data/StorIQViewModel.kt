@@ -443,4 +443,7 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.SHORT_VIDEO -> "short clips"
   FileCategory.SCREEN_RECORDING -> "screen recordings"
   FileCategory.LARGE_PHOTO -> "large photos"
+  FileCategory.OVEREXPOSED -> "overexposed photos"
+  FileCategory.LOW_RES -> "low-resolution images"
+  FileCategory.OTHER_APPS_MEDIA -> "other apps' media"
 }

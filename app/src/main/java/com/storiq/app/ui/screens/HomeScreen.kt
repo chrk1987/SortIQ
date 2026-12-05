@@ -58,6 +58,15 @@ fun HomeScreen(
   fun catFiles(c: FileCategory) = files.filter { it.category == c }
   fun catSize(c: FileCategory) = Formatters.size(catFiles(c).sumOf { it.fileSizeBytes })
   fun groupCount(c: FileCategory) = catFiles(c).map { it.groupTag }.distinct().size
+  // Review-only checks are hidden after a scan when they found nothing; listed once as "also checked".
+  fun shows(cats: List<FileCategory>) = !summary.hasScanned || cats.any { c -> files.any { it.category == c } }
+  val emptyChecks = if (!summary.hasScanned) emptyList() else listOf(
+    "dark photos" to listOf(FileCategory.DARK_PHOTO),
+    "overexposed" to listOf(FileCategory.OVEREXPOSED),
+    "low-res" to listOf(FileCategory.LOW_RES),
+    "other apps" to listOf(FileCategory.OTHER_APPS_MEDIA),
+    "short clips" to listOf(FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING)
+  ).filter { !shows(it.second) }.map { it.first }
 
   Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
@@ -230,45 +239,6 @@ fun HomeScreen(
         }
       }
 
-      // Friendly memory message banner
-      item {
-        Card(
-          shape = RoundedCornerShape(12.dp),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Icon(
-              Icons.Default.Favorite,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-              Text(
-                text = "Protect Memories First",
-                style = MaterialTheme.typography.titleSmall,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-              )
-              Text(
-                text = "Your memories matter. Let's make room for more.",
-                style = MaterialTheme.typography.bodySmall,
-                fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-          }
-        }
-      }
-
       // Category breakdown header
       item {
         Text(
@@ -387,23 +357,64 @@ fun HomeScreen(
             onClick = { onNavigateToCategory(FileCategory.LARGE_VIDEO) }
           )
 
-          CategoryCard(
-            title = "Dark & Accidental Photos",
-            subtitle = "${catFiles(FileCategory.DARK_PHOTO).size} pocket shots & covered-lens photos",
-            sizeText = catSize(FileCategory.DARK_PHOTO),
-            icon = Icons.Default.Brightness2,
-            accentColor = categoryAccent(),
-            onClick = { onNavigateToCategory(FileCategory.DARK_PHOTO) }
-          )
+          if (shows(listOf(FileCategory.DARK_PHOTO))) {
+            CategoryCard(
+              title = "Dark & Accidental Photos",
+              subtitle = "${catFiles(FileCategory.DARK_PHOTO).size} pocket shots & covered-lens photos",
+              sizeText = catSize(FileCategory.DARK_PHOTO),
+              icon = Icons.Default.Brightness2,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.DARK_PHOTO) }
+            )
+          }
 
-          CategoryCard(
-            title = "Short Clips & Screen Recordings",
-            subtitle = "${catFiles(FileCategory.SHORT_VIDEO).size} accidental clips · ${catFiles(FileCategory.SCREEN_RECORDING).size} recordings",
-            sizeText = Formatters.size(catFiles(FileCategory.SHORT_VIDEO).sumOf { it.fileSizeBytes } + catFiles(FileCategory.SCREEN_RECORDING).sumOf { it.fileSizeBytes }),
-            icon = Icons.Default.Videocam,
-            accentColor = categoryAccent(),
-            onClick = { onNavigateToCategory(if (catFiles(FileCategory.SHORT_VIDEO).isNotEmpty()) FileCategory.SHORT_VIDEO else FileCategory.SCREEN_RECORDING) }
-          )
+          if (shows(listOf(FileCategory.OVEREXPOSED))) {
+            CategoryCard(
+              title = "Overexposed & Blank Photos",
+              subtitle = "${catFiles(FileCategory.OVEREXPOSED).size} almost-white, flash-glare shots",
+              sizeText = catSize(FileCategory.OVEREXPOSED),
+              icon = Icons.Default.WbSunny,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.OVEREXPOSED) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.LOW_RES))) {
+            CategoryCard(
+              title = "Low-Resolution Images",
+              subtitle = "${catFiles(FileCategory.LOW_RES).size} tiny images, thumbnails & saved web pictures",
+              sizeText = catSize(FileCategory.LOW_RES),
+              icon = Icons.Default.PhotoSizeSelectSmall,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.LOW_RES) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.OTHER_APPS_MEDIA))) {
+            CategoryCard(
+              title = "Telegram, Instagram & Other Apps",
+              subtitle = run {
+                val apps = catFiles(FileCategory.OTHER_APPS_MEDIA).map { it.groupTag.substringBeforeLast(' ') }.distinct()
+                if (apps.isEmpty()) "Media saved by social & messaging apps"
+                else "${catFiles(FileCategory.OTHER_APPS_MEDIA).size} files from ${apps.take(3).joinToString(", ")}"
+              },
+              sizeText = catSize(FileCategory.OTHER_APPS_MEDIA),
+              icon = Icons.Default.Apps,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.OTHER_APPS_MEDIA) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING))) {
+            CategoryCard(
+              title = "Short Clips & Screen Recordings",
+              subtitle = "${catFiles(FileCategory.SHORT_VIDEO).size} accidental clips · ${catFiles(FileCategory.SCREEN_RECORDING).size} recordings",
+              sizeText = Formatters.size(catFiles(FileCategory.SHORT_VIDEO).sumOf { it.fileSizeBytes } + catFiles(FileCategory.SCREEN_RECORDING).sumOf { it.fileSizeBytes }),
+              icon = Icons.Default.Videocam,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(if (catFiles(FileCategory.SHORT_VIDEO).isNotEmpty()) FileCategory.SHORT_VIDEO else FileCategory.SCREEN_RECORDING) }
+            )
+          }
 
           CategoryCard(
             title = "Compress & Optimize",
@@ -414,7 +425,48 @@ fun HomeScreen(
             onClick = onNavigateToOptimize
           )
 
+          if (emptyChecks.isNotEmpty()) {
+            Text(
+              "Also checked, nothing found: ${emptyChecks.joinToString(", ")}",
+              fontSize = 10.sp,
+              lineHeight = 13.sp,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 4.dp)
+            )
+          }
 
+
+        }
+      }
+
+      // Trust note: sits after the cleanup list, where users decide what to delete.
+      if (summary.hasScanned) {
+        item {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(12.dp))
+              .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Column {
+              Text(
+                "Your memories are protected",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+              )
+              Text(
+                "${"%,d".format(summary.protectedCount)} photos & videos kept safe. Originals and best shots are never suggested, and nothing is deleted without your confirmation.",
+                fontSize = 10.sp,
+                lineHeight = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+          }
         }
       }
 

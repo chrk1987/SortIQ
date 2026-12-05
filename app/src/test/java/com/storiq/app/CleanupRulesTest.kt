@@ -53,7 +53,8 @@ class CleanupRulesTest {
   }
 
   @Test fun reviewOnlyCategoriesAreNeverAutoSelected() {
-    listOf(FileCategory.DARK_PHOTO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.LARGE_PHOTO)
+    listOf(FileCategory.DARK_PHOTO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.LARGE_PHOTO,
+      FileCategory.OVEREXPOSED, FileCategory.LOW_RES, FileCategory.OTHER_APPS_MEDIA)
       .forEach { assertFalse(it.name, StorageScanner.isSafeSuggestion(item(it))) }
   }
 

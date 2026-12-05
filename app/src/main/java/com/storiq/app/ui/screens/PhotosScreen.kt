@@ -44,8 +44,11 @@ fun PhotosScreen(
         FileCategory.BLURRY -> 2
         FileCategory.SCREENSHOT -> 3
         FileCategory.DARK_PHOTO -> 4
-        FileCategory.WHATSAPP_MEDIA -> 5
-        FileCategory.DOWNLOADS_CACHE -> 6
+        FileCategory.OVEREXPOSED -> 5
+        FileCategory.LOW_RES -> 6
+        FileCategory.WHATSAPP_MEDIA -> 7
+        FileCategory.OTHER_APPS_MEDIA -> 8
+        FileCategory.DOWNLOADS_CACHE -> 9
         else -> 0
       }
     )
@@ -57,7 +60,10 @@ fun PhotosScreen(
     "Blurry" to FileCategory.BLURRY,
     "Screenshots" to FileCategory.SCREENSHOT,
     "Dark" to FileCategory.DARK_PHOTO,
+    "Overexposed" to FileCategory.OVEREXPOSED,
+    "Low-res" to FileCategory.LOW_RES,
     "WhatsApp" to FileCategory.WHATSAPP_MEDIA,
+    "Other apps" to FileCategory.OTHER_APPS_MEDIA,
     "Downloads" to FileCategory.DOWNLOADS_CACHE
   )
 
