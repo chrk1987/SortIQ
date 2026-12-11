@@ -68,6 +68,10 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
+        <!-- Android Auto: StorIQ shows up as a music app in the car. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
         <!-- Ask Play services to download the on-device ML Kit models at install time. -->
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"
@@ -86,6 +90,17 @@
             </intent-filter>
         </activity>
 
+        <receiver
+            android:name=".data.audio.PlayerWidget"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_player_info" />
+        </receiver>
+
         <service
             android:name=".data.audio.AmbientService"
             android:exported="false"
@@ -97,6 +112,8 @@
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
 

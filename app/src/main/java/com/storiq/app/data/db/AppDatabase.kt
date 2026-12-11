@@ -39,7 +39,11 @@ data class AnalysisCacheEntity(
   val faceCount: Int? = null,
   val textChars: Int? = null,
   /** Top image labels, "Label:confidence" comma-separated. */
-  val labels: String? = null
+  val labels: String? = null,
+  /** Sharpness of the sharpest part of the photo (in-focus subject with a blurred background). */
+  val focusSharpness: Double? = null,
+  /** Share of bright pixels (lights in a night photo), 0..1. */
+  val highlightShare: Double? = null
 )
 
 @Dao
@@ -71,7 +75,7 @@ interface AnalysisCacheDao {
 
 @Database(
   entities = [CleanupHistoryEntity::class, AnalysisCacheEntity::class],
-  version = 3,
+  version = 4,
   exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -89,6 +93,14 @@ abstract class AppDatabase : RoomDatabase() {
       }
     }
 
+    /** v4: focus (sharpest region) and highlight share, so portraits and night shots aren't flagged. */
+    val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN focusSharpness REAL")
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN highlightShare REAL")
+      }
+    }
+
     val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
       override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE analysis_cache ADD COLUMN brightness REAL")
@@ -97,7 +109,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     fun build(context: Context): AppDatabase =
       Room.databaseBuilder(context, AppDatabase::class.java, "storiq.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
   }

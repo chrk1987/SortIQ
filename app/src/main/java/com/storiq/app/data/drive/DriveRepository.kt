@@ -130,6 +130,97 @@ class DriveRepository {
     }.awaitAll().filterNotNull()
   }
 
+  /** Id of the "StorIQ Backup" folder in My Drive, created on first use. */
+  suspend fun backupFolder(token: String): String = withContext(Dispatchers.IO) {
+    val q = URLEncoder.encode("name='$BACKUP_FOLDER' and mimeType='application/vnd.google-apps.folder' and trashed=false and 'root' in parents", "UTF-8")
+    get(token, "$API/files?q=$q&fields=files(id)&spaces=drive").optJSONArray("files")?.optJSONObject(0)?.optString("id")
+      ?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+    val conn = URL("$API/files?fields=id").openConnection() as HttpURLConnection
+    try {
+      conn.requestMethod = "POST"
+      conn.setRequestProperty("Authorization", "Bearer $token")
+      conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+      conn.doOutput = true
+      conn.outputStream.use {
+        it.write(JSONObject().put("name", BACKUP_FOLDER).put("mimeType", "application/vnd.google-apps.folder").toString().toByteArray())
+      }
+      if (conn.responseCode == 401) throw DriveAuthException("Google sign-in expired")
+      if (conn.responseCode !in 200..299) throw IllegalStateException("Couldn't create the backup folder (${conn.responseCode})")
+      JSONObject(conn.inputStream.bufferedReader().readText()).getString("id")
+    } finally {
+      conn.disconnect()
+    }
+  }
+
+  /**
+   * Uploads one phone file into [folderId] (resumable upload, streamed, so big videos are fine).
+   * Returns true only when Drive reports the same size and MD5 as the file read from the phone.
+   */
+  suspend fun upload(
+    token: String, resolver: android.content.ContentResolver, item: FileItem, folderId: String,
+    onBytes: (Long) -> Unit
+  ): Boolean = withContext(Dispatchers.IO) {
+    val uri = item.uri ?: return@withContext false
+    val size = item.fileSizeBytes
+    // 1. Start a resumable session.
+    val start = URL("$UPLOAD_API/files?uploadType=resumable&fields=id,size,md5Checksum").openConnection() as HttpURLConnection
+    val session = try {
+      start.requestMethod = "POST"
+      start.setRequestProperty("Authorization", "Bearer $token")
+      start.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+      start.setRequestProperty("X-Upload-Content-Type", item.mimeType.ifBlank { "application/octet-stream" })
+      start.setRequestProperty("X-Upload-Content-Length", size.toString())
+      start.doOutput = true
+      start.outputStream.use {
+        it.write(JSONObject().put("name", item.title).put("parents", org.json.JSONArray().put(folderId)).toString().toByteArray())
+      }
+      if (start.responseCode == 401) throw DriveAuthException("Google sign-in expired")
+      if (start.responseCode !in 200..299) return@withContext false
+      start.getHeaderField("Location") ?: return@withContext false
+    } finally {
+      start.disconnect()
+    }
+    // 2. Stream the file, hashing it on the way.
+    val md5 = java.security.MessageDigest.getInstance("MD5")
+    val put = URL(session).openConnection() as HttpURLConnection
+    try {
+      put.requestMethod = "PUT"
+      put.setRequestProperty("Content-Type", item.mimeType.ifBlank { "application/octet-stream" })
+      put.setFixedLengthStreamingMode(size)
+      put.doOutput = true
+      put.connectTimeout = 30_000
+      put.readTimeout = 120_000
+      val input = resolver.openInputStream(uri) ?: return@withContext false
+      var sent = 0L
+      input.use { ins ->
+        put.outputStream.use { out ->
+          val buf = ByteArray(256 * 1024)
+          while (true) {
+            val n = ins.read(buf)
+            if (n < 0) break
+            out.write(buf, 0, n)
+            md5.update(buf, 0, n)
+            sent += n
+            onBytes(sent)
+          }
+        }
+      }
+      if (sent != size) return@withContext false
+      if (put.responseCode == 401) throw DriveAuthException("Google sign-in expired")
+      if (put.responseCode !in 200..299) return@withContext false
+      val o = JSONObject(put.inputStream.bufferedReader().readText())
+      val local = md5.digest().joinToString("") { "%02x".format(it) }
+      o.optString("size").toLongOrNull() == size && o.optString("md5Checksum").equals(local, ignoreCase = true)
+    } catch (e: DriveAuthException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "upload ${item.title} failed", e)
+      false
+    } finally {
+      put.disconnect()
+    }
+  }
+
   /** Empties the user's Drive trash so the quota is actually freed. */
   suspend fun emptyTrash(token: String): Boolean = withContext(Dispatchers.IO) {
     runCatching {
@@ -231,6 +322,8 @@ class DriveRepository {
   private companion object {
     const val TAG = "DriveRepository"
     const val API = "https://www.googleapis.com/drive/v3"
+    const val UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
+    const val BACKUP_FOLDER = "StorIQ Backup"
     const val LARGE_VIDEO = 100L * 1024 * 1024
     const val LARGE_PHOTO = 5L * 1024 * 1024
   }

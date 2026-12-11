@@ -274,6 +274,46 @@ class DriveViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  /**
+   * Backs up phone files to "StorIQ Backup" on Drive, one by one. [onVerified] gets the ids whose
+   * upload Drive confirmed (same size and MD5), so only those are offered for deletion.
+   */
+  fun backupThenFree(files: List<FileItem>, onVerified: (List<String>) -> Unit) {
+    if (files.isEmpty() || _state.value.busy) return
+    val total = files.sumOf { it.fileSizeBytes }.coerceAtLeast(1)
+    _state.update { it.copy(busy = true, progress = "Preparing backup…") }
+    withToken { t ->
+      val quota = repo.quota(t)
+      if (quota != null && quota.limitBytes > 0 && quota.limitBytes - quota.usedBytes < total) {
+        _state.update { it.copy(busy = false, progress = "") }
+        events.send(DriveEvent.Message("Not enough Drive space: ${Formatters.size(total)} needed, ${Formatters.size(quota.limitBytes - quota.usedBytes)} free."))
+        return@withToken
+      }
+      val folder = repo.backupFolder(t)
+      val resolver = getApplication<Application>().contentResolver
+      val ok = mutableListOf<String>()
+      var doneBytes = 0L
+      files.forEachIndexed { i, f ->
+        val verified = repo.upload(t, resolver, f, folder) { sent ->
+          val pct = ((doneBytes + sent) * 100 / total).toInt()
+          _state.update { it.copy(progress = "Backing up ${i + 1} of ${files.size} · $pct%") }
+        }
+        doneBytes += f.fileSizeBytes
+        if (verified) ok += f.id
+      }
+      _state.update { it.copy(busy = false, progress = "", quota = repo.quota(t) ?: it.quota) }
+      val failed = files.size - ok.size
+      events.send(
+        DriveEvent.Message(
+          "Backed up ${ok.size} file${if (ok.size == 1) "" else "s"} to \"StorIQ Backup\" on Drive." +
+            (if (failed > 0) " $failed couldn't be checked, so they stay on the phone." else "") +
+            (if (ok.isNotEmpty()) " Confirm to free the space on your phone." else "")
+        )
+      )
+      if (ok.isNotEmpty()) onVerified(ok)
+    }
+  }
+
   fun emptyTrash() {
     _state.update { it.copy(busy = true, progress = "Emptying Drive trash…") }
     withToken { t ->

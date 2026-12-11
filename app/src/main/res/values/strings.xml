@@ -55,4 +55,9 @@
     <string name="subscribe_now">Upgrade to Premium</string>
     <string name="simulated_purchase">Simulated purchase successful! Welcome to StorIQ Premium.</string>
     <string name="restore_purchases">Restore Purchases</string>
+    <string name="widget_idle">StorIQ</string>
+    <string name="widget_description">Now playing, play/pause, next, and free space</string>
+    <string name="widget_prev">Previous</string>
+    <string name="widget_play">Play or pause</string>
+    <string name="widget_next">Next</string>
 </resources>

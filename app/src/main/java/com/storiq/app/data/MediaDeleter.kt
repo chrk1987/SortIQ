@@ -49,7 +49,14 @@ class MediaDeleter(private val context: Context) {
         FileSource.GOOGLE_DRIVE -> Unit // removed through the Drive API, never here
         FileSource.FILE_SYSTEM -> {
           val f = item.filePath?.let(::File)
-          if (f != null && (!f.exists() || f.delete())) {
+          // Folders are only removed while they still hold no files.
+          val gone = when {
+            f == null -> false
+            !f.exists() -> true
+            f.isDirectory -> f.walkTopDown().none { it.isFile } && f.deleteRecursively()
+            else -> f.delete()
+          }
+          if (f != null && gone) {
             removed += item
             scannedPaths += f.absolutePath
           } else {

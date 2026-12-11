@@ -52,7 +52,9 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
           timestamp = Formatters.dateTime(it.timestampMillis),
           itemsCount = it.itemsCount,
           spaceFreed = Formatters.size(it.bytesFreed),
-          description = it.description
+          description = it.description,
+          bytesFreed = it.bytesFreed,
+          timestampMillis = it.timestampMillis
         )
       }
     }
@@ -186,6 +188,45 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  private val _audioRefreshing = MutableStateFlow(false)
+  val audioRefreshing: StateFlow<Boolean> = _audioRefreshing.asStateFlow()
+
+  /**
+   * Re-reads only the songs: picks up music added or deleted since the last scan, keeps the
+   * current selection, and drops deleted songs from the player's queue.
+   * @param announce show "2 new songs, 1 removed" (off for the silent refresh when the tab opens).
+   */
+  fun refreshAudio(announce: Boolean = true) {
+    if (_audioRefreshing.value) return
+    viewModelScope.launch {
+      _audioRefreshing.value = true
+      try {
+        val fresh = scanner.scanAudio()
+        val old = _files.value.filter { it.category == FileCategory.AUDIO }
+        val oldIds = old.map { it.id }.toSet()
+        val freshIds = fresh.map { it.id }.toSet()
+        val added = fresh.count { it.id !in oldIds }
+        val removed = oldIds - freshIds
+        val selected = old.filter { it.isSelected }.map { it.id }.toSet()
+        _files.update { list ->
+          list.filter { it.category != FileCategory.AUDIO } + fresh.map { if (it.id in selected) it.copy(isSelected = true) else it }
+        }
+        com.storiq.app.data.audio.AudioHub.removeFromQueue(removed)
+        if (announce) {
+          val parts = listOfNotNull(
+            if (added > 0) "$added new song${if (added == 1) "" else "s"}" else null,
+            if (removed.isNotEmpty()) "${removed.size} removed" else null
+          )
+          events.send(UiEvent.Message(if (parts.isEmpty()) "Songs are up to date (${fresh.size})." else "Refreshed: " + parts.joinToString(", ") + "."))
+        }
+      } catch (e: Exception) {
+        Log.w(TAG, "Audio refresh failed", e)
+      } finally {
+        _audioRefreshing.value = false
+      }
+    }
+  }
+
   fun startScan() {
     if (_mediaAccess.value == MediaAccess.NONE || scanJob?.isActive == true) return
     sortJob?.cancel() // resumes after the scan; finished work is already saved
@@ -282,13 +323,19 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
 
   fun setMoveToTrash(trash: Boolean) = viewModelScope.launch { settingsRepo.setMoveToTrash(trash) }
 
+  /** Deletes one song (from its ⋮ menu); if it is playing, the player moves to the next song. */
+  fun deleteSong(file: FileItem) = executeCleanupItems(listOf(file))
+
   fun executeCleanup(selectedIds: List<String>) {
     executeCleanupItems(_files.value.filter { it.id in selectedIds })
   }
 
-  private fun executeCleanupItems(items: List<FileItem>) {
+  /** Files now safely on Drive: deleted for good (not trashed), so the space is freed at once. */
+  fun deleteBackedUp(ids: List<String>) = executeCleanupItems(_files.value.filter { it.id in ids }, allowTrash = false)
+
+  private fun executeCleanupItems(items: List<FileItem>, allowTrash: Boolean = true) {
     if (items.isEmpty() || _isDeleting.value) return
-    val trash = settings.value.moveToTrash && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    val trash = allowTrash && settings.value.moveToTrash && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
     viewModelScope.launch {
       _isDeleting.value = true
       try {
@@ -336,6 +383,8 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     val bytes = removed.sumOf { it.fileSizeBytes }
 
     _files.update { list -> pruneSingletonGroups(list.filter { it.id !in removedIds }) }
+    // Deleted songs must not stay in the player's queue (they would show but never play).
+    com.storiq.app.data.audio.AudioHub.removeFromQueue(removedIds)
     _optimizable.update { list -> list.filter { it.id !in removedIds } }
     val (total, free) = withContext(Dispatchers.IO) { scanner.deviceStorage() }
     _storageSummary.update { s ->
@@ -381,6 +430,9 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   // ---------------------------------------------------------------- optimize (compress / convert)
 
   fun toggleOptimize(id: String) = _optimizable.update { l -> l.map { if (it.id == id) it.copy(isSelected = !it.isSelected) else it } }
+
+  /** Selects exactly these files in Optimize (from a "compress these" suggestion). */
+  fun selectOnlyOptimize(ids: Set<String>) = _optimizable.update { l -> l.map { it.copy(isSelected = it.id in ids) } }
 
   fun selectOptimize(videos: Boolean, select: Boolean, onlyPng: Boolean = false) = _optimizable.update { l ->
     l.map {
@@ -499,4 +551,5 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.PRODUCT_PHOTO -> "product photos"
   FileCategory.AUDIO -> "audio files"
   FileCategory.LARGE_OLD_FILE -> "large old files"
+  FileCategory.EMPTY_FOLDER -> "empty folders"
 }

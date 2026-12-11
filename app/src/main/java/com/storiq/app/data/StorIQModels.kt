@@ -140,6 +140,8 @@ enum class FileCategory {
   PRODUCT_PHOTO,
   /** Songs, voice and call recordings, ringtones: browse & play (never suggested for cleanup). */
   AUDIO,
+  /** Folders with nothing inside (left behind by removed apps or old downloads). */
+  EMPTY_FOLDER,
   /** Non-media files of 50 MB+ untouched for 6+ months anywhere on the phone (backups, archives, PDFs…). */
   LARGE_OLD_FILE
 }
@@ -170,7 +172,9 @@ data class CleanupHistoryEntry(
   val timestamp: String,
   val itemsCount: Int,
   val spaceFreed: String,
-  val description: String
+  val description: String,
+  val bytesFreed: Long = 0L,
+  val timestampMillis: Long = 0L
 )
 
 data class ScanProgress(val stage: String, val fraction: Float)

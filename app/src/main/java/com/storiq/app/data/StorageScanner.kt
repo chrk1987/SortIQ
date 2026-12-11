@@ -167,6 +167,7 @@ class StorageScanner(
     val downloads = if (hasAllFilesAccess()) scanDownloads() else emptyList()
     onProgress(ScanProgress("Looking for large files you haven't touched in months…", 0.10f))
     val oldFiles = if (hasAllFilesAccess()) scanLargeOldFiles(downloads.map { it.id }.toSet()) else emptyList()
+    val emptyFolders = if (hasAllFilesAccess()) scanEmptyFolders() else emptyList()
 
     val cache = cacheDao.all().associateBy { it.uri }.toMutableMap()
     fun cached(m: RawMedia): AnalysisCacheEntity? =
@@ -199,9 +200,12 @@ class StorageScanner(
     val analysed = AtomicInteger()
     parallelForEach(analysable) { m ->
       val e = entryFor(m)
-      if (e.dHash == null || e.sharpness == null || e.brightness == null) {
+      if (e.dHash == null || e.sharpness == null || e.brightness == null || e.focusSharpness == null || e.highlightShare == null) {
         val f = ImageAnalyzer.visualFeatures(resolver, m.uri)
-        if (f != null) updates[m.key] = e.copy(dHash = f.dHash, sharpness = f.sharpness, brightness = f.brightness)
+        if (f != null) updates[m.key] = e.copy(
+          dHash = f.dHash, sharpness = f.sharpness, brightness = f.brightness,
+          focusSharpness = f.focus, highlightShare = f.highlights
+        )
       }
       val done = analysed.incrementAndGet()
       if (done % 20 == 0 || done == analysable.size) {
@@ -323,6 +327,9 @@ class StorageScanner(
     images.filter { it.key !in claimed }.forEach { m ->
       val sharp = entryFor(m).sharpness
       val bright = entryFor(m).brightness
+      // A sharp subject (portrait with a soft background) or lights in the dark mean it was on purpose.
+      val focus = entryFor(m).focusSharpness ?: 0.0
+      val lit = entryFor(m).highlightShare ?: 0.0
       val type = if (m.isScreenshot || m.isWhatsApp || m.otherApp != null) null else typeFor(m)
       when {
         m.isScreenshot -> items += m.toItem(FileCategory.SCREENSHOT, groupTag = if (isOld(m)) "Older than 30 days" else "Recent")
@@ -332,12 +339,12 @@ class StorageScanner(
           items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = b?.second ?: "WhatsApp image", bucket = b?.first)
         }
         m.otherApp != null -> items += m.toItem(FileCategory.OTHER_APPS_MEDIA, groupTag = "${m.otherApp} image")
-        bright != null && bright < DARK_THRESHOLD ->
+        bright != null && bright < DARK_THRESHOLD && lit < NIGHT_LIGHTS_SHARE ->
           items += m.toItem(FileCategory.DARK_PHOTO, groupTag = "Very dark · likely accidental")
         bright != null && bright > BRIGHT_THRESHOLD ->
           items += m.toItem(FileCategory.OVEREXPOSED, groupTag = "Almost all white · overexposed")
-        sharp != null && sharp < BLUR_THRESHOLD -> {
-          val confidence = (0.5 + 0.5 * (1.0 - sharp / BLUR_THRESHOLD)).toFloat().coerceIn(0.5f, 0.99f)
+        sharp != null && sharp < BLUR_THRESHOLD && focus < FOCUS_THRESHOLD -> {
+          val confidence = (0.5 + 0.5 * (1.0 - focus / FOCUS_THRESHOLD)).toFloat().coerceIn(0.5f, 0.99f)
           items += m.toItem(FileCategory.BLURRY, confidence = confidence, groupTag = "Low sharpness")
         }
         type != null -> items += m.toItem(type.first, groupTag = type.second)
@@ -365,6 +372,7 @@ class StorageScanner(
     audio.filter { !it.isWhatsApp && it.size > 0 }.forEach { m -> items += m.toItem(FileCategory.AUDIO, groupTag = audioKind(m)) }
     items += downloads
     items += oldFiles
+    items += emptyFolders
 
     // ---- compression candidates (Optimize tab): sizeable photos/videos that are not already junk
     val junkIds = items.filter { isSafeSuggestion(it) }.map { it.id }.toSet()
@@ -583,6 +591,7 @@ class StorageScanner(
     root.walkTopDown().maxDepth(4).filter { it.isFile }.forEach { f ->
       val ext = f.extension.lowercase()
       val tag = when {
+        ext == "apk" -> installerTag(f)
         ext in INSTALLER_EXT -> "Installer package"
         ext in ARCHIVE_EXT -> "Archive"
         ext in PARTIAL_EXT -> "Incomplete download"
@@ -605,6 +614,84 @@ class StorageScanner(
       )
     }
     return out
+  }
+
+  /**
+   * An .apk is only needed until the app is installed. Tells whether the app is already on the
+   * phone (same or newer version): then the installer is safe to delete.
+   */
+  private fun installerTag(f: java.io.File): String = runCatching {
+    val pm = context.packageManager
+    val apk = pm.getPackageArchiveInfo(f.absolutePath, 0) ?: return "Installer package"
+    val installed = runCatching { pm.getPackageInfo(apk.packageName, 0) }.getOrNull() ?: return "Installer · app not installed"
+    @Suppress("DEPRECATION")
+    fun code(p: android.content.pm.PackageInfo) =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) p.longVersionCode else p.versionCode.toLong()
+    when {
+      code(installed) > code(apk) -> INSTALLER_OLDER
+      else -> INSTALLER_INSTALLED
+    }
+  }.getOrDefault("Installer package")
+
+  /**
+   * Folders with no files anywhere inside them. Only the outermost empty folder is listed
+   * (deleting it removes the empty ones inside). Android/, hidden folders and the standard
+   * folders (DCIM, Music, Download…) are left alone, and so are folders changed this week.
+   */
+  @Suppress("DEPRECATION")
+  private fun scanEmptyFolders(): List<FileItem> {
+    val root = Environment.getExternalStorageDirectory()
+    val recent = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+    val out = mutableListOf<FileItem>()
+    // Returns true when [dir] holds no files at any depth.
+    fun isEmptyTree(dir: java.io.File, depth: Int): Boolean {
+      val children = dir.listFiles() ?: return false
+      if (depth > 12) return false
+      var empty = true
+      val emptyKids = mutableListOf<java.io.File>()
+      for (c in children) {
+        if (c.isFile) empty = false
+        else if (c.name.startsWith('.')) empty = false // hidden: may hold app data
+        else if (isEmptyTree(c, depth + 1)) emptyKids += c else empty = false
+      }
+      if (!empty) {
+        // This folder has files: its empty subfolders are the ones to report.
+        emptyKids.filter { it.lastModified() < recent }.forEach { d ->
+          out += FileItem(
+            id = "file:${d.absolutePath}",
+            title = d.name,
+            category = FileCategory.EMPTY_FOLDER,
+            fileSize = "Empty",
+            fileSizeBytes = 0L,
+            date = Formatters.date(d.lastModified()),
+            dateMillis = d.lastModified(),
+            groupTag = "Empty folder",
+            filePath = d.absolutePath,
+            folder = d.parentFile?.let { p -> if (p == root) "Phone storage" else p.name }.orEmpty(),
+            mimeType = "inode/directory",
+            source = FileSource.FILE_SYSTEM,
+            storage = "Phone"
+          )
+        }
+      }
+      return empty
+    }
+    runCatching {
+      root.listFiles()?.forEach { top ->
+        if (!top.isDirectory || top.name.startsWith('.') || top.name in KEEP_FOLDERS) return@forEach
+        if (isEmptyTree(top, 1)) {
+          if (top.lastModified() < recent) out += FileItem(
+            id = "file:${top.absolutePath}", title = top.name, category = FileCategory.EMPTY_FOLDER,
+            fileSize = "Empty", fileSizeBytes = 0L, date = Formatters.date(top.lastModified()), dateMillis = top.lastModified(),
+            groupTag = "Empty folder", filePath = top.absolutePath, folder = "Phone storage",
+            mimeType = "inode/directory", source = FileSource.FILE_SYSTEM, storage = "Phone"
+          )
+        }
+      }
+      // Empty subfolders inside the standard folders are fine to list too.
+      KEEP_FOLDERS.map { java.io.File(root, it) }.filter { it.isDirectory }.forEach { isEmptyTree(it, 1) }
+    }.onFailure { Log.w(TAG, "Empty folder scan failed", it) }
+    return out.sortedBy { it.filePath }
   }
 
   /**
@@ -689,6 +776,11 @@ class StorageScanner(
     storage = volumeLabels[volume.lowercase()] ?: if (volume.isBlank() || volume == "external" || volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) "Phone" else "SD card"
   )
 
+  /** Quick audio-only re-read of the media library (new, renamed or deleted songs). */
+  suspend fun scanAudio(): List<FileItem> = withContext(Dispatchers.IO) {
+    queryMedia(Kind.AUDIO).filter { !it.isWhatsApp && it.size > 0 }.map { it.toItem(FileCategory.AUDIO, groupTag = audioKind(it)) }
+  }
+
   private fun audioKind(m: RawMedia): String {
     val p = (m.path + "/" + m.name).lowercase()
     return when {
@@ -722,6 +814,10 @@ class StorageScanner(
     private const val SIMILAR_HAMMING = 10
     // Laplacian variance on a ~256px thumbnail; median real photo ≈ 3000, so <150 is the blurriest ~0.5%.
     private const val BLUR_THRESHOLD = 150.0
+    /** The sharpest region must also be soft: then nothing in the photo is in focus. */
+    private const val FOCUS_THRESHOLD = 320.0
+    /** Dark photos with more than this share of lit pixels are night scenes, not pocket shots. */
+    private const val NIGHT_LIGHTS_SHARE = 0.015
     const val OLD_MS = 30L * 24 * 60 * 60 * 1000
     private const val DARK_THRESHOLD = 14.0 // mean luma 0..255
     private const val BRIGHT_THRESHOLD = 245.0 // near-white frame
@@ -756,6 +852,13 @@ class StorageScanner(
     private const val VIDEO_COMPRESS_MIN = 30L * 1024 * 1024
     private val SCREEN_REC_HINTS = listOf("screenrecord", "screen record", "screen_record", "screen-record", "screencast")
     private val INSTALLER_EXT = setOf("apk", "apks", "xapk", "apkm")
+    const val INSTALLER_INSTALLED = "Installer · app already installed"
+    const val INSTALLER_OLDER = "Installer · newer version installed"
+    /** Standard folders Android or the phone recreate: never reported as empty themselves. */
+    private val KEEP_FOLDERS = setOf(
+      "Android", "DCIM", "Pictures", "Movies", "Music", "Download", "Documents", "Alarms", "Ringtones",
+      "Notifications", "Podcasts", "Audiobooks", "Recordings"
+    )
     private val ARCHIVE_EXT = setOf("zip", "rar", "7z", "tar", "gz", "tgz")
     private val PARTIAL_EXT = setOf("tmp", "part", "crdownload", "download")
     const val OLD_FILE_BYTES = 50L * 1024 * 1024
@@ -772,12 +875,13 @@ class StorageScanner(
       FileCategory.DUPLICATE, FileCategory.SIMILAR -> !item.isOriginal
       FileCategory.BLURRY -> item.confidenceScore >= 0.75f
       FileCategory.SCREENSHOT -> item.groupTag != DETECTED_SCREENSHOT_TAG && System.currentTimeMillis() - item.dateMillis > OLD_MS
-      FileCategory.DOWNLOADS_CACHE -> item.groupTag == "Installer package" || item.groupTag == "Incomplete download"
+      FileCategory.DOWNLOADS_CACHE -> item.groupTag == INSTALLER_INSTALLED || item.groupTag == INSTALLER_OLDER ||
+        item.groupTag == "Installer package" || item.groupTag == "Incomplete download"
       FileCategory.LARGE_VIDEO, FileCategory.WHATSAPP_MEDIA, FileCategory.DARK_PHOTO,
       FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.LARGE_PHOTO,
       FileCategory.OVEREXPOSED, FileCategory.LOW_RES, FileCategory.OTHER_APPS_MEDIA,
       FileCategory.DOCUMENT_PHOTO, FileCategory.MEME_TEXT, FileCategory.PRODUCT_PHOTO, FileCategory.AUDIO,
-      FileCategory.LARGE_OLD_FILE -> false
+      FileCategory.LARGE_OLD_FILE, FileCategory.EMPTY_FOLDER -> false
     }
   }
 }

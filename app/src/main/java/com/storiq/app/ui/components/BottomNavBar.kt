@@ -6,13 +6,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -37,8 +37,8 @@ enum class Screen(val route: String, val title: String, val selectedIcon: ImageV
   HOME("home", "Home", Icons.Filled.Home, Icons.Outlined.Home),
   PHOTOS("photos", "Photos", Icons.Filled.PhotoLibrary, Icons.Outlined.PhotoLibrary),
   VIDEOS("videos", "Videos", Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary),
+  AUDIO("audio", "Audio", Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic),
   OPTIMIZE("optimize", "Optimize", Icons.Filled.Compress, Icons.Outlined.Compress),
-  AI_CURATOR("ai_curator", "AI", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
   SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 }
 

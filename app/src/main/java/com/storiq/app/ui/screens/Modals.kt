@@ -102,6 +102,18 @@ fun CleanupConfirmationModal(
             color = MaterialTheme.colorScheme.error
           )
         }
+        // Songs the user marked as favourites or put in playlists: easy to delete by mistake.
+        val favs by com.storiq.app.data.audio.MusicLibrary.favourites.collectAsState()
+        val lists by com.storiq.app.data.audio.MusicLibrary.playlists.collectAsState()
+        val keptSongs = selectedFiles.filter { f -> f.id in favs || lists.values.any { f.id in it } }
+        if (keptSongs.isNotEmpty()) {
+          Text(
+            "Heads up: ${keptSongs.size} song(s) are in your favourites or playlists: " +
+              keptSongs.take(3).joinToString(", ") { "\"${it.title}\"" } + if (keptSongs.size > 3) " and more." else ".",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+          )
+        }
         if (trashSupported) {
           Row(
             modifier = Modifier

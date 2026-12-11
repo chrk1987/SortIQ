@@ -21,7 +21,15 @@ object ImageAnalyzer {
   private const val FULL_HASH_LIMIT = 16L * 1024 * 1024
   private const val SAMPLE_CHUNK = 1024 * 1024
 
-  data class VisualFeatures(val dHash: Long, val sharpness: Double, val brightness: Double)
+  data class VisualFeatures(
+    val dHash: Long,
+    val sharpness: Double,
+    val brightness: Double,
+    /** Laplacian variance of the sharpest of 4×4 regions: the subject, if anything is in focus. */
+    val focus: Double,
+    /** Share of pixels brighter than mid-grey: street lights, candles, a lit face. */
+    val highlights: Double
+  )
 
   /** SHA-256 of the whole file, or of size + head/middle/tail samples for files over 16 MB. */
   fun contentHash(resolver: ContentResolver, uri: Uri, size: Long): String? = runCatching {
@@ -66,7 +74,7 @@ object ImageAnalyzer {
   fun visualFeatures(resolver: ContentResolver, uri: Uri): VisualFeatures? {
     val bmp = loadThumbnail(resolver, uri) ?: return null
     return try {
-      VisualFeatures(dHash(bmp), sharpness(bmp), brightness(bmp))
+      VisualFeatures(dHash(bmp), sharpness(bmp), brightness(bmp), focus(bmp), highlights(bmp))
     } finally {
       bmp.recycle()
     }
@@ -125,6 +133,45 @@ object ImageAnalyzer {
     }
     val mean = sum / n
     return sumSq / n - mean * mean
+  }
+
+  /** Highest Laplacian variance among a 4×4 grid of regions (edge pixels excluded). */
+  fun focus(src: Bitmap, grid: Int = 4): Double {
+    val w = src.width
+    val h = src.height
+    if (w < grid * 3 || h < grid * 3) return Double.MAX_VALUE
+    val px = IntArray(w * h)
+    src.getPixels(px, 0, w, 0, 0, w, h)
+    val gray = IntArray(w * h) { luma(px[it]) }
+    val sum = DoubleArray(grid * grid)
+    val sumSq = DoubleArray(grid * grid)
+    val n = IntArray(grid * grid)
+    for (y in 1 until h - 1) {
+      val ty = (y * grid / h).coerceAtMost(grid - 1)
+      for (x in 1 until w - 1) {
+        val i = y * w + x
+        val lap = (gray[i - w] + gray[i + w] + gray[i - 1] + gray[i + 1] - 4 * gray[i]).toDouble()
+        val t = ty * grid + (x * grid / w).coerceAtMost(grid - 1)
+        sum[t] += lap
+        sumSq[t] += lap * lap
+        n[t]++
+      }
+    }
+    var best = 0.0
+    for (t in 0 until grid * grid) {
+      if (n[t] == 0) continue
+      val mean = sum[t] / n[t]
+      best = maxOf(best, sumSq[t] / n[t] - mean * mean)
+    }
+    return best
+  }
+
+  /** Fraction of pixels with luma above 128. */
+  fun highlights(src: Bitmap): Double {
+    val px = IntArray(src.width * src.height)
+    src.getPixels(px, 0, src.width, 0, 0, src.width, src.height)
+    if (px.isEmpty()) return 0.0
+    return px.count { luma(it) > 128 }.toDouble() / px.size
   }
 
   /** Mean luma 0..255. */

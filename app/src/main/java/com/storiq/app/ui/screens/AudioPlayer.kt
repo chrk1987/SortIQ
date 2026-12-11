@@ -80,6 +80,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 
 // ============================================================== player state
 
@@ -147,10 +154,63 @@ private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
 // ============================================================== full player
 
-/** Full-screen player for the current queue. Music keeps playing after it is closed. */
+/**
+ * Wraps the artwork and title: drag left for the next song, right for the previous one.
+ * The content follows the finger, then slides out and the new song slides in.
+ */
+@Composable
+private fun SwipeToSkip(player: Player?, content: @Composable () -> Unit) {
+  val haptic = LocalHapticFeedback.current
+  val scope = rememberCoroutineScope()
+  val offset = remember { Animatable(0f) }
+  Box(
+    Modifier
+      .fillMaxWidth()
+      .pointerInput(player) {
+        val width = size.width.toFloat()
+        val threshold = width * 0.22f
+        detectHorizontalDragGestures(
+          onDragEnd = {
+            val dx = offset.value
+            scope.launch {
+              val p = player
+              val goNext = dx < -threshold && p != null && p.hasNextMediaItem()
+              val goPrev = dx > threshold && p != null
+              if (goNext || goPrev) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                val dir = if (goNext) -1f else 1f
+                offset.animateTo(dir * width, tween(140))
+                if (goNext) p!!.seekToNextMediaItem()
+                else if (p!!.hasPreviousMediaItem()) p.seekToPreviousMediaItem() else p.seekTo(0)
+                offset.snapTo(-dir * width * 0.6f)
+              }
+              offset.animateTo(0f, tween(220))
+            }
+          },
+          onDragCancel = { scope.launch { offset.animateTo(0f, tween(220)) } },
+          onHorizontalDrag = { change, amount ->
+            change.consume()
+            // Resist when there is nowhere to go.
+            val blocked = player == null || (amount < 0 && offset.value <= 0f && !player.hasNextMediaItem())
+            scope.launch { offset.snapTo(offset.value + if (blocked) amount * 0.3f else amount) }
+          }
+        )
+      }
+      .graphicsLayer {
+        translationX = offset.value
+        alpha = 1f - (kotlin.math.abs(offset.value) / size.width.coerceAtLeast(1f)).coerceIn(0f, 0.6f)
+      },
+    contentAlignment = Alignment.Center
+  ) { content() }
+}
+
+/** Full-screen player for the current queue, in the golden vintage look. Music keeps playing after it is closed. */
+@Composable
+fun AudioPlayerScreen(onDismiss: () -> Unit) = com.storiq.app.ui.theme.VintageTheme { AudioPlayerContent(onDismiss) }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AudioPlayerScreen(onDismiss: () -> Unit) {
+private fun AudioPlayerContent(onDismiss: () -> Unit) {
   val context = LocalContext.current
   val controller by AudioHub.controller.collectAsStateWithLifecycle()
   val queue by AudioHub.queue.collectAsStateWithLifecycle()
@@ -159,6 +219,7 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
   val muted by AudioHub.muted.collectAsStateWithLifecycle()
   val lyrics by AudioHub.lyrics.collectAsStateWithLifecycle()
   var showLyrics by rememberSaveable { mutableStateOf(false) }
+  var fullLyrics by rememberSaveable { mutableStateOf(false) }
   val ui = rememberPlayerUi(controller)
   LaunchedEffect(Unit) { SmartVolume.ensureListening(context) }
   var showEq by remember { mutableStateOf(false) }
@@ -170,7 +231,10 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
   val p = controller
 
   Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Surface(
+      modifier = Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background),
+      color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
       Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -186,8 +250,11 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
         }
 
         Spacer(Modifier.height(8.dp))
+        // Swipe the artwork / title sideways to change song.
+        SwipeToSkip(p) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
         if (showLyrics) {
-          LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().aspectRatio(1.5f)) { ms -> p?.seekTo(ms) }
+          LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().aspectRatio(1.5f), onExpand = { fullLyrics = true }) { ms -> p?.seekTo(ms) }
         } else {
           AlbumArt(current, Modifier.fillMaxWidth(0.66f).aspectRatio(1f))
         }
@@ -207,6 +274,8 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
             )
           }
           current?.let { SongActions(it) }
+        }
+        }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -276,6 +345,11 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
           }
           HearingChip { showHearing = true }
           SmartVolumeChips(AudioHub.leveler)
+          val fade by AudioHub.fadeSec.collectAsStateWithLifecycle()
+          SmallChip(if (fade > 0) "Fade $fade s" else "Fade", Icons.Default.Gradient, selected = fade > 0) {
+            val c = AudioHub.FADE_CHOICES
+            AudioHub.setFade(context, c[(c.indexOf(fade).coerceAtLeast(0) + 1) % c.size])
+          }
           var sleepMenu by remember { mutableStateOf(false) }
           Box {
             SmallChip(
@@ -307,6 +381,11 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
         val fx = AudioHub.effects
         if (fx != null) EqualizerPanel(fx) else Text("Start playing to use the equalizer.", fontSize = 12.sp, modifier = Modifier.padding(20.dp))
       }
+    }
+    if (fullLyrics) {
+      FullScreenLyrics(
+        lyrics, ui.title.ifBlank { current?.songTitle.orEmpty() }, current?.songArtist.orEmpty(), ui, p
+      ) { fullLyrics = false }
     }
     if (showHearing) {
       ModalBottomSheet(onDismissRequest = { showHearing = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { HearingPanel() }
@@ -422,14 +501,17 @@ private fun SmallChip(label: String, icon: ImageVector, selected: Boolean = fals
 
 /** Slim bar above the bottom navigation while something is queued; tap to open the full player. */
 @Composable
-fun MiniPlayer(onOpen: () -> Unit) {
+fun MiniPlayer(onOpen: () -> Unit) = com.storiq.app.ui.theme.VintageTheme { MiniPlayerContent(onOpen) }
+
+@Composable
+private fun MiniPlayerContent(onOpen: () -> Unit) {
   val controller by AudioHub.controller.collectAsStateWithLifecycle()
   val queue by AudioHub.queue.collectAsStateWithLifecycle()
   val muted by AudioHub.muted.collectAsStateWithLifecycle()
   val ui = rememberPlayerUi(controller)
   if (controller == null || ui.count == 0) return
   val current = queue.getOrNull(ui.index)
-  Surface(color = MaterialTheme.colorScheme.secondaryContainer, tonalElevation = 3.dp) {
+  Surface(color = com.storiq.app.ui.theme.Vintage.Walnut, contentColor = com.storiq.app.ui.theme.Vintage.Cream) {
     Column {
       LinearProgressIndicator(
         progress = { if (ui.duration > 0) (ui.position.toFloat() / ui.duration).coerceIn(0f, 1f) else 0f },
@@ -492,7 +574,7 @@ private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier
     Canvas(modifier) { tick; drawBars(shown, peaks, voice, segments = 6, columns = 5, showPeaks = false) }
     return
   }
-  Surface(color = Color(0xFF101014), shape = RoundedCornerShape(12.dp), modifier = modifier) {
+  Surface(color = com.storiq.app.ui.theme.Vintage.Panel, shape = RoundedCornerShape(12.dp), modifier = modifier) {
     Box(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
       when (mode) {
         VisualMode.SPECTRUM -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) {
@@ -502,7 +584,7 @@ private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier
         VisualMode.METER -> Column(Modifier.fillMaxSize().padding(top = 16.dp), verticalArrangement = Arrangement.SpaceEvenly) {
           listOf("L", "R").forEach { ch ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-              Text(ch, fontSize = 10.sp, color = Color(0xFFB0B0B8), modifier = Modifier.width(14.dp))
+              Text(ch, fontSize = 10.sp, color = com.storiq.app.ui.theme.Vintage.PanelText, modifier = Modifier.width(14.dp))
               Canvas(Modifier.weight(1f).height(12.dp)) { tick; drawMeter(meter[if (ch == "L") 0 else 1], voice) }
             }
           }
@@ -513,15 +595,15 @@ private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier
             Canvas(Modifier.weight(1f).fillMaxHeight()) { tick; drawVu(anim.needles[i], anim.vuPeak[i] > 0f, ch, measurer) }
           }
         }
-        VisualMode.OFF -> Text("Visualiser off · tap to turn on", fontSize = 11.sp, color = Color(0xFF8A8A94), modifier = Modifier.align(Alignment.Center))
+        VisualMode.OFF -> Text("Visualiser off · tap to turn on", fontSize = 11.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim, modifier = Modifier.align(Alignment.Center))
       }
       if (mode != VisualMode.OFF) {
         Row(Modifier.align(Alignment.TopStart), verticalAlignment = Alignment.CenterVertically) {
-          Box(Modifier.size(6.dp).clip(CircleShape).background(if (!playing) Color(0xFF55555E) else if (voice) LED_VOICE else LED_GREEN))
+          Box(Modifier.size(6.dp).clip(CircleShape).background(if (!playing) Color(0xFF5A4A36) else if (voice) LED_VOICE else LED_GREEN))
           Spacer(Modifier.width(5.dp))
-          Text(if (!playing) "Paused" else s.kind.label, fontSize = 9.sp, color = Color(0xFFB0B0B8), fontWeight = FontWeight.SemiBold)
+          Text(if (!playing) "Paused" else s.kind.label, fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelText, fontWeight = FontWeight.SemiBold)
         }
-        Text("${mode.label} · tap to change", fontSize = 9.sp, color = Color(0xFF6E6E78), modifier = Modifier.align(Alignment.TopEnd))
+        Text("${mode.label} · tap to change", fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim, modifier = Modifier.align(Alignment.TopEnd))
       }
     }
   }
@@ -575,7 +657,7 @@ private val LED_AMBER = Color(0xFFFFB300)
 private val LED_RED = Color(0xFFFF3B30)
 private val LED_VOICE = Color(0xFF40C8F4)
 private val LED_VOICE_TOP = Color(0xFF8E7CFF)
-private val LED_OFF = Color(0xFF26262C)
+private val LED_OFF = Color(0xFF2A2018)
 
 private fun ledColor(frac: Float, voice: Boolean): Color = when {
   voice -> if (frac > 0.75f) LED_VOICE_TOP else LED_VOICE
@@ -683,7 +765,7 @@ private fun EqualizerPanel(effects: AudioEffects) {
       }
     }
 
-    Surface(color = Color(0xFF101014), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = com.storiq.app.ui.theme.Vintage.Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
       Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
         (0 until effects.bandCount).forEach { band ->
           LedBand(
@@ -719,7 +801,7 @@ private fun LedBand(level: Int, range: IntRange, label: String, active: Boolean,
   val lit = (((level - range.first).toFloat() / span) * LED_SEGMENTS).roundToInt().coerceIn(1, LED_SEGMENTS)
   val currentOnChange by rememberUpdatedState(onChange)
   Column(horizontalAlignment = Alignment.CenterHorizontally) {
-    Text("${if (level > 0) "+" else ""}${(level / 100f).roundToInt()} dB", fontSize = 9.sp, color = Color(0xFFB0B0B8))
+    Text("${if (level > 0) "+" else ""}${(level / 100f).roundToInt()} dB", fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelText)
     Spacer(Modifier.height(4.dp))
     Column(
       Modifier.width(26.dp).height(150.dp).pointerInput(range) {
@@ -746,12 +828,12 @@ private fun LedBand(level: Int, range: IntRange, label: String, active: Boolean,
         val on = seg <= lit
         Box(
           Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(2.dp))
-            .background(if (on && active) ledColor(seg.toFloat() / LED_SEGMENTS, voice = false) else if (on) Color(0xFF6E6E78) else LED_OFF)
+            .background(if (on && active) ledColor(seg.toFloat() / LED_SEGMENTS, voice = false) else if (on) com.storiq.app.ui.theme.Vintage.PanelDim else LED_OFF)
         )
       }
     }
     Spacer(Modifier.height(4.dp))
-    Text(label, fontSize = 9.sp, color = Color(0xFFB0B0B8))
+    Text(label, fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelText)
   }
 }
 
@@ -803,7 +885,16 @@ fun CompactSlider(
 
 /** Lyrics in place of the album art: synced lines highlight and scroll along (tap a line to jump). */
 @Composable
-private fun LyricsView(lyrics: Lyrics?, positionMs: Long, modifier: Modifier, onSeek: (Long) -> Unit) {
+private fun LyricsView(
+  lyrics: Lyrics?,
+  positionMs: Long,
+  modifier: Modifier,
+  /** Big text for the full-screen view. */
+  large: Boolean = false,
+  /** Shows a "full screen" button when set. */
+  onExpand: (() -> Unit)? = null,
+  onSeek: (Long) -> Unit
+) {
   val context = LocalContext.current
   val lookup by AudioHub.lyricsLookup.collectAsStateWithLifecycle()
   var pasting by remember { mutableStateOf(false) }
@@ -865,13 +956,21 @@ private fun LyricsView(lyrics: Lyrics?, positionMs: Long, modifier: Modifier, on
     }
     val current = lyrics.indexAt(positionMs)
     val listState = rememberLazyListState()
-    LaunchedEffect(current) { if (current >= 0) listState.animateScrollToItem((current - 2).coerceAtLeast(0)) }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+    // Keep the sung line a little above the middle (further down on the big screen).
+    LaunchedEffect(current) { if (current >= 0) listState.animateScrollToItem((current - if (large) 4 else 2).coerceAtLeast(0)) }
+    Box(Modifier.fillMaxSize()) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (large) 24.dp else 16.dp, vertical = if (large) 40.dp else 14.dp)) {
       itemsIndexed(lyrics.lines) { i, line ->
         val active = i == current
         Text(
           line.text.ifBlank { "♪" },
-          fontSize = if (active) 15.sp else 13.sp,
+          fontSize = when {
+            large && active -> 26.sp
+            large -> 20.sp
+            active -> 15.sp
+            else -> 13.sp
+          },
+          lineHeight = if (large) 30.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
           fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
           color = when {
             active -> MaterialTheme.colorScheme.primary
@@ -881,7 +980,7 @@ private fun LyricsView(lyrics: Lyrics?, positionMs: Long, modifier: Modifier, on
           textAlign = TextAlign.Center,
           modifier = Modifier.fillMaxWidth()
             .then(if (lyrics.synced) Modifier.clickable { onSeek(line.timeMs) } else Modifier)
-            .padding(vertical = 4.dp)
+            .padding(vertical = if (large) 8.dp else 4.dp)
         )
       }
       item {
@@ -895,6 +994,58 @@ private fun LyricsView(lyrics: Lyrics?, positionMs: Long, modifier: Modifier, on
       item {
         Text("From the ${lyrics.source}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
       }
+    }
+    if (onExpand != null) {
+      FilledTonalIconButton(onClick = onExpand, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(34.dp)) {
+        Icon(Icons.Default.Fullscreen, contentDescription = "Full-screen lyrics", modifier = Modifier.size(20.dp))
+      }
+    }
+    }
+  }
+}
+
+/**
+ * Lyrics filling the whole screen, big and centred, following the song (tap a line to jump to
+ * it). The screen stays on while it is open. Play/pause, previous/next and the time are at the bottom.
+ */
+@Composable
+private fun FullScreenLyrics(lyrics: Lyrics?, title: String, artist: String, ui: PlayerUiState, player: Player?, onClose: () -> Unit) {
+  val view = androidx.compose.ui.platform.LocalView.current
+  DisposableEffect(Unit) {
+    view.keepScreenOn = true
+    onDispose { view.keepScreenOn = false }
+  }
+  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Surface(Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
+    Column(
+      Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
+      horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onClose) { Icon(Icons.Default.FullscreenExit, contentDescription = "Close full-screen lyrics") }
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+          Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
+          if (artist.isNotBlank()) Text(artist, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(48.dp))
+      }
+      LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().weight(1f), large = true) { ms -> player?.seekTo(ms) }
+      Spacer(Modifier.height(8.dp))
+      val fraction = if (ui.duration > 0) (ui.position.toFloat() / ui.duration).coerceIn(0f, 1f) else 0f
+      LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(3.dp), drawStopIndicator = {})
+      Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        Text(Formatters.duration(ui.position).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.weight(1f))
+        Text(Formatters.duration(ui.duration).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { player?.seekToPrevious() }) { Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(30.dp)) }
+        FilledIconButton(onClick = { player?.let { if (it.isPlaying) it.pause() else it.play() } }, modifier = Modifier.size(56.dp)) {
+          Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (ui.isPlaying) "Pause" else "Play", modifier = Modifier.size(32.dp))
+        }
+        IconButton(onClick = { player?.seekToNext() }, enabled = ui.hasNext) { Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(30.dp)) }
+      }
+    }
     }
   }
 }
@@ -960,14 +1111,14 @@ private fun DrawScope.drawVu(vu: Float, peak: Boolean, channel: String, measurer
 private fun ToneSection() {
   val bass by ToneControl.bass.collectAsStateWithLifecycle()
   val treble by ToneControl.treble.collectAsStateWithLifecycle()
-  Surface(color = Color(0xFF101014), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+  Surface(color = com.storiq.app.ui.theme.Vintage.Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
     Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-      Text("TONE", fontSize = 9.sp, letterSpacing = 2.sp, color = Color(0xFF8A8A94), fontWeight = FontWeight.Bold)
+      Text("TONE", fontSize = 9.sp, letterSpacing = 2.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim, fontWeight = FontWeight.Bold)
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
         ToneKnob("BASS", bass, ToneControl::setBass)
         ToneKnob("TREBLE", treble, ToneControl::setTreble)
       }
-      Text("Turn a knob, or drag up/down from its centre · double-tap resets", fontSize = 9.sp, color = Color(0xFF8A8A94))
+      Text("Turn a knob, or drag up/down from its centre · double-tap resets", fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim)
     }
   }
 }
@@ -985,7 +1136,7 @@ private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
   val primary = MaterialTheme.colorScheme.primary
   var lastTap by remember { mutableLongStateOf(0L) }
   Column(horizontalAlignment = Alignment.CenterHorizontally) {
-    Text(label, fontSize = 10.sp, letterSpacing = 1.5.sp, color = Color(0xFFB0B0B8), fontWeight = FontWeight.Bold)
+    Text(label, fontSize = 10.sp, letterSpacing = 1.5.sp, color = com.storiq.app.ui.theme.Vintage.PanelText, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(4.dp))
     Canvas(
       Modifier.size(84.dp).pointerInput(Unit) {
@@ -1050,17 +1201,17 @@ private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
         val dir = Offset(kotlin.math.sin(rad).toFloat(), -kotlin.math.cos(rad).toFloat())
         val outer = size.minDimension / 2 - 1.dp.toPx()
         val len = if (k % 6 == 0) 5.dp.toPx() else 2.5.dp.toPx()
-        drawLine(Color(0xFF55555F), center + dir * (outer - len), center + dir * outer, strokeWidth = 1.dp.toPx())
+        drawLine(Color(0xFF7A6446), center + dir * (outer - len), center + dir * outer, strokeWidth = 1.dp.toPx())
       }
       val ringInset = inset + 6.dp.toPx()
       val ringSize = androidx.compose.ui.geometry.Size(size.width - ringInset * 2, size.height - ringInset * 2)
-      drawArc(Color(0xFF2E2E36), startAngle = 135f, sweepAngle = 270f, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
+      drawArc(Color(0xFF3A2C1E), startAngle = 135f, sweepAngle = 270f, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
       val sweep = 135f * value / ToneControl.MAX_DB
       drawArc(primary, startAngle = 270f, sweepAngle = sweep, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
       // Knob body with a pointer line.
       val body = size.minDimension / 2 - ringInset - stroke - 3.dp.toPx()
-      drawCircle(Color(0xFF0A0A0D), radius = body + 1.5.dp.toPx())
-      drawCircle(Brush.radialGradient(listOf(Color(0xFF5A5A66), Color(0xFF24242B)), center = center - Offset(body * 0.25f, body * 0.25f), radius = body * 1.3f), radius = body)
+      drawCircle(Color(0xFF0E0906), radius = body + 1.5.dp.toPx())
+      drawCircle(Brush.radialGradient(listOf(Color(0xFFC9A15A), Color(0xFF5A3F1C)), center = center - Offset(body * 0.25f, body * 0.25f), radius = body * 1.3f), radius = body)
       val a = Math.toRadians(sweep.toDouble())
       val dir = Offset(kotlin.math.sin(a).toFloat(), -kotlin.math.cos(a).toFloat())
       drawLine(Color.White, center + dir * (body * 0.3f), center + dir * (body * 0.85f), strokeWidth = 2.5.dp.toPx(), cap = StrokeCap.Round)
@@ -1068,7 +1219,7 @@ private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
     Spacer(Modifier.height(2.dp))
     Text(
       if (value == 0f) "0 dB" else "${if (value > 0) "+" else ""}${"%.1f".format(value).removeSuffix(".0")} dB",
-      fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (value == 0f) Color(0xFF8A8A94) else primary
+      fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (value == 0f) com.storiq.app.ui.theme.Vintage.PanelDim else primary
     )
   }
 }

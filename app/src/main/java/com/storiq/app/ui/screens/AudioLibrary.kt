@@ -58,7 +58,8 @@ enum class LibraryView(val label: String, val icon: ImageVector, val key: ((File
   FOLDERS("Folders", Icons.Default.Folder, { it.folder.ifBlank { "Other" } }),
   FAVOURITES("Favourites", Icons.Default.Favorite),
   PLAYLISTS("Playlists", Icons.AutoMirrored.Filled.QueueMusic),
-  DUPLICATES("Duplicates", Icons.Default.ContentCopy)
+  DUPLICATES("Duplicates", Icons.Default.ContentCopy),
+  LOW_QUALITY("Low quality", Icons.Default.GraphicEq)
 }
 
 /** What the Audio tab is showing: view, open album / artist / folder / playlist, filters and sort. */
@@ -112,6 +113,7 @@ fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): Audi
       val d = MusicLibrary.findDuplicates(allAudio.filter(::matches))
       AudioContent(d.flatMap { it.all }, duplicates = d)
     }
+    LibraryView.LOW_QUALITY -> AudioContent(MusicLibrary.findLowQuality(allAudio.filter(::matches)))
   }
 }
 
@@ -143,7 +145,7 @@ fun LazyListScope.audioLibraryItems(
     }
   }
 
-  if (lib.view != LibraryView.DUPLICATES && lib.view != LibraryView.PLAYLISTS && allAudio.map { it.groupTag }.distinct().size > 1) {
+  if (lib.view != LibraryView.DUPLICATES && lib.view != LibraryView.PLAYLISTS && lib.view != LibraryView.LOW_QUALITY && allAudio.map { it.groupTag }.distinct().size > 1) {
     item(key = "lib_kinds") {
       val kinds = allAudio.groupBy { it.groupTag }
       Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -222,6 +224,7 @@ fun LazyListScope.audioLibraryItems(
         when (lib.view) {
           LibraryView.FAVOURITES -> "No favourites yet. Tap the heart on any song to add it here."
           LibraryView.PLAYLISTS -> "This playlist is empty. Use ⋮ → Add to playlist on any song."
+          LibraryView.LOW_QUALITY -> "No low-quality songs. Every song is saved at ${MusicLibrary.LOW_KBPS} kbps or better."
           else -> "Nothing matches."
         }
       )
@@ -236,8 +239,19 @@ fun LazyListScope.audioLibraryItems(
     )
   }
   val playlist = if (lib.view == LibraryView.PLAYLISTS) open else null
+  val lowQuality = lib.view == LibraryView.LOW_QUALITY
+  if (lowQuality) item(key = "lq_note") {
+    Text(
+      "${content.songs.size} songs are saved below ${MusicLibrary.LOW_KBPS} kbps (${Formatters.size(content.songs.sumOf { it.fileSizeBytes })}). " +
+        "They can sound dull or watery. Replace them with a better copy, or delete the ones you don't need.",
+      fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp)
+    )
+  }
   itemsIndexed(content.songs, key = { _, f -> f.id }) { i, f ->
-    AudioFileCard(file = f, onToggle = { onToggleSelection(f.id) }, onPlay = { onPlayAudio(content.songs, i) }, playlist = playlist)
+    AudioFileCard(
+      file = f, onToggle = { onToggleSelection(f.id) }, onPlay = { onPlayAudio(content.songs, i) }, playlist = playlist,
+      badge = if (lowQuality) "≈ ${MusicLibrary.kbps(f)} kbps · low quality" else null
+    )
   }
 }
 
@@ -421,6 +435,9 @@ private fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, on
 // ============================================================== per-song actions
 
 /** Heart (favourite) and ⋮ menu: add to playlist, remove from [playlist], set as ringtone / notification / alarm. */
+/** Deletes a song file (system confirmation, trash setting, queue update); provided by MainActivity. */
+val LocalSongDeleter = staticCompositionLocalOf<((FileItem) -> Unit)?> { null }
+
 @Composable
 fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = true) {
   val context = LocalContext.current
@@ -429,6 +446,8 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
   val fav = file.id in favs
   var menu by remember { mutableStateOf(false) }
   var addTo by remember { mutableStateOf(false) }
+  var confirmDelete by remember { mutableStateOf(false) }
+  val deleter = LocalSongDeleter.current
   val btn = if (compact) Modifier.size(36.dp) else Modifier
   val iconSize = if (compact) 20.dp else 24.dp
   IconButton(onClick = { MusicLibrary.toggleFavourite(file.id) }, modifier = btn) {
@@ -483,9 +502,45 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
           }
         )
       }
+      if (deleter != null) {
+        HorizontalDivider()
+        DropdownMenuItem(
+          text = { Text("Delete song", fontSize = 13.sp, color = MaterialTheme.colorScheme.error) },
+          leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
+          onClick = { menu = false; confirmDelete = true }
+        )
+      }
     }
   }
   if (addTo) AddToPlaylistDialog(listOf(file.id)) { addTo = false }
+  if (confirmDelete && deleter != null) {
+    val playlists by MusicLibrary.playlists.collectAsStateWithLifecycle()
+    val inLists = playlists.filterValues { file.id in it }.keys
+    AlertDialog(
+      onDismissRequest = { confirmDelete = false },
+      title = { Text("Delete this song?") },
+      text = {
+        Text(
+          buildString {
+            append("\"${file.songTitle}\" (${file.fileSize}) will be removed from this phone.")
+            if (fav || inLists.isNotEmpty()) {
+              append(" It is in ")
+              append((listOfNotNull(if (fav) "Favourites" else null) + inLists.map { "\"$it\"" }).joinToString(", "))
+              append(".")
+            }
+            append(" If it is playing, the next song starts.")
+          },
+          fontSize = 13.sp
+        )
+      },
+      confirmButton = {
+        TextButton(onClick = { confirmDelete = false; deleter(file) }) {
+          Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+    )
+  }
 }
 
 @Composable

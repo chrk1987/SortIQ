@@ -141,6 +141,22 @@ object MusicLibrary {
       .sortedByDescending { it.wastedBytes }
   }
 
+  // ------------------------------------------------------------ quality
+
+  /** Average bitrate in kbit/s worked out from size and length (0 if unknown). */
+  fun kbps(f: FileItem): Int = if (f.durationMs > 0) (f.fileSizeBytes * 8 / f.durationMs).toInt() else 0
+
+  /**
+   * Songs (not recordings / calls, which are meant to be small) of a minute or more saved
+   * below 112 kbps: they sound dull or "watery", so a better copy is worth getting.
+   */
+  fun findLowQuality(audio: List<FileItem>): List<FileItem> = audio
+    .filter { it.groupTag == com.storiq.app.data.StorageScanner.AUDIO_MUSIC && it.durationMs >= 60_000 }
+    .filter { kbps(it) in 1 until LOW_KBPS }
+    .sortedBy { kbps(it) }
+
+  const val LOW_KBPS = 112
+
   // ------------------------------------------------------------ ringtone
 
   enum class ToneType(val label: String, val type: Int) {

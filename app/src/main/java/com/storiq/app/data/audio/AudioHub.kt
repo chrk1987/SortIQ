@@ -65,6 +65,34 @@ object AudioHub {
   private val _muted = MutableStateFlow(false)
   val muted: StateFlow<Boolean> = _muted.asStateFlow()
 
+  /** Fade between songs, in seconds (0 = off): the old song fades out and the next fades in. */
+  private val _fadeSec = MutableStateFlow(0)
+  val fadeSec: StateFlow<Int> = _fadeSec.asStateFlow()
+  private var fadingIn = false
+  val FADE_CHOICES = listOf(0, 3, 6, 10)
+
+  fun setFade(context: Context, seconds: Int) {
+    _fadeSec.value = seconds
+    context.getSharedPreferences("storiq_audio_fade", Context.MODE_PRIVATE).edit().putInt("sec", seconds).apply()
+    if (seconds == 0) { fadingIn = false; applyVolume(1f) }
+  }
+
+  private fun applyVolume(level: Float) {
+    player?.volume = if (_muted.value) 0f else level
+  }
+
+  /** Volume for the fade: down over the last seconds before the next song, up over its first seconds. */
+  private fun fadeLevel(p: ExoPlayer): Float {
+    val fadeMs = _fadeSec.value * 1000L
+    if (fadeMs <= 0 || p.duration <= 0) return 1f
+    val pos = p.currentPosition
+    val left = p.duration - pos
+    val out = if (p.hasNextMediaItem() && !p.pauseAtEndOfMediaItems && left < fadeMs) left.toFloat() / fadeMs else 1f
+    val inn = if (fadingIn && pos < fadeMs) pos.toFloat() / fadeMs else { fadingIn = false; 1f }
+    val f = minOf(out, inn).coerceIn(0f, 1f)
+    return f * f * (3 - 2 * f) // smooth curve: no sudden drop at the start or end
+  }
+
   /** Auto volume + Noise boost for music, applied through the effects' loudness enhancer. */
   val leveler = SmartVolume.Leveler { mb -> effects?.setExtraGain(mb) }
 
@@ -161,6 +189,7 @@ object AudioHub {
       last = now
       player?.let { if (it.duration > 0) itemDurationMs = it.duration }
       leveler.tick(dt)
+      player?.let { if (_fadeSec.value > 0) applyVolume(fadeLevel(it)) }
       val fx = effects
       HearingCare.tick(
         dt, player?.isPlaying == true, leveler.recentDb,
@@ -179,10 +208,12 @@ object AudioHub {
     ToneControl.init(context)
     HearingCare.init(context)
     p.volume = if (_muted.value) 0f else 1f
+    _fadeSec.value = context.getSharedPreferences("storiq_audio_fade", Context.MODE_PRIVATE).getInt("sec", 0)
     prefs = context.getSharedPreferences("storiq_audio_resume", Context.MODE_PRIVATE)
     p.addListener(object : Player.Listener {
       override fun onIsPlayingChanged(isPlaying: Boolean) {
         isPlayingNow = isPlaying
+        PlayerWidget.refresh(context)
         savePosition()
         val chor = Choreographer.getInstance()
         chor.removeFrameCallback(pump)
@@ -207,12 +238,30 @@ object AudioHub {
           }
         }
         serial++
+        PlayerWidget.refresh(context)
+        // Fade the new song in when the previous one faded out by itself.
+        fadingIn = natural && _fadeSec.value > 0
+        if (_fadeSec.value > 0) applyVolume(if (fadingIn) 0f else 1f)
         if (!natural) lastJumpAt = SystemClock.elapsedRealtime()
         leveler.newTrack()
         _lyrics.value = null
         _lyricsLookup.value = LyricsLookup.IDLE
         _resumedFrom.value = 0L
         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) main.post { resumeIfSaved() }
+      }
+      override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+        // The song's file is gone (deleted elsewhere): drop it and carry on with the next one.
+        val missing = error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+          error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NO_PERMISSION
+        val id = p.currentMediaItem?.mediaId ?: return
+        if (missing) main.post {
+          val keepPlaying = p.playWhenReady
+          removeFromQueue(setOf(id))
+          if (p.mediaItemCount > 0) {
+            p.prepare()
+            p.playWhenReady = keepPlaying
+          }
+        }
       }
       override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
@@ -236,6 +285,7 @@ object AudioHub {
     effects?.release()
     effects = null
     player = null
+    appContext?.let { PlayerWidget.refresh(it) }
     _lyrics.value = null
     _spectrum.value = Spectrum.EMPTY
     _sleepAt.value = 0L
@@ -422,6 +472,67 @@ object AudioHub {
       c.prepare()
       c.play()
     }
+  }
+
+  /**
+   * Removes deleted songs from the queue. If the song playing now is one of them, playback
+   * moves straight on to the next song; an emptied queue stops the player.
+   */
+  fun removeFromQueue(ids: Set<String>) {
+    if (ids.isEmpty() || _queue.value.none { it.id in ids }) return
+    val p: Player? = player ?: _controller.value
+    if (p != null) {
+      for (i in p.mediaItemCount - 1 downTo 0) {
+        if (p.getMediaItemAt(i).mediaId in ids) p.removeMediaItem(i)
+      }
+    }
+    _queue.value = _queue.value.filter { it.id !in ids }
+    if (_queue.value.isEmpty()) stop()
+  }
+
+  /** A car screen (Android Auto) started a list: show the same queue in the app. */
+  internal fun setQueueFromBrowser(files: List<FileItem>) {
+    _queue.value = files
+  }
+
+  // ------------------------------------------------------------ home-screen widget
+
+  data class NowPlaying(val title: String, val artist: String, val playing: Boolean)
+
+  internal fun widgetNowPlaying(): NowPlaying? {
+    val p = player ?: return null
+    val item = p.currentMediaItem ?: return null
+    val song = _queue.value.firstOrNull { it.id == item.mediaId }
+    return NowPlaying(
+      song?.songTitle ?: item.mediaMetadata.title?.toString().orEmpty(),
+      song?.songArtist ?: item.mediaMetadata.artist?.toString().orEmpty(),
+      p.isPlaying
+    )
+  }
+
+  /** false when the player isn't running (nothing queued), so the widget opens the app instead. */
+  internal fun widgetTogglePlay(): Boolean {
+    val p = player ?: return false
+    if (p.mediaItemCount == 0) return false
+    if (p.isPlaying) p.pause() else {
+      if (p.playbackState == Player.STATE_IDLE || p.playbackState == Player.STATE_ENDED) p.prepare()
+      p.play()
+    }
+    return true
+  }
+
+  internal fun widgetNext(): Boolean {
+    val p = player ?: return false
+    if (p.mediaItemCount == 0) return false
+    if (p.hasNextMediaItem()) p.seekToNextMediaItem()
+    return true
+  }
+
+  internal fun widgetPrevious(): Boolean {
+    val p = player ?: return false
+    if (p.mediaItemCount == 0) return false
+    p.seekToPrevious()
+    return true
   }
 
   /** Stops playback and clears the queue (the notification goes away). */

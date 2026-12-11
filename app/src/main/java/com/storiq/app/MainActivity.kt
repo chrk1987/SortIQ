@@ -110,6 +110,7 @@ class MainActivity : FragmentActivity() {
     if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_OPEN_CLEANUP, false) == true) openCleanup = true
     enableEdgeToEdge()
     com.storiq.app.data.CleanupReminder.init(this)
+    com.storiq.app.data.audio.MusicLibrary.init(this)
     appLockEnabled = runBlocking { (application as StorIQApp).settings.settings.first().appLock }
     if (savedInstanceState == null && appLockEnabled) locked = true
     setContent {
@@ -127,6 +128,7 @@ class MainActivity : FragmentActivity() {
       val optimizable by viewModel.optimizable.collectAsStateWithLifecycle()
       val waSorting by viewModel.waSorting.collectAsStateWithLifecycle()
       val optimizeProgress by viewModel.optimizeProgress.collectAsStateWithLifecycle()
+      val audioRefreshing by viewModel.audioRefreshing.collectAsStateWithLifecycle()
       var showDriveScreen by rememberSaveable { mutableStateOf(false) }
       var showAppCacheScreen by rememberSaveable { mutableStateOf(false) }
       var initialVideoCategory by remember { mutableStateOf(FileCategory.LARGE_VIDEO) }
@@ -145,9 +147,10 @@ class MainActivity : FragmentActivity() {
       var initialPhotoCategory by remember { mutableStateOf(FileCategory.DUPLICATE) }
       val goToCategory: (FileCategory) -> Unit = { cat ->
         when (cat) {
-          FileCategory.LARGE_VIDEO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.AUDIO -> {
+          FileCategory.LARGE_VIDEO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING -> {
             initialVideoCategory = cat; currentScreen = "videos"
           }
+          FileCategory.AUDIO -> currentScreen = "audio"
           else -> { initialPhotoCategory = cat; currentScreen = "photos" }
         }
       }
@@ -173,9 +176,11 @@ class MainActivity : FragmentActivity() {
       var showPremiumScreen by rememberSaveable { mutableStateOf(false) }
       var showCloudScreen by rememberSaveable { mutableStateOf(false) }
       var aiPromptQuery by remember { mutableStateOf<String?>(null) }
+      var aiFromSettings by rememberSaveable { mutableStateOf(false) }
       var permissionAsked by rememberSaveable { mutableStateOf(false) }
       var permanentlyDenied by remember { mutableStateOf(false) }
       val snackbar = remember { SnackbarHostState() }
+      val songDeleter: (com.storiq.app.data.FileItem) -> Unit = remember { { f -> viewModel.deleteSong(f) } }
 
       val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permissionAsked = true
@@ -276,7 +281,8 @@ class MainActivity : FragmentActivity() {
         }
 
         BackHandler(enabled = currentScreen != "home" && !showHistoryScreen && !showPremiumScreen && !showCloudScreen && !showDriveScreen && !showAppCacheScreen) {
-          currentScreen = "home"
+          // AI is opened from Settings (or Home); back returns there.
+          currentScreen = if (currentScreen == "ai_curator" && aiFromSettings) "settings" else "home"
         }
 
         if (mediaAccess == MediaAccess.NONE) {
@@ -295,7 +301,12 @@ class MainActivity : FragmentActivity() {
             onBack = { showAppCacheScreen = false }
           )
         } else if (showDriveScreen) {
-          DriveScreen(moveToTrash = settings.moveToTrash, onBack = { showDriveScreen = false })
+          DriveScreen(
+            moveToTrash = settings.moveToTrash,
+            onBack = { showDriveScreen = false },
+            phoneVideos = files.filter { it.category == FileCategory.LARGE_VIDEO && it.source == com.storiq.app.data.FileSource.MEDIA_STORE },
+            onFreePhoneFiles = { ids -> viewModel.deleteBackedUp(ids) }
+          )
         } else if (showHistoryScreen) {
           CleanupHistoryScreen(
             history = cleanupHistory,
@@ -320,7 +331,7 @@ class MainActivity : FragmentActivity() {
             onOpenDrive = { showCloudScreen = false; showDriveScreen = true },
             onBack = { showCloudScreen = false }
           )
-        } else {
+        } else CompositionLocalProvider(com.storiq.app.ui.screens.LocalSongDeleter provides songDeleter) {
           Scaffold(
             modifier = Modifier.fillMaxSize(),
             snackbarHost = { SnackbarHost(snackbar) },
@@ -328,7 +339,7 @@ class MainActivity : FragmentActivity() {
               Column {
                 MiniPlayer(onOpen = { showPlayer = true })
                 StorIQBottomNav(
-                  currentRoute = currentScreen,
+                  currentRoute = if (currentScreen == "ai_curator") "settings" else currentScreen,
                   onNavigate = { screen -> currentScreen = screen.route }
                 )
               }
@@ -365,6 +376,7 @@ class MainActivity : FragmentActivity() {
                   onNavigateToCleanup = { showCleanupModal = true },
                   onNavigateToAi = { query ->
                     aiPromptQuery = query
+                    aiFromSettings = false
                     currentScreen = "ai_curator"
                   },
                   onNavigateToInsights = { currentScreen = "insights" },
@@ -388,12 +400,25 @@ class MainActivity : FragmentActivity() {
                   initialCategory = initialVideoCategory,
                   onToggleSelection = { fileId -> viewModel.toggleFileSelection(fileId) },
                   onSelectAll = { cat, select -> viewModel.selectAllInCategory(cat, select) },
+                  optimizable = optimizable,
+                  estimateSaving = { viewModel.estimateSaving(it) },
+                  onCompress = { ids ->
+                    viewModel.selectOnlyOptimize(ids)
+                    currentScreen = "optimize"
+                  },
+                  onNavigateToCleanup = { showCleanupModal = true }
+                )
+                "audio" -> AudioScreen(
+                  files = files,
+                  onToggleSelection = { fileId -> viewModel.toggleFileSelection(fileId) },
                   onPlayAudio = { list, start ->
                     com.storiq.app.data.audio.AudioHub.playQueue(this@MainActivity, list, start)
                     showPlayer = true
                   },
                   onRenameAudio = { viewModel.applyRenames(it) },
-                  onNavigateToCleanup = { showCleanupModal = true }
+                  onNavigateToCleanup = { showCleanupModal = true },
+                  refreshing = audioRefreshing,
+                  onRefresh = { announce -> viewModel.refreshAudio(announce) }
                 )
                 "insights" -> InsightsScreen(summary = summary, files = files)
                 "optimize" -> OptimizeScreen(
@@ -441,6 +466,11 @@ class MainActivity : FragmentActivity() {
                   onOpenAppSettings = openAppSettings,
                   onNavigateToInsights = { currentScreen = "insights" },
                   onNavigateToPremium = { showPremiumScreen = true },
+                  onNavigateToAi = {
+                    aiPromptQuery = null
+                    aiFromSettings = true
+                    currentScreen = "ai_curator"
+                  },
                   onNavigateToHistory = { showHistoryScreen = true }
                 )
               }

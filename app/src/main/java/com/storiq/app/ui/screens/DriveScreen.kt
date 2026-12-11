@@ -1,5 +1,6 @@
 package com.storiq.app.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -41,6 +42,10 @@ private val DRIVE_TABS = listOf(
 fun DriveScreen(
   moveToTrash: Boolean,
   onBack: () -> Unit,
+  /** Large videos on the phone that can be backed up here and then removed from the phone. */
+  phoneVideos: List<com.storiq.app.data.FileItem> = emptyList(),
+  /** Called with the files Drive confirmed, to delete them from the phone (system confirmation). */
+  onFreePhoneFiles: (List<String>) -> Unit = {},
   vm: DriveViewModel = viewModel()
 ) {
   val state by vm.state.collectAsStateWithLifecycle()
@@ -99,6 +104,11 @@ fun DriveScreen(
           verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           item { QuotaCard(state, onLink = { vm.link() }, onUnlink = { vm.unlink() }, onEmptyTrash = { vm.emptyTrash() }) }
+          if (phoneVideos.isNotEmpty()) item {
+            BackupCard(phoneVideos, linked = state.linked, busy = state.busy) { chosen ->
+              vm.backupThenFree(chosen) { ids -> onFreePhoneFiles(ids) }
+            }
+          }
 
           if (state.busy) {
             item {
@@ -317,4 +327,75 @@ private fun openGoogleStorageManager(context: android.content.Context, email: St
     ?.takeIf { it != "android" } // "android" = no default browser, let the system ask
   runCatching { context.startActivity(intent.apply { browser?.let { setPackage(it) } }) }
     .onFailure { runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) } }
+}
+
+/** Back up big phone videos to Drive ("StorIQ Backup"), then delete the phone copies that checked out. */
+@Composable
+private fun BackupCard(
+  videos: List<com.storiq.app.data.FileItem>,
+  linked: Boolean,
+  busy: Boolean,
+  onBackup: (List<com.storiq.app.data.FileItem>) -> Unit
+) {
+  var open by rememberSaveable { mutableStateOf(false) }
+  var chosen by remember { mutableStateOf(emptySet<String>()) }
+  val picked = videos.filter { it.id in chosen }
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(Modifier.padding(12.dp)) {
+      Row(Modifier.fillMaxWidth().clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.CloudUpload, null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+          Text("Back up & free phone space", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+          Text(
+            "${videos.size} large videos (${com.storiq.app.data.Formatters.size(videos.sumOf { it.fileSizeBytes })}) on your phone. " +
+              "Copy them to Drive, then remove them from the phone.",
+            fontSize = 11.sp
+          )
+        }
+        Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+      }
+      if (open) {
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Checkbox(
+            checked = picked.size == videos.size,
+            onCheckedChange = { all -> chosen = if (all) videos.map { it.id }.toSet() else emptySet() }
+          )
+          Text("Select all", fontSize = 12.sp)
+        }
+        videos.forEach { v ->
+          Row(
+            Modifier.fillMaxWidth().clickable { chosen = if (v.id in chosen) chosen - v.id else chosen + v.id },
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Checkbox(checked = v.id in chosen, onCheckedChange = { chosen = if (it) chosen + v.id else chosen - v.id })
+            Text(v.title, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(v.fileSize, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+          }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+          "Each file is checked on Drive (size and fingerprint) before it is offered for deletion. Anything that fails stays on the phone.",
+          fontSize = 10.sp, color = MaterialTheme.colorScheme.onSecondaryContainer
+        )
+        Button(
+          onClick = { onBackup(picked) },
+          enabled = linked && !busy && picked.isNotEmpty(),
+          modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+        ) {
+          Text(
+            when {
+              !linked -> "Link Google Drive first"
+              picked.isEmpty() -> "Pick videos to back up"
+              else -> "Back up ${picked.size} · ${com.storiq.app.data.Formatters.size(picked.sumOf { it.fileSizeBytes })}"
+            }
+          )
+        }
+      }
+    }
+  }
 }

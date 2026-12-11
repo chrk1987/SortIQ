@@ -36,26 +36,21 @@ fun VideosScreen(
   initialCategory: FileCategory = FileCategory.LARGE_VIDEO,
   onToggleSelection: (String) -> Unit,
   onSelectAll: (FileCategory, Boolean) -> Unit = { _, _ -> },
-  /** Plays the given audio list from an index (background playback + notification). */
-  onPlayAudio: (List<FileItem>, Int) -> Unit = { _, _ -> },
-  /** Song files renamed (clean names): id → new file name. */
-  onRenameAudio: (Map<String, String>) -> Unit = {},
+  /** Videos Optimize can shrink, and the estimated saving for one. */
+  optimizable: List<FileItem> = emptyList(),
+  estimateSaving: (FileItem) -> Long = { 0L },
+  /** Opens Optimize with these videos selected. */
+  onCompress: (Set<String>) -> Unit = {},
   onNavigateToCleanup: () -> Unit
 ) {
   val tabs = listOf(
     "Large" to FileCategory.LARGE_VIDEO,
     "Short clips" to FileCategory.SHORT_VIDEO,
-    "Screen recordings" to FileCategory.SCREEN_RECORDING,
-    "Audio" to FileCategory.AUDIO
+    "Screen recordings" to FileCategory.SCREEN_RECORDING
   )
   var tab by remember(initialCategory) { mutableIntStateOf(tabs.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0)) }
   val activeCategory = tabs[tab].second
-  val isAudioTab = activeCategory == FileCategory.AUDIO
-  // Audio: library views (songs, albums, artists, folders, favourites, playlists, duplicates).
-  val lib = remember { AudioLibraryState() }
-  val allAudio = files.filter { it.category == FileCategory.AUDIO }
-  val audio = if (isAudioTab) rememberAudioContent(lib, allAudio) else null
-  val videoFiles = audio?.songs ?: files.filter { it.category == activeCategory }
+  val videoFiles = files.filter { it.category == activeCategory }
   val tabCategories = tabs.map { it.second }.toSet()
   val selectedCount = files.count { it.isSelected && it.category in tabCategories }
   val selectedBytes = files.filter { it.isSelected && it.category in tabCategories }.sumOf { it.fileSizeBytes }
@@ -74,7 +69,7 @@ fun VideosScreen(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Text("Videos & Audio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Videos", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         if (selectedCount > 0) {
           Badge(
             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
@@ -113,8 +108,6 @@ fun VideosScreen(
               Spacer(modifier = Modifier.width(8.dp))
               Text(
                 text = when {
-                  isAudioTab && allAudio.isEmpty() -> "No audio files found on this phone."
-                  isAudioTab -> "${allAudio.size} audio files use ${Formatters.size(allAudio.sumOf { it.fileSizeBytes })}. Tap one to play with the equalizer; select any you no longer need."
                   videoFiles.isEmpty() -> "Nothing in this list. Nice and tidy!"
                   activeCategory == FileCategory.SHORT_VIDEO -> "${videoFiles.size} clips of 3 seconds or less (${Formatters.size(totalBytes)}) are usually accidental recordings."
                   activeCategory == FileCategory.SCREEN_RECORDING -> "${videoFiles.size} screen recordings use ${Formatters.size(totalBytes)}. Most are only needed once."
@@ -128,9 +121,15 @@ fun VideosScreen(
           }
         }
 
-        if (isAudioTab) {
-          audioLibraryItems(lib, audio!!, allAudio, onToggleSelection, onPlayAudio, onRenameAudio)
-        } else {
+        run {
+          // Smart suggestion: videos that would shrink by at least a third at the current quality.
+          val canShrink = optimizable.map { it.id }.toSet()
+          val worth = videoFiles.filter { it.id in canShrink }
+            .associateWith { estimateSaving(it) }
+            .filter { (f, s) -> s >= 20L * 1024 * 1024 && s * 3 >= f.fileSizeBytes }
+          if (worth.isNotEmpty()) item(key = "compress_tip") {
+            CompressSuggestion(worth.size, worth.values.sum()) { onCompress(worth.keys.map { it.id }.toSet()) }
+          }
           if (videoFiles.isNotEmpty()) {
             item {
               SelectAllRow(
@@ -143,6 +142,7 @@ fun VideosScreen(
           items(videoFiles, key = { it.id }) { file ->
             VideoFileCard(
               file = file,
+              saving = worth[file] ?: 0L,
               onToggle = { onToggleSelection(file.id) },
               onPreview = { previewVideo = file }
             )
@@ -253,6 +253,7 @@ fun AudioFileCard(file: FileItem, onToggle: () -> Unit, onPlay: () -> Unit, badg
 @Composable
 fun VideoFileCard(
   file: FileItem,
+  saving: Long = 0L,
   onToggle: () -> Unit,
   onPreview: () -> Unit
 ) {
@@ -340,6 +341,13 @@ fun VideoFileCard(
             )
           }
           Spacer(modifier = Modifier.width(6.dp))
+          if (saving > 0) Text(
+            text = "Compress · save ~${Formatters.size(saving)}  ",
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 9.sp,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Bold
+          )
           Text(
             text = "Tap to play",
             style = MaterialTheme.typography.labelSmall,
@@ -355,6 +363,31 @@ fun VideoFileCard(
         onCheckedChange = { onToggle() },
         colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.tertiary)
       )
+    }
+  }
+}
+
+/** "Compress N videos, save X": keeps the videos, only smaller (Optimize). */
+@Composable
+private fun CompressSuggestion(count: Int, bytes: Long, onCompress: () -> Unit) {
+  Card(
+    shape = RoundedCornerShape(12.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+      Icon(Icons.Default.Compress, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+      Spacer(Modifier.width(8.dp))
+      Column(Modifier.weight(1f)) {
+        Text("Keep them, just smaller", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+        Text(
+          "Compressing $count video${if (count == 1) "" else "s"} would save about ${Formatters.size(bytes)} with little visible change.",
+          fontSize = 10.sp, color = MaterialTheme.colorScheme.onPrimaryContainer
+        )
+      }
+      Button(onClick = onCompress, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), shape = RoundedCornerShape(8.dp)) {
+        Text("Compress", fontSize = 11.sp)
+      }
     }
   }
 }

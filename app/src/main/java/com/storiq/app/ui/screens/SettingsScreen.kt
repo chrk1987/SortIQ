@@ -37,6 +37,7 @@ fun SettingsScreen(
   onRequestAllFilesAccess: () -> Unit = {},
   onOpenAppSettings: () -> Unit = {},
   onNavigateToInsights: () -> Unit = {},
+  onNavigateToAi: () -> Unit = {},
   onAppLockChanged: (Boolean) -> Unit = {},
   onNavigateToOptimize: () -> Unit = {},
   onNavigateToDrive: () -> Unit = {},
@@ -232,6 +233,14 @@ fun SettingsScreen(
               title = "Storage Insights",
               subtitle = "Breakdown & smart recommendations",
               onClick = onNavigateToInsights
+            )
+
+            SettingsItem(
+              icon = Icons.Default.AutoAwesome,
+              title = "AI storage assistant",
+              subtitle = "Ask what to clean and get a cleanup plan",
+              onClick = onNavigateToAi,
+              modifier = Modifier.testTag("ai_setting_item")
             )
 
             Row(

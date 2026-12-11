@@ -56,7 +56,8 @@ fun PhotosScreen(
     "WhatsApp" to FileCategory.WHATSAPP_MEDIA,
     "Other apps" to FileCategory.OTHER_APPS_MEDIA,
     "Downloads" to FileCategory.DOWNLOADS_CACHE,
-    "Large old files" to FileCategory.LARGE_OLD_FILE
+    "Large old files" to FileCategory.LARGE_OLD_FILE,
+    "Empty folders" to FileCategory.EMPTY_FOLDER
   )
   var selectedTab by remember(initialCategory) {
     mutableStateOf(categories.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0))
@@ -127,6 +128,16 @@ fun PhotosScreen(
           .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
+        if (activeCategory == FileCategory.EMPTY_FOLDER && !allFilesAccess) {
+          item {
+            AccessBanner(
+              title = "Empty folders needs All files access",
+              body = "To find folders left empty by removed apps and old downloads, Android requires \"All files access\".",
+              action = "Enable",
+              onClick = onRequestAllFilesAccess
+            )
+          }
+        }
         if (activeCategory == FileCategory.LARGE_OLD_FILE && !allFilesAccess) {
           item {
             AccessBanner(
@@ -412,6 +423,7 @@ fun FileThumbnail(file: FileItem, modifier: Modifier = Modifier) {
       Icon(
         imageVector = when {
           file.category == FileCategory.DOWNLOADS_CACHE -> Icons.Default.Android
+          file.category == FileCategory.EMPTY_FOLDER -> Icons.Default.FolderOff
           file.category == FileCategory.LARGE_OLD_FILE -> when (file.groupTag) {
             "Archive" -> Icons.Default.FolderZip
             "Document" -> Icons.Default.Description
