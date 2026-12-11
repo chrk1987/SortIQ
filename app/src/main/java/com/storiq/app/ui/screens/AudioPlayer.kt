@@ -47,8 +47,6 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import kotlin.math.pow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -143,7 +141,7 @@ private enum class SleepOption(val label: String, val minutes: Int) {
   OFF("Off", 0), M15("15 min", 15), M30("30 min", 30), M45("45 min", 45), M60("1 hour", 60), END("End of song", -1)
 }
 
-private enum class VisualMode(val label: String) { SPECTRUM("Spectrum"), METER("L / R meter"), OFF("Off") }
+private enum class VisualMode(val label: String) { SPECTRUM("Spectrum"), METER("L / R meter"), ANALOG("Analog VU"), OFF("Off") }
 
 private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
@@ -191,7 +189,7 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
         if (showLyrics) {
           LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().aspectRatio(1.5f)) { ms -> p?.seekTo(ms) }
         } else {
-          AlbumArt(current, Modifier.fillMaxWidth(0.5f).aspectRatio(1f))
+          AlbumArt(current, Modifier.fillMaxWidth(0.66f).aspectRatio(1f))
         }
         Spacer(Modifier.height(14.dp))
 
@@ -220,10 +218,6 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
             visual = VisualMode.entries[(visual.ordinal + 1) % VisualMode.entries.size]
           }
         )
-
-        // Amplifier faceplate: Bass knob, analog VU meters, Treble knob.
-        Spacer(Modifier.height(6.dp))
-        AmpPanel(playing = ui.isPlaying, modifier = Modifier.fillMaxWidth().height(78.dp))
 
         Spacer(Modifier.height(6.dp))
         val fraction = if (ui.duration > 0) (scrubbing ?: (ui.position.toFloat() / ui.duration)).coerceIn(0f, 1f) else 0f
@@ -513,6 +507,12 @@ private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier
             }
           }
         }
+        VisualMode.ANALOG -> Row(Modifier.fillMaxSize().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          listOf("L", "R").forEachIndexed { i, ch ->
+            val measurer = rememberTextMeasurer()
+            Canvas(Modifier.weight(1f).fillMaxHeight()) { tick; drawVu(anim.needles[i], anim.vuPeak[i] > 0f, ch, measurer) }
+          }
+        }
         VisualMode.OFF -> Text("Visualiser off · tap to turn on", fontSize = 11.sp, color = Color(0xFF8A8A94), modifier = Modifier.align(Alignment.Center))
       }
       if (mode != VisualMode.OFF) {
@@ -533,6 +533,8 @@ private class LedMotion {
   val peaks = FloatArray(Spectrum.BANDS)
   private val hold = FloatArray(Spectrum.BANDS)
   val meter = FloatArray(2)
+  val needles = floatArrayOf(VU_REST, VU_REST)
+  val vuPeak = FloatArray(2)
   var kind by mutableStateOf(SoundKind.QUIET)
 
   /** Advances by [dt] seconds toward [s]; false once everything has settled at zero. */
@@ -550,6 +552,13 @@ private class LedMotion {
     meter[0] = if (s.left >= meter[0]) s.left else maxOf(s.left, meter[0] - RELEASE_PER_SEC * dt)
     meter[1] = if (s.right >= meter[1]) s.right else maxOf(s.right, meter[1] - RELEASE_PER_SEC * dt)
     if (meter[0] > 0.001f || meter[1] > 0.001f) moving = true
+    // Analog VU needles: ~300 ms ballistics; 0 VU = -18 dBFS.
+    floatArrayOf(s.left, s.right).forEachIndexed { i, v ->
+      val target = if (v <= 0f) VU_REST else (v * 50f - 50f + 18f).coerceIn(VU_REST, 4f)
+      needles[i] += (target - needles[i]) * (1f - kotlin.math.exp(-dt / 0.3f))
+      vuPeak[i] = if (target > 2f) 0.5f else maxOf(0f, vuPeak[i] - dt)
+      if (kotlin.math.abs(needles[i] - target) > 0.05f || vuPeak[i] > 0f) moving = true
+    }
     if (s.kind != kind) kind = s.kind
     return moving
   }
@@ -656,7 +665,8 @@ private fun EqualizerPanel(effects: AudioEffects) {
       if (effects.supported) AppSwitch(checked = effects.enabled, onCheckedChange = { on -> change { effects.setEnabled(on) } })
     }
     if (!effects.supported) {
-      Text("This phone doesn't offer an equalizer to apps.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Text("This phone doesn't offer an equalizer to apps. Bass and Treble below still work.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      ToneSection()
       return@Column
     }
 
@@ -687,6 +697,8 @@ private fun EqualizerPanel(effects: AudioEffects) {
       }
     }
     Text("Drag a bar up or down. Low Hz = bass, high Hz = treble.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+    ToneSection()
 
     if (effects.hasBass) EffectSlider("Bass boost", Icons.Default.Speaker, effects.bassStrength, 1000) { x -> change { effects.setBass(x) } }
     if (effects.hasVirtualizer) EffectSlider("3D surround", Icons.Default.SurroundSound, effects.virtStrength, 1000) { x -> change { effects.setVirtualizer(x) } }
@@ -792,16 +804,62 @@ fun CompactSlider(
 /** Lyrics in place of the album art: synced lines highlight and scroll along (tap a line to jump). */
 @Composable
 private fun LyricsView(lyrics: Lyrics?, positionMs: Long, modifier: Modifier, onSeek: (Long) -> Unit) {
+  val context = LocalContext.current
+  val lookup by AudioHub.lyricsLookup.collectAsStateWithLifecycle()
+  var pasting by remember { mutableStateOf(false) }
+  val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    if (uri == null) return@rememberLauncherForActivityResult
+    val text = runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
+    if (text == null || !AudioHub.saveLyrics(text)) Toast.makeText(context, "That file doesn't contain lyrics", Toast.LENGTH_SHORT).show()
+  }
+  // Nothing on the phone: look online once, automatically, when the lyrics view opens.
+  LaunchedEffect(lyrics == null) { if (lyrics == null && lookup == AudioHub.LyricsLookup.IDLE) AudioHub.findLyricsOnline() }
+  if (pasting) PasteLyricsDialog(onDismiss = { pasting = false })
   Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(18.dp), modifier = modifier) {
     if (lyrics == null) {
-      Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(Icons.Default.Lyrics, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(8.dp))
-        Text("No lyrics in this song", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+      Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
+      ) {
+        if (lookup == AudioHub.LyricsLookup.SEARCHING) {
+          CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp)
+          Spacer(Modifier.height(8.dp))
+          Text("Looking for lyrics online…", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+          return@Column
+        }
+        Icon(Icons.Default.Lyrics, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
         Text(
-          "Lyrics show when the song file contains them, or when a .lrc file with the same name sits next to it (needs All files access).",
+          when (lookup) {
+            AudioHub.LyricsLookup.OFFLINE -> "No lyrics here, and you're offline"
+            AudioHub.LyricsLookup.NOT_FOUND -> "Couldn't find lyrics online for this song"
+            else -> "No lyrics for this song"
+          },
+          fontWeight = FontWeight.SemiBold, fontSize = 13.sp, textAlign = TextAlign.Center
+        )
+        Text(
+          "Search Google, copy the lyrics, and paste them here. StorIQ keeps them for this song.",
           fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center
         )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          SmallChip("Search Google", Icons.Default.Search) {
+            AudioHub.lyricsSearchQuery()?.let { q ->
+              runCatching {
+                context.startActivity(
+                  android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=" + android.net.Uri.encode(q)))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+              }
+            }
+          }
+          SmallChip("Paste", Icons.Default.ContentPaste) { pasting = true }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          SmallChip("Try online again", Icons.Default.Refresh) { AudioHub.findLyricsOnline() }
+          SmallChip("Import .lrc", Icons.Default.FileOpen) { import.launch(arrayOf("*/*")) }
+        }
       }
       return@Surface
     }
@@ -827,60 +885,21 @@ private fun LyricsView(lyrics: Lyrics?, positionMs: Long, modifier: Modifier, on
         )
       }
       item {
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
+          TextButton(onClick = { pasting = true }) { Text("Edit", fontSize = 11.sp) }
+          if (lyrics.source == "saved lyrics" || lyrics.source.startsWith("online")) {
+            TextButton(onClick = { AudioHub.removeSavedLyrics() }) { Text("Remove", fontSize = 11.sp) }
+          }
+        }
+      }
+      item {
         Text("From the ${lyrics.source}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
       }
     }
   }
 }
 
-// ============================================================== amp panel (analog VU + tone knobs)
-
-/**
- * Amplifier faceplate under the spectrum: Bass knob, analog L/R VU meters with real needle
- * ballistics (~300 ms), and Treble knob. Drag a knob up/down to turn it; double-tap to reset.
- */
-@Composable
-private fun AmpPanel(playing: Boolean, modifier: Modifier = Modifier) {
-  val bass by ToneControl.bass.collectAsStateWithLifecycle()
-  val treble by ToneControl.treble.collectAsStateWithLifecycle()
-  val needles = remember { floatArrayOf(VU_REST, VU_REST) }
-  val peaks = remember { FloatArray(2) }
-  var tick by remember { mutableLongStateOf(0L) }
-  LaunchedEffect(playing) {
-    var last = 0L
-    while (isActive) {
-      val now = withFrameNanos { it }
-      val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
-      last = now
-      val s = if (playing) AudioHub.spectrum.value else Spectrum.EMPTY
-      var moving = false
-      listOf(s.left, s.right).forEachIndexed { i, v ->
-        // Meter value back to dBFS, then 0 VU = -18 dBFS.
-        val target = if (v <= 0f) VU_REST else (v * 50f - 50f + 18f).coerceIn(VU_REST, 4f)
-        needles[i] += (target - needles[i]) * (1f - kotlin.math.exp(-dt / 0.3f))
-        peaks[i] = if (target > 2f) 0.5f else maxOf(0f, peaks[i] - dt)
-        if (kotlin.math.abs(needles[i] - target) > 0.05f || peaks[i] > 0f) moving = true
-      }
-      tick = now
-      if (!playing && !moving) break
-    }
-  }
-  Surface(color = Color(0xFF101014), shape = RoundedCornerShape(12.dp), modifier = modifier) {
-    Row(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-      ToneKnob("BASS", bass, ToneControl::setBass)
-      Spacer(Modifier.width(6.dp))
-      listOf("L", "R").forEachIndexed { i, ch ->
-        val measurer = rememberTextMeasurer()
-        Canvas(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp)) {
-          tick
-          drawVu(needles[i], peaks[i] > 0f, ch, measurer)
-        }
-      }
-      Spacer(Modifier.width(6.dp))
-      ToneKnob("TREBLE", treble, ToneControl::setTreble)
-    }
-  }
-}
+// ============================================================== analog VU + tone knobs
 
 private const val VU_REST = -22f
 private val VU_FACE = Color(0xFFF3E7C9)
@@ -936,43 +955,120 @@ private fun DrawScope.drawVu(vu: Float, peak: Boolean, channel: String, measurer
   drawLine(Color(0xFF151515), base, tip, strokeWidth = 1.5.dp.toPx())
 }
 
-/** Rotary knob (−12…+12 dB): drag up/down to turn, double-tap to centre. */
+/** Bass and Treble knobs for the equalizer sheet. */
+@Composable
+private fun ToneSection() {
+  val bass by ToneControl.bass.collectAsStateWithLifecycle()
+  val treble by ToneControl.treble.collectAsStateWithLifecycle()
+  Surface(color = Color(0xFF101014), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      Text("TONE", fontSize = 9.sp, letterSpacing = 2.sp, color = Color(0xFF8A8A94), fontWeight = FontWeight.Bold)
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        ToneKnob("BASS", bass, ToneControl::setBass)
+        ToneKnob("TREBLE", treble, ToneControl::setTreble)
+      }
+      Text("Turn a knob, or drag up/down from its centre · double-tap resets", fontSize = 9.sp, color = Color(0xFF8A8A94))
+    }
+  }
+}
+
+/**
+ * Rotary knob (−12…+12 dB) that follows the finger: start near the rim and turn it in a circle,
+ * or start on the centre and drag up/right (more) or down/left (less). Ticks at each dB with a
+ * firmer detent at 0; double-tap to reset.
+ */
 @Composable
 private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
   val current by rememberUpdatedState(value)
   val change by rememberUpdatedState(onChange)
+  val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
   val primary = MaterialTheme.colorScheme.primary
-  Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(52.dp)) {
-    Text(label, fontSize = 8.sp, letterSpacing = 1.sp, color = Color(0xFFB0B0B8), fontWeight = FontWeight.Bold)
+  var lastTap by remember { mutableLongStateOf(0L) }
+  Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Text(label, fontSize = 10.sp, letterSpacing = 1.5.sp, color = Color(0xFFB0B0B8), fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(4.dp))
     Canvas(
-      Modifier.size(40.dp)
-        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { change(0f) }) }
-        .pointerInput(Unit) {
-          var acc = 0f
-          detectVerticalDragGestures(onDragStart = { acc = current }) { c, dy ->
-            c.consume()
-            acc = (acc - dy / 6.dp.toPx() * 0.5f).coerceIn(-ToneControl.MAX_DB, ToneControl.MAX_DB)
-            change(acc)
+      Modifier.size(84.dp).pointerInput(Unit) {
+        val range = 2 * ToneControl.MAX_DB
+        val dbPerDegree = range / 270f
+        val dbPerPx = range / 180.dp.toPx()
+        awaitEachGesture {
+          val down = awaitFirstDown(requireUnconsumed = false)
+          down.consume()
+          val c = Offset(size.width / 2f, size.height / 2f)
+          val start = down.position - c
+          val rotary = start.getDistance() > minOf(size.width, size.height) * 0.28f
+          fun angleOf(p: Offset): Float = Math.toDegrees(kotlin.math.atan2((p.x - c.x).toDouble(), -(p.y - c.y).toDouble())).toFloat()
+          var lastAngle = angleOf(down.position)
+          var acc = current
+          var lastStep = kotlin.math.round(acc)
+          var moved = false
+          while (true) {
+            val event = awaitPointerEvent()
+            val ch = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!ch.pressed) break
+            val delta = if (rotary) {
+              val a = angleOf(ch.position)
+              var d = a - lastAngle
+              if (d > 180f) d -= 360f
+              if (d < -180f) d += 360f
+              lastAngle = a
+              d * dbPerDegree
+            } else {
+              val m = ch.position - ch.previousPosition
+              (m.x - m.y) * dbPerPx
+            }
+            if (delta != 0f) {
+              moved = moved || (ch.position - down.position).getDistance() > viewConfiguration.touchSlop
+              acc = (acc + delta).coerceIn(-ToneControl.MAX_DB, ToneControl.MAX_DB)
+              change(acc)
+              val step = kotlin.math.round(acc)
+              if (step != lastStep) {
+                lastStep = step
+                haptics.performHapticFeedback(
+                  if (step == 0f) androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                  else androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
+                )
+              }
+            }
+            ch.consume()
+          }
+          if (!moved) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastTap < 350) { change(0f); lastTap = 0L } else lastTap = now
           }
         }
+      }
     ) {
-      val stroke = 3.dp.toPx()
-      val inset = stroke / 2 + 1.dp.toPx()
+      val stroke = 4.dp.toPx()
+      val inset = stroke / 2 + 2.dp.toPx()
       val arcSize = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2)
-      // Track (270°), then the value arc from the centre (12 o'clock).
-      drawArc(Color(0xFF2E2E36), startAngle = 135f, sweepAngle = 270f, useCenter = false, topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+      // Scale ticks around the ring.
+      for (k in 0..24) {
+        val deg = -135f + 270f * k / 24
+        val rad = Math.toRadians(deg.toDouble())
+        val dir = Offset(kotlin.math.sin(rad).toFloat(), -kotlin.math.cos(rad).toFloat())
+        val outer = size.minDimension / 2 - 1.dp.toPx()
+        val len = if (k % 6 == 0) 5.dp.toPx() else 2.5.dp.toPx()
+        drawLine(Color(0xFF55555F), center + dir * (outer - len), center + dir * outer, strokeWidth = 1.dp.toPx())
+      }
+      val ringInset = inset + 6.dp.toPx()
+      val ringSize = androidx.compose.ui.geometry.Size(size.width - ringInset * 2, size.height - ringInset * 2)
+      drawArc(Color(0xFF2E2E36), startAngle = 135f, sweepAngle = 270f, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
       val sweep = 135f * value / ToneControl.MAX_DB
-      drawArc(primary, startAngle = 270f, sweepAngle = sweep, useCenter = false, topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
-      // Knob body with a pointer.
-      val body = size.minDimension / 2 - stroke - 3.dp.toPx()
-      drawCircle(Brush.radialGradient(listOf(Color(0xFF4A4A55), Color(0xFF1E1E24)), center = center, radius = body), radius = body)
-      val a = Math.toRadians((sweep).toDouble())
+      drawArc(primary, startAngle = 270f, sweepAngle = sweep, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
+      // Knob body with a pointer line.
+      val body = size.minDimension / 2 - ringInset - stroke - 3.dp.toPx()
+      drawCircle(Color(0xFF0A0A0D), radius = body + 1.5.dp.toPx())
+      drawCircle(Brush.radialGradient(listOf(Color(0xFF5A5A66), Color(0xFF24242B)), center = center - Offset(body * 0.25f, body * 0.25f), radius = body * 1.3f), radius = body)
+      val a = Math.toRadians(sweep.toDouble())
       val dir = Offset(kotlin.math.sin(a).toFloat(), -kotlin.math.cos(a).toFloat())
-      drawLine(Color.White, center + dir * (body * 0.35f), center + dir * (body * 0.85f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+      drawLine(Color.White, center + dir * (body * 0.3f), center + dir * (body * 0.85f), strokeWidth = 2.5.dp.toPx(), cap = StrokeCap.Round)
     }
+    Spacer(Modifier.height(2.dp))
     Text(
       if (value == 0f) "0 dB" else "${if (value > 0) "+" else ""}${"%.1f".format(value).removeSuffix(".0")} dB",
-      fontSize = 9.sp, color = if (value == 0f) Color(0xFF8A8A94) else primary
+      fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (value == 0f) Color(0xFF8A8A94) else primary
     )
   }
 }
@@ -1081,4 +1177,40 @@ fun HearingPanel() {
       AppSwitch(checked = s.breakReminder, onCheckedChange = { HearingCare.setBreakReminder(it) })
     }
   }
+}
+
+/** Paste lyrics copied from a website (plain text or LRC with [mm:ss] times). */
+@Composable
+private fun PasteLyricsDialog(onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+  val current = AudioHub.lyrics.value
+  var text by remember {
+    mutableStateOf(
+      current?.lines?.joinToString("\n") { l ->
+        if (current.synced) String.format(java.util.Locale.US, "[%02d:%05.2f]%s", l.timeMs / 60_000, (l.timeMs % 60_000) / 1000f, l.text) else l.text
+      } ?: clipboard.getText()?.text.orEmpty()
+    )
+  }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Lyrics for this song", fontSize = 16.sp) },
+    text = {
+      Column {
+        Text("Paste the lyrics you copied. Lines with [mm:ss] times will scroll along with the song.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+          value = text, onValueChange = { text = it },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp),
+          textStyle = MaterialTheme.typography.bodySmall
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(enabled = text.isNotBlank(), onClick = {
+        if (AudioHub.saveLyrics(text)) onDismiss() else Toast.makeText(context, "Nothing to save", Toast.LENGTH_SHORT).show()
+      }) { Text("Save") }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+  )
 }

@@ -54,6 +54,11 @@ object AudioHub {
   /** Lyrics of the current song (embedded or from a .lrc file beside it); null when none. */
   private val _lyrics = MutableStateFlow<Lyrics?>(null)
   val lyrics: StateFlow<Lyrics?> = _lyrics.asStateFlow()
+  /** Online lookup state for the current song's lyrics. */
+  enum class LyricsLookup { IDLE, SEARCHING, NOT_FOUND, OFFLINE }
+  private val _lyricsLookup = MutableStateFlow(LyricsLookup.IDLE)
+  val lyricsLookup: StateFlow<LyricsLookup> = _lyricsLookup.asStateFlow()
+
   private var appContext: Context? = null
   private val lyricsThread = java.util.concurrent.Executors.newSingleThreadExecutor()
 
@@ -205,6 +210,7 @@ object AudioHub {
         if (!natural) lastJumpAt = SystemClock.elapsedRealtime()
         leveler.newTrack()
         _lyrics.value = null
+        _lyricsLookup.value = LyricsLookup.IDLE
         _resumedFrom.value = 0L
         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) main.post { resumeIfSaved() }
       }
@@ -245,12 +251,72 @@ object AudioHub {
     }
     val ctx = appContext
     lyricsThread.execute {
-      val lrc = if (ctx != null && uri != null) LyricsReader.sidecar(ctx, uri) else null
-      val found = LyricsReader.parse(lrc, ".lrc file")?.takeIf { it.synced }
+      // Lyrics the user added (online, pasted, imported) win over everything else.
+      val saved = ctx?.let { LyricsStore.load(it, id) }
+      val lrc = if (saved == null && ctx != null && uri != null) LyricsReader.sidecar(ctx, uri) else null
+      val found = LyricsReader.parse(saved, "saved lyrics")
+        ?: LyricsReader.parse(lrc, ".lrc file")?.takeIf { it.synced }
         ?: LyricsReader.parse(embedded, "song file")
         ?: LyricsReader.parse(lrc, ".lrc file")
       main.post { if (player?.currentMediaItem?.mediaId == id) _lyrics.value = found }
     }
+  }
+
+  private fun currentSong(): FileItem? {
+    val id = player?.currentMediaItem?.mediaId ?: _controller.value?.currentMediaItem?.mediaId ?: return null
+    return _queue.value.firstOrNull { it.id == id }
+  }
+
+  /** Looks the current song up online (LRCLIB) and saves what it finds for next time. */
+  fun findLyricsOnline() {
+    val ctx = appContext ?: return
+    val song = currentSong() ?: return
+    if (_lyricsLookup.value == LyricsLookup.SEARCHING) return
+    _lyricsLookup.value = LyricsLookup.SEARCHING
+    lyricsThread.execute {
+      val online = runCatching { LyricsStore.fetchOnline(song.songTitle, song.songArtist, song.album, song.durationMs) }.getOrNull()
+      val parsed = LyricsReader.parse(online, "online (LRCLIB)")
+      if (parsed != null) LyricsStore.save(ctx, song.id, online!!)
+      main.post {
+        if (currentSong()?.id != song.id) return@post
+        if (parsed != null) {
+          _lyrics.value = parsed
+          _lyricsLookup.value = LyricsLookup.IDLE
+        } else {
+          _lyricsLookup.value = if (online == null && !isOnline(ctx)) LyricsLookup.OFFLINE else LyricsLookup.NOT_FOUND
+        }
+      }
+    }
+  }
+
+  /** Saves pasted / imported lyrics (LRC or plain text) for the current song. */
+  fun saveLyrics(text: String): Boolean {
+    val ctx = appContext ?: return false
+    val song = currentSong() ?: return false
+    val parsed = LyricsReader.parse(text, "saved lyrics") ?: return false
+    lyricsThread.execute { LyricsStore.save(ctx, song.id, text) }
+    _lyrics.value = parsed
+    _lyricsLookup.value = LyricsLookup.IDLE
+    return true
+  }
+
+  /** Forgets added lyrics for the current song (the file's own lyrics, if any, come back). */
+  fun removeSavedLyrics() {
+    val ctx = appContext ?: return
+    val song = currentSong() ?: return
+    lyricsThread.execute {
+      LyricsStore.delete(ctx, song.id)
+      main.post { player?.let { p -> loadLyrics(p, p.currentTracks) } }
+    }
+    _lyrics.value = null
+  }
+
+  /** Search text for the current song, e.g. "Bommali Chakri lyrics". */
+  fun lyricsSearchQuery(): String? = currentSong()?.let { listOf(it.songTitle, it.songArtist, "lyrics").filter { s -> s.isNotBlank() }.joinToString(" ") }
+
+  private fun isOnline(ctx: Context): Boolean {
+    val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+    return cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
   }
 
   private val saver = object : Runnable {
