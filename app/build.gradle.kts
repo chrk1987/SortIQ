@@ -99,6 +99,13 @@ dependencies {
   implementation(libs.media3.transformer)
   implementation(libs.media3.effect)
   implementation(libs.media3.common)
+  implementation(libs.media3.exoplayer)
+  implementation(libs.media3.ui)
+  implementation(libs.media3.session)
+  // On-device ML (models delivered by Google Play services, not bundled): WhatsApp junk buckets.
+  implementation(libs.mlkit.text)
+  implementation(libs.mlkit.labeling)
+  implementation(libs.mlkit.faces)
   implementation(libs.play.services.auth)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)

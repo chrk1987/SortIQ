@@ -22,7 +22,9 @@ data class AppSettings(
   val videoLevel: CompressionLevel = CompressionLevel.MEDIUM,
   val imageFormat: OutputImageFormat = OutputImageFormat.JPEG,
   val deleteOriginalsAfterCompress: Boolean = false,
-  val driveLinked: Boolean = false
+  val driveLinked: Boolean = false,
+  /** Google account the user picked for Drive cleanup (null = not chosen yet). */
+  val driveAccount: String? = null
 )
 
 class SettingsRepository(private val context: Context) {
@@ -38,6 +40,7 @@ class SettingsRepository(private val context: Context) {
     val IMAGE_FORMAT = stringPreferencesKey("image_format")
     val DELETE_ORIGINALS = booleanPreferencesKey("delete_originals")
     val DRIVE = booleanPreferencesKey("drive_linked")
+    val DRIVE_ACCOUNT = stringPreferencesKey("drive_account")
   }
 
   val settings: Flow<AppSettings> = context.dataStore.data.map { p -> p.toSettings() }
@@ -53,7 +56,8 @@ class SettingsRepository(private val context: Context) {
     videoLevel = enumOr(this[Keys.VIDEO_LEVEL], CompressionLevel.MEDIUM),
     imageFormat = enumOr(this[Keys.IMAGE_FORMAT], OutputImageFormat.JPEG),
     deleteOriginalsAfterCompress = this[Keys.DELETE_ORIGINALS] ?: false,
-    driveLinked = this[Keys.DRIVE] ?: false
+    driveLinked = this[Keys.DRIVE] ?: false,
+    driveAccount = this[Keys.DRIVE_ACCOUNT]
   )
 
   suspend fun setThemeMode(v: AppThemeMode) = context.dataStore.edit { it[Keys.THEME] = v.name }
@@ -67,6 +71,9 @@ class SettingsRepository(private val context: Context) {
   suspend fun setImageFormat(v: OutputImageFormat) = context.dataStore.edit { it[Keys.IMAGE_FORMAT] = v.name }
   suspend fun setDeleteOriginals(v: Boolean) = context.dataStore.edit { it[Keys.DELETE_ORIGINALS] = v }
   suspend fun setDriveLinked(v: Boolean) = context.dataStore.edit { it[Keys.DRIVE] = v }
+  suspend fun setDriveAccount(v: String?) = context.dataStore.edit {
+    if (v == null) it.remove(Keys.DRIVE_ACCOUNT) else it[Keys.DRIVE_ACCOUNT] = v
+  }
 
   private inline fun <reified T : Enum<T>> enumOr(name: String?, default: T): T =
     name?.let { n -> enumValues<T>().firstOrNull { it.name == n } } ?: default

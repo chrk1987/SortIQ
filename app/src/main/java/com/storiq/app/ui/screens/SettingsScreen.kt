@@ -363,6 +363,10 @@ fun SettingsScreen(
               )
               Spacer(modifier = Modifier.width(10.dp))
               Text(colorTheme.displayName, fontWeight = FontWeight.Medium)
+              if (colorTheme == AppColorTheme.MONOCHROME) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Follows light / dark mode", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
             }
           }
         }

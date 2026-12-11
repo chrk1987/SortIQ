@@ -1,0 +1,94 @@
+package com.storiq.app.data
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.concurrent.TimeUnit
+
+/**
+ * On-device signals for WhatsApp junk buckets (ML Kit, models delivered by Google Play services).
+ * Nothing leaves the phone. Runs on a worker thread (blocking Tasks.await).
+ */
+class WhatsAppClassifier {
+
+  data class Features(val faceCount: Int, val textChars: Int, val labels: String)
+
+  private val faces = FaceDetection.getClient(
+    FaceDetectorOptions.Builder()
+      .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+      .setMinFaceSize(0.08f)
+      .build()
+  )
+  private val labeler = ImageLabeling.getClient(
+    ImageLabelerOptions.Builder().setConfidenceThreshold(0.6f).build()
+  )
+  private val ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+
+  /**
+   * Faces first: a photo with people is personal, so text and labels are skipped for it.
+   * Returns null when a model isn't available yet (first run while Play services downloads it),
+   * so the result isn't cached and the file is retried on the next scan.
+   */
+  fun analyse(bitmap: Bitmap): Features? = runCatching {
+    val image = InputImage.fromBitmap(bitmap, 0)
+    val faceCount = Tasks.await(faces.process(image), TIMEOUT_S, TimeUnit.SECONDS).size
+    if (faceCount > 0) return@runCatching Features(faceCount, 0, "")
+    val labels = Tasks.await(labeler.process(image), TIMEOUT_S, TimeUnit.SECONDS)
+      .sortedByDescending { it.confidence }
+      .take(6)
+      .joinToString(",") { "${it.text}:${"%.2f".format(java.util.Locale.US, it.confidence)}" }
+    val text = Tasks.await(ocr.process(image), TIMEOUT_S, TimeUnit.SECONDS)
+    val chars = text.text.count { it.isLetterOrDigit() }
+    Features(0, chars, labels)
+  }.onFailure { Log.w(TAG, "ML Kit unavailable or failed: ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
+
+  fun close() {
+    runCatching { faces.close(); labeler.close(); ocr.close() }
+  }
+
+  companion object {
+    private const val TAG = "WhatsAppClassifier"
+    private const val TIMEOUT_S = 10L
+    /** Bitmap edge for ML: large enough for text, small enough to stay fast. */
+    const val ML_EDGE = 640
+
+    /** Whole words in ML Kit labels that indicate products / vehicles (catalogue forwards). */
+    private val PRODUCT_WORDS = setOf(
+      "jewellery", "jewelry", "necklace", "bangle", "bracelet", "earring", "earrings", "ring", "pendant", "gold",
+      "watch", "shoe", "shoes", "sneakers", "footwear", "sandal", "handbag", "bag", "purse", "sunglasses",
+      "dress", "saree", "sari", "clothing", "textile", "fashion", "fabric",
+      "car", "vehicle", "motorcycle", "bicycle", "scooter", "truck", "wheel", "tire", "bumper",
+      "laptop", "furniture", "couch", "lipstick", "cosmetics", "perfume", "toy"
+    )
+    // Calibrated on a real phone: ML Kit tags screenshots as "Mobile phone", so phones aren't product words.
+
+    private fun names(labels: String): List<String> =
+      labels.split(',').mapNotNull { e -> e.substringBefore(':').trim().takeIf { it.isNotEmpty() } }
+
+    private fun has(labels: String, vararg wanted: String) = names(labels).any { n -> wanted.any { it.equals(n, ignoreCase = true) } }
+
+    /** Photos of paper: bills, receipts, certificates, ID cards. Never treated as junk. */
+    fun isDocument(labels: String): Boolean = has(labels, "Paper", "Receipt", "Document", "Menu")
+
+    /** Close-ups of hands, nails or skin (mehndi, nail art, injuries): personal even with no face. */
+    fun isPersonal(labels: String): Boolean = has(labels, "Hand", "Nail", "Skin", "Flesh", "Selfie", "Baby")
+
+    /** Screenshots / web pages that were sent to you. */
+    fun isScreenshot(labels: String): Boolean = has(labels, "Screenshot", "Web page", "Mobile phone")
+
+    /** Label set string → whether it looks like a product / vehicle photo. */
+    fun isProduct(labels: String): Boolean = names(labels).any { name ->
+      name.lowercase().split(' ', '-').any { it in PRODUCT_WORDS }
+    }
+
+    /** Enough recognised characters to be a wish card, quote, meme or forwarded note. */
+    fun isTextHeavy(textChars: Int): Boolean = textChars >= 40
+  }
+}

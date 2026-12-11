@@ -34,7 +34,12 @@ data class AnalysisCacheEntity(
   val contentHash: String? = null,
   val dHash: Long? = null,
   val sharpness: Double? = null,
-  val brightness: Double? = null
+  val brightness: Double? = null,
+  /** WhatsApp junk features (on-device ML Kit). null = not analysed yet. */
+  val faceCount: Int? = null,
+  val textChars: Int? = null,
+  /** Top image labels, "Label:confidence" comma-separated. */
+  val labels: String? = null
 )
 
 @Dao
@@ -66,7 +71,7 @@ interface AnalysisCacheDao {
 
 @Database(
   entities = [CleanupHistoryEntity::class, AnalysisCacheEntity::class],
-  version = 2,
+  version = 3,
   exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -75,6 +80,15 @@ abstract class AppDatabase : RoomDatabase() {
 
   companion object {
     /** v2 adds per-photo brightness for dark / pocket-shot detection. Keeps cleanup history intact. */
+    /** v3 caches on-device ML features for WhatsApp junk buckets. */
+    val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN faceCount INTEGER")
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN textChars INTEGER")
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN labels TEXT")
+      }
+    }
+
     val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
       override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE analysis_cache ADD COLUMN brightness REAL")
@@ -83,7 +97,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     fun build(context: Context): AppDatabase =
       Room.databaseBuilder(context, AppDatabase::class.java, "storiq.db")
-        .addMigrations(MIGRATION_1_2)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
   }

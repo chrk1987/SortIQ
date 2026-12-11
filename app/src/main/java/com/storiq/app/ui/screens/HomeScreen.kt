@@ -49,6 +49,9 @@ fun HomeScreen(
   onNavigateToVolume: (com.storiq.app.data.StorageVolumeInfo) -> Unit = {},
   onNavigateToCleanup: () -> Unit,
   onNavigateToAi: (String) -> Unit = {},
+  onNavigateToInsights: () -> Unit = {},
+  onClearCache: () -> Unit = {},
+  waSorting: Pair<Int, Int>? = null,
   onToggleSelection: (String) -> Unit
 ) {
   val selectedFiles = files.filter { it.isSelected }
@@ -65,6 +68,9 @@ fun HomeScreen(
     "overexposed" to listOf(FileCategory.OVEREXPOSED),
     "low-res" to listOf(FileCategory.LOW_RES),
     "other apps" to listOf(FileCategory.OTHER_APPS_MEDIA),
+    "documents" to listOf(FileCategory.DOCUMENT_PHOTO),
+    "memes" to listOf(FileCategory.MEME_TEXT),
+    "product photos" to listOf(FileCategory.PRODUCT_PHOTO),
     "short clips" to listOf(FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING)
   ).filter { !shows(it.second) }.map { it.first }
 
@@ -114,7 +120,7 @@ fun HomeScreen(
         }
       }
 
-      // Storage Overview Card (Compact)
+      // Storage overview: headline + one stacked bar + compact scan action (no ring, no repeated numbers).
       item {
         Card(
           shape = RoundedCornerShape(14.dp),
@@ -124,109 +130,76 @@ fun HomeScreen(
           Column(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(10.dp)
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Column(Modifier.weight(1f)) {
+                Text("Phone storage", fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold)
                 Text(
-                  text = "Total Storage",
-                  style = MaterialTheme.typography.labelSmall,
-                  fontSize = 10.sp,
+                  buildString {
+                    append("${(usedPercent * 100).toInt()}% used · ")
+                    append("${Formatters.gb(summary.usedBytes)} of ${Formatters.gb(summary.totalBytes)} · ")
+                    append("${Formatters.gb(summary.freeBytes)} free")
+                  },
+                  fontSize = 11.sp,
+                  lineHeight = 14.sp,
                   color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(
-                  text = "${summary.totalGb.toInt()} GB",
-                  style = MaterialTheme.typography.titleLarge,
-                  fontWeight = FontWeight.Bold
-                )
               }
-              // Progress visual indicator (compact)
-              Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(60.dp)
+              Spacer(Modifier.width(8.dp))
+              FilledTonalButton(
+                onClick = onStartScan,
+                enabled = !isScanning,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.height(32.dp).testTag("scan_storage_btn")
               ) {
-                CircularProgressIndicator(
-                  progress = { 1f },
-                  modifier = Modifier.fillMaxSize(),
-                  color = MaterialTheme.colorScheme.surfaceVariant,
-                  strokeWidth = 6.dp,
-                )
-                CircularProgressIndicator(
-                  progress = { usedPercent },
-                  modifier = Modifier.fillMaxSize(),
-                  color = MaterialTheme.colorScheme.primary,
-                  strokeWidth = 6.dp,
-                )
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                  Text(
-                    text = "${(usedPercent * 100).toInt()}%",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold
-                  )
-                  Text(
-                    text = "Used",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 8.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                  )
+                if (isScanning) {
+                  CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                  Spacer(Modifier.width(6.dp))
+                  Text("${(scanProgress.fraction * 100).toInt()}%", fontSize = 12.sp)
+                } else {
+                  Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text(if (summary.hasScanned) "Scan" else "Scan now", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
               }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-              StorageMetricItem("Used", "${summary.usedGb} GB", MaterialTheme.colorScheme.primary)
-              StorageMetricItem("Available", "${summary.availableGb} GB", MaterialTheme.colorScheme.tertiary)
-              StorageMetricItem("Potential Cleanup", "${summary.potentialCleanupGb} GB", MaterialTheme.colorScheme.secondary)
+            if (summary.hasScanned) {
+              StorageBreakdownBar(summary = summary, onClick = onNavigateToInsights)
+            } else {
+              LinearProgressIndicator(
+                progress = { usedPercent },
+                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                drawStopIndicator = {},
+                gapSize = 0.dp
+              )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Scan Storage Button (Compact height: 40dp)
-            Button(
-              onClick = onStartScan,
-              enabled = !isScanning,
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .testTag("scan_storage_btn"),
-              shape = RoundedCornerShape(10.dp),
-              contentPadding = PaddingValues(vertical = 6.dp)
-            ) {
-              if (isScanning) {
-                CircularProgressIndicator(
-                  modifier = Modifier.size(18.dp),
-                  color = MaterialTheme.colorScheme.onPrimary,
-                  strokeWidth = 2.dp
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Analyzing… ${(scanProgress.fraction * 100).toInt()}%", fontSize = 12.sp)
-              } else {
-                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (summary.hasScanned) "Scan Again" else "Scan Storage", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-              }
-            }
-            if (summary.hasScanned && !isScanning) {
-              Spacer(modifier = Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Default.AutoAwesome, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(14.dp))
+              Spacer(Modifier.width(6.dp))
               Text(
-                text = "Last scanned ${Formatters.dateTime(summary.lastScanMillis)}",
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 9.sp,
+                when {
+                  isScanning -> scanProgress.stage.ifBlank { "Analysing…" }
+                  !summary.hasScanned -> "Scan to find duplicates, blurry shots & junk"
+                  else -> "${Formatters.size(summary.potentialCleanupBytes)} can be cleaned safely · Scanned ${Formatters.dateTime(summary.lastScanMillis)}"
+                },
+                fontSize = 10.sp,
+                lineHeight = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
             }
           }
         }
       }
+
+      item { PhoneHealthCard(onClearCache = onClearCache) }
 
       if (mediaAccess == MediaAccess.PARTIAL) {
         item {
@@ -264,7 +237,12 @@ fun HomeScreen(
           // Unique services keep their own brand colour; storage locations appear only while mounted.
           CategoryCard(
             title = "WhatsApp Media",
-            subtitle = "${catFiles(FileCategory.WHATSAPP_MEDIA).size} photos, videos & voice notes",
+            subtitle = waSorting?.let { (d, t) -> "Sorting photos on your phone… $d / $t" } ?: run {
+              val wa = catFiles(FileCategory.WHATSAPP_MEDIA)
+              val junk = wa.filter { it.bucket != null }
+              if (junk.isEmpty()) "${wa.size} photos, videos & voice notes"
+              else "${wa.size} files · ${junk.size} likely junk (${Formatters.size(junk.sumOf { it.fileSizeBytes })})"
+            },
             sizeText = Formatters.size(summary.whatsappBytes),
             icon = Icons.AutoMirrored.Filled.Chat,
             accentColor = com.storiq.app.ui.theme.ServiceColors.WhatsApp,
@@ -280,7 +258,8 @@ fun HomeScreen(
             onClick = onNavigateToDrive
           )
 
-          volumes.forEach { v ->
+          // Phone storage is the overview card above; only removable SD / USB volumes get a card here.
+          volumes.filter { it.kind != com.storiq.app.data.VolumeKind.INTERNAL }.forEach { v ->
             val media = v.mediaVolume?.let { summary.mediaBytesByVolume[it] } ?: 0L
             val usedPct = if (v.totalBytes > 0) ((1f - v.freeBytes.toFloat() / v.totalBytes) * 100).toInt() else 0
             CategoryCard(
@@ -405,6 +384,41 @@ fun HomeScreen(
             )
           }
 
+          // Image types found by on-device ML on every storage (phone, SD card, USB). Review only.
+          val sortingNote = waSorting?.let { (d, t) -> " · sorting $d / $t" }.orEmpty()
+          if (shows(listOf(FileCategory.DOCUMENT_PHOTO))) {
+            CategoryCard(
+              title = "Documents & Receipts",
+              subtitle = "${catFiles(FileCategory.DOCUMENT_PHOTO).size} photos of bills, IDs, notes & certificates$sortingNote",
+              sizeText = catSize(FileCategory.DOCUMENT_PHOTO),
+              icon = Icons.Default.Description,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.DOCUMENT_PHOTO) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.MEME_TEXT))) {
+            CategoryCard(
+              title = "Memes, Quotes & Wishes",
+              subtitle = "${catFiles(FileCategory.MEME_TEXT).size} saved text images from any folder$sortingNote",
+              sizeText = catSize(FileCategory.MEME_TEXT),
+              icon = Icons.Default.FormatQuote,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.MEME_TEXT) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.PRODUCT_PHOTO))) {
+            CategoryCard(
+              title = "Shopping & Product Images",
+              subtitle = "${catFiles(FileCategory.PRODUCT_PHOTO).size} jewellery, clothes, vehicles & gadgets$sortingNote",
+              sizeText = catSize(FileCategory.PRODUCT_PHOTO),
+              icon = Icons.Default.ShoppingBag,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.PRODUCT_PHOTO) }
+            )
+          }
+
           if (shows(listOf(FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING))) {
             CategoryCard(
               title = "Short Clips & Screen Recordings",
@@ -525,34 +539,6 @@ fun HomeScreen(
 }
 
 @Composable
-fun StorageMetricItem(label: String, value: String, color: Color) {
-  Column {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Box(
-        modifier = Modifier
-          .size(5.dp)
-          .clip(CircleShape)
-          .background(color)
-      )
-      Spacer(modifier = Modifier.width(3.dp))
-      Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall,
-        fontSize = 9.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-      )
-    }
-    Spacer(modifier = Modifier.height(1.dp))
-    Text(
-      text = value,
-      style = MaterialTheme.typography.bodySmall,
-      fontSize = 11.sp,
-      fontWeight = FontWeight.Bold
-    )
-  }
-}
-
-@Composable
 fun CategoryCard(
   title: String,
   subtitle: String,
@@ -642,5 +628,177 @@ fun AccessBanner(title: String, body: String, action: String, onClick: () -> Uni
       }
       TextButton(onClick = onClick) { Text(action, fontSize = 12.sp) }
     }
+  }
+}
+
+private data class Segment(val label: String, val bytes: Long, val color: Color)
+
+/** One stacked bar of what fills the phone, with a compact legend. Tap for the full Insights page. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StorageBreakdownBar(summary: StorageSummary, onClick: () -> Unit) {
+  val segments = listOf(
+    Segment("Photos", summary.photosBytes, MaterialTheme.colorScheme.primary),
+    Segment("Videos", summary.videosBytes, MaterialTheme.colorScheme.tertiary),
+    Segment("Audio", summary.audioBytes, Color(0xFF4CAF50)),
+    Segment("Docs", summary.documentsBytes, Color(0xFF42A5F5)),
+    Segment("Apps & other", summary.otherBytes, Color(0xFF9E9E9E))
+  ).filter { it.bytes > 0 }
+  val free = Segment("Free", summary.freeBytes, MaterialTheme.colorScheme.surfaceVariant)
+  val total = summary.totalBytes.coerceAtLeast(1L)
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(8.dp))
+      .clickable(onClick = onClick)
+      .testTag("storage_breakdown")
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(8.dp)
+        .clip(RoundedCornerShape(4.dp))
+        .background(free.color)
+    ) {
+      segments.forEach { seg ->
+        val w = seg.bytes.toFloat() / total
+        if (w > 0.002f) Box(Modifier.weight(w).fillMaxHeight().background(seg.color))
+      }
+      val rest = 1f - segments.sumOf { it.bytes }.toFloat() / total
+      if (rest > 0.002f) Spacer(Modifier.weight(rest))
+    }
+    Spacer(Modifier.height(5.dp))
+    FlowRow(
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalArrangement = Arrangement.spacedBy(2.dp),
+      modifier = Modifier.fillMaxWidth()
+    ) {
+      segments.forEach { seg ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Box(Modifier.size(6.dp).clip(CircleShape).background(seg.color))
+          Spacer(Modifier.width(3.dp))
+          Text(
+            "${seg.label} ${Formatters.gb(seg.bytes)}",
+            fontSize = 9.sp,
+            lineHeight = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+      }
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Details", fontSize = 9.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+      }
+    }
+  }
+}
+
+/** RAM status (information only: Android doesn't allow freeing other apps' memory) + real cache clearing. */
+@Composable
+private fun PhoneHealthCard(onClearCache: () -> Unit) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val ram by produceState(initialValue = com.storiq.app.data.PhoneHealth.ram(context)) {
+    while (true) {
+      kotlinx.coroutines.delay(3_000)
+      value = com.storiq.app.data.PhoneHealth.ram(context)
+    }
+  }
+  val ramColor = when {
+    ram.isLow || ram.usedFraction > 0.9f -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.primary
+  }
+
+  Card(
+    shape = RoundedCornerShape(12.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text("Phone Health", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+
+      // RAM
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        HealthIcon(Icons.Default.Memory, ramColor)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Memory (RAM)", fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(
+              "${Formatters.gb(ram.usedBytes)} / ${Formatters.gb(ram.totalBytes)}",
+              fontSize = 11.sp,
+              lineHeight = 14.sp,
+              fontWeight = FontWeight.Bold,
+              color = ramColor
+            )
+          }
+          Spacer(Modifier.height(4.dp))
+          LinearProgressIndicator(
+            progress = { ram.usedFraction.coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+            color = ramColor,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            drawStopIndicator = {},
+            gapSize = 0.dp
+          )
+          Spacer(Modifier.height(3.dp))
+          Text(
+            if (ram.isLow) "Running low. Close apps you aren't using from Recents."
+            else "${Formatters.gb(ram.availableBytes)} free · Android manages memory automatically",
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+      }
+
+      // App cache: total from Usage access (if granted); the button opens the per-app list.
+      val context = androidx.compose.ui.platform.LocalContext.current
+      var cacheTotal by remember { mutableStateOf<Long?>(null) }
+      var cacheRefresh by remember { mutableIntStateOf(0) }
+      androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { cacheRefresh++ }
+      LaunchedEffect(cacheRefresh) {
+        cacheTotal = if (com.storiq.app.data.AppCaches.hasUsageAccess(context))
+          kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.storiq.app.data.AppCaches.measure(context).totalBytes }
+        else null
+      }
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        HealthIcon(Icons.Default.CleaningServices, categoryAccent())
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("App cache", fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
+            cacheTotal?.let {
+              Spacer(Modifier.width(8.dp))
+              Text(Formatters.size(it), fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, color = categoryAccent())
+            }
+          }
+          Text(
+            if (cacheTotal != null) "Temporary files apps rebuild when needed. See which apps hold the most."
+            else "Temporary files apps rebuild when needed. Find the apps using the most.",
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+        Spacer(Modifier.width(8.dp))
+        FilledTonalButton(
+          onClick = onClearCache,
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+          modifier = Modifier.height(32.dp).testTag("clear_cache_btn"),
+          shape = RoundedCornerShape(8.dp)
+        ) {
+          Text("Review", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun HealthIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color) {
+  Surface(shape = RoundedCornerShape(8.dp), color = color.copy(alpha = 0.15f), modifier = Modifier.size(36.dp)) {
+    Box(contentAlignment = Alignment.Center) { Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp)) }
   }
 }

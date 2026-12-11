@@ -80,10 +80,34 @@ data class FileItem(
   /** Google Drive file id (source == GOOGLE_DRIVE). */
   val remoteId: String? = null,
   /** Authenticated thumbnail URL for remote files. */
-  val remoteThumbnail: String? = null
+  val remoteThumbnail: String? = null,
+  /** For WhatsApp media: which junk bucket it falls in (null = ordinary / personal media). */
+  val bucket: WhatsAppBucket? = null,
+  /** Where the file lives: "Phone", "SD card" or "USB drive" (empty for Drive / unknown). */
+  val storage: String = "",
+  /** Name of the folder the file is in (e.g. "Music", "WhatsApp Audio"); "" when unknown. */
+  val folder: String = "",
+  /** Audio only: artist and album from the media library ("" when unknown). */
+  val artist: String = "",
+  val album: String = ""
 ) {
   val isVideo: Boolean get() = mimeType.startsWith("video/")
   val isImage: Boolean get() = mimeType.startsWith("image/")
+}
+
+/**
+ * Likely-junk groups inside WhatsApp media. All are review-only; a photo with a person's face is
+ * never put in a bucket except [SENT_COPY] (you still have the original).
+ */
+enum class WhatsAppBucket(val title: String, val hint: String) {
+  SENT_COPY("Sent copies", "Photos & videos you sent. Copies of camera photos are marked; the original stays in your gallery."),
+  SCREENSHOTS("Shared screenshots", "Screenshots and web pages people sent you: chats, posts, payment screens, news."),
+  WISHES_MEMES("Wishes & memes", "Good morning wishes, quotes, memes and other text-heavy forwards."),
+  PRODUCTS("Product forwards", "Jewellery, clothes, bikes, cars, gadgets and other catalogue photos without people."),
+  BATCH("Batch forwards", "Many images received within a minute or two, typical of forwarded catalogues."),
+  STICKERS_GIFS("Stickers & GIFs", "WhatsApp stickers and animated GIFs."),
+  SHORT_VIDEOS("Forwarded clips", "Short received videos (under a minute) without people in them."),
+  OLD("Older than a year", "Received more than a year ago and not in another group.")
 }
 
 enum class FileCategory {
@@ -107,7 +131,15 @@ enum class FileCategory {
   /** Tiny images (under ~0.3 MP): thumbnails, saved web images, old low-quality pictures. */
   LOW_RES,
   /** Photos & videos saved by Telegram, Instagram, Facebook, Snapchat and similar apps. */
-  OTHER_APPS_MEDIA
+  OTHER_APPS_MEDIA,
+  /** Photos of paper: bills, receipts, IDs, certificates, notes (found by on-device ML, any storage). */
+  DOCUMENT_PHOTO,
+  /** Saved memes, quotes, wishes and other text-heavy images outside the camera folder. */
+  MEME_TEXT,
+  /** Saved product / catalogue images (jewellery, clothes, vehicles, gadgets) without people. */
+  PRODUCT_PHOTO,
+  /** Songs, voice and call recordings, ringtones: browse & play (never suggested for cleanup). */
+  AUDIO
 }
 
 /** Quality presets for photo/video compression. */
@@ -152,7 +184,8 @@ enum class AppColorTheme(val displayName: String) {
   OCEAN("Ocean Blue"),
   EMERALD("Emerald Forest"),
   SUNSET("Sunset Amber"),
-  AMETHYST("Midnight Amethyst")
+  AMETHYST("Midnight Amethyst"),
+  MONOCHROME("Black & White")
 }
 
 enum class AppLanguage(val code: String, val displayName: String) {

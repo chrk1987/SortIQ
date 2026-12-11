@@ -44,6 +44,8 @@ class StorageScanner(
   private val cacheDao: AnalysisCacheDao
 ) {
   private val resolver = context.contentResolver
+  /** MediaStore volume name → "Phone" / "SD card" / "USB drive"; refreshed at every scan. */
+  private var volumeLabels: Map<String, String> = emptyMap()
 
   private data class RawMedia(
     val id: Long,
@@ -58,12 +60,18 @@ class StorageScanner(
     val path: String,
     val durationMs: Long,
     val kind: Kind,
-    val volume: String = ""
+    val volume: String = "",
+    val artist: String = "",
+    val album: String = ""
   ) {
     val key: String get() = uri.toString()
     val isScreenshot: Boolean
       get() = path.contains("screenshot", ignoreCase = true) || name.startsWith("Screenshot", ignoreCase = true)
     val isWhatsApp: Boolean get() = path.contains("whatsapp", ignoreCase = true)
+    /** WhatsApp keeps copies of what you send in a "Sent" sub-folder. */
+    val isWaSent: Boolean get() = isWhatsApp && path.split('/', '\\').any { it.equals("Sent", ignoreCase = true) }
+    val isWaStickerOrGif: Boolean
+      get() = isWhatsApp && (path.contains("Stickers", true) || path.contains("Animated Gifs", true) || mime == "image/gif")
     val isCamera: Boolean get() = path.contains("DCIM", ignoreCase = true)
     val isScreenRecording: Boolean
       get() = SCREEN_REC_HINTS.any { path.contains(it, ignoreCase = true) || name.contains(it, ignoreCase = true) }
@@ -146,6 +154,9 @@ class StorageScanner(
 
   suspend fun scan(onProgress: (ScanProgress) -> Unit): ScanResult = withContext(Dispatchers.IO) {
     onProgress(ScanProgress("Reading your media library…", 0.02f))
+    volumeLabels = storageVolumes().mapNotNull { v ->
+      v.mediaVolume?.let { it.lowercase() to when (v.kind) { VolumeKind.INTERNAL -> "Phone"; VolumeKind.SD_CARD -> "SD card"; VolumeKind.USB -> "USB drive" } }
+    }.toMap()
     val images = queryMedia(Kind.IMAGE)
     val videos = queryMedia(Kind.VIDEO)
     val audio = queryMedia(Kind.AUDIO)
@@ -216,6 +227,82 @@ class StorageScanner(
     if (current.size > 1) similarGroups += current
     val similarIds = similarGroups.flatten().map { it.key }.toSet()
 
+    // ---- 3b. WhatsApp junk buckets and image types use ML features cached by sortMedia(), which runs after the scan
+    // so results appear immediately. Files not analysed yet simply get no bucket (treated as personal).
+
+    // Sent photos that match a camera photo (WhatsApp re-encodes, so compare perceptual hashes, not bytes).
+    val cameraHashes = images.filter { it.isCamera }.mapNotNull { m -> entryFor(m).dHash?.let { it to m.dateMillis } }
+    val sentCopiesOfCamera = images.filter { it.isWaSent }.filter { sent ->
+      val h = entryFor(sent).dHash ?: return@filter false
+      cameraHashes.any { (ch, date) -> ImageAnalyzer.hamming(h, ch) <= SENT_MATCH_HAMMING && date <= sent.dateMillis + DAY_MS }
+    }.map { it.key }.toSet()
+
+    // Batch forwards: many received images arriving within moments of each other.
+    val batchKeys = mutableSetOf<String>()
+    run {
+      var run = mutableListOf<RawMedia>()
+      images.filter { it.isWhatsApp && !it.isWaSent && !it.isWaStickerOrGif }.sortedBy { it.dateMillis }.forEach { m ->
+        if (run.isNotEmpty() && m.dateMillis - run.last().dateMillis > BATCH_GAP_MS) {
+          if (run.size >= BATCH_MIN) run.forEach { batchKeys += it.key }
+          run = mutableListOf()
+        }
+        run += m
+      }
+      if (run.size >= BATCH_MIN) run.forEach { batchKeys += it.key }
+    }
+
+    /** One bucket per file. A detected face keeps the file out of every bucket except "Sent copies". */
+    fun bucketFor(m: RawMedia): Pair<WhatsAppBucket, String>? {
+      if (m.isWaSent) return WhatsAppBucket.SENT_COPY to when {
+        m.key in sentCopiesOfCamera -> "Copy of a photo in your camera"
+        m.kind == Kind.VIDEO -> "Video you sent"
+        else -> "Photo you sent"
+      }
+      if (m.isWaStickerOrGif) return WhatsAppBucket.STICKERS_GIFS to "Sticker or GIF"
+      val e = entryFor(m)
+      val faces = e.faceCount ?: return null // not analysed (yet): treat as personal
+      if (faces > 0) return null
+      if (m.kind == Kind.IMAGE) {
+        val labels = e.labels.orEmpty()
+        // Documents (bills, certificates, IDs) are kept out of every bucket, like photos of people.
+        if (WhatsAppClassifier.isDocument(labels) || WhatsAppClassifier.isPersonal(labels)) return null
+        if (WhatsAppClassifier.isScreenshot(labels)) return WhatsAppBucket.SCREENSHOTS to "Screenshot someone sent you"
+        if (WhatsAppClassifier.isProduct(labels)) {
+          val names = labels.split(',').map { it.substringBefore(':') }.filter { it.isNotBlank() }.take(2)
+          return WhatsAppBucket.PRODUCTS to "Looks like: ${names.joinToString(", ")}"
+        }
+        if (WhatsAppClassifier.isTextHeavy(e.textChars ?: 0)) return WhatsAppBucket.WISHES_MEMES to "Mostly text: wish, quote or meme"
+        if (m.key in batchKeys) return WhatsAppBucket.BATCH to "Received with many others at once"
+      }
+      if (m.kind == Kind.VIDEO) return WhatsAppBucket.SHORT_VIDEOS to "Short clip without people"
+      if (System.currentTimeMillis() - m.dateMillis > YEAR_MS) return WhatsAppBucket.OLD to "Received over a year ago"
+      return null
+    }
+
+    /**
+     * Image type for photos outside WhatsApp, on any storage (phone, SD card, USB).
+     * Faces and personal close-ups are never typed. Camera photos are memories, so only documents are
+     * surfaced from the camera; everything else (Downloads, Pictures, browser saves…) can be typed.
+     */
+    fun typeFor(m: RawMedia): Pair<FileCategory, String>? {
+      val e = entryFor(m)
+      val faces = e.faceCount ?: return null
+      if (faces > 0) return null
+      val labels = e.labels.orEmpty()
+      if (WhatsAppClassifier.isPersonal(labels)) return null
+      val text = e.textChars ?: 0
+      if (WhatsAppClassifier.isDocument(labels) || (m.isCamera && text >= DOC_TEXT_CHARS))
+        return FileCategory.DOCUMENT_PHOTO to "Photo of a document: bill, receipt, ID or note"
+      if (m.isCamera) return null
+      if (WhatsAppClassifier.isScreenshot(labels)) return FileCategory.SCREENSHOT to DETECTED_SCREENSHOT_TAG
+      if (WhatsAppClassifier.isProduct(labels)) {
+        val names = labels.split(',').map { it.substringBefore(':') }.filter { it.isNotBlank() }.take(2)
+        return FileCategory.PRODUCT_PHOTO to "Looks like: ${names.joinToString(", ")}"
+      }
+      if (WhatsAppClassifier.isTextHeavy(text)) return FileCategory.MEME_TEXT to "Mostly text: meme, quote or wish"
+      return null
+    }
+
     // ---- 4. build categorised items (one category per file, by priority)
     val items = mutableListOf<FileItem>()
     duplicateGroups.forEachIndexed { gi, group ->
@@ -234,10 +321,14 @@ class StorageScanner(
     images.filter { it.key !in claimed }.forEach { m ->
       val sharp = entryFor(m).sharpness
       val bright = entryFor(m).brightness
+      val type = if (m.isScreenshot || m.isWhatsApp || m.otherApp != null) null else typeFor(m)
       when {
         m.isScreenshot -> items += m.toItem(FileCategory.SCREENSHOT, groupTag = if (isOld(m)) "Older than 30 days" else "Recent")
         // Messaging apps recompress media, so quality checks would flag them unfairly.
-        m.isWhatsApp -> items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = "WhatsApp image")
+        m.isWhatsApp -> {
+          val b = bucketFor(m)
+          items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = b?.second ?: "WhatsApp image", bucket = b?.first)
+        }
         m.otherApp != null -> items += m.toItem(FileCategory.OTHER_APPS_MEDIA, groupTag = "${m.otherApp} image")
         bright != null && bright < DARK_THRESHOLD ->
           items += m.toItem(FileCategory.DARK_PHOTO, groupTag = "Very dark · likely accidental")
@@ -247,6 +338,7 @@ class StorageScanner(
           val confidence = (0.5 + 0.5 * (1.0 - sharp / BLUR_THRESHOLD)).toFloat().coerceIn(0.5f, 0.99f)
           items += m.toItem(FileCategory.BLURRY, confidence = confidence, groupTag = "Low sharpness")
         }
+        type != null -> items += m.toItem(type.first, groupTag = type.second)
         m.isLowRes && !m.isStorIQOutput ->
           items += m.toItem(FileCategory.LOW_RES, groupTag = "Under 0.3 MP · ${m.width}×${m.height}")
       }
@@ -257,13 +349,18 @@ class StorageScanner(
         m.isScreenRecording -> items += m.toItem(FileCategory.SCREEN_RECORDING, groupTag = "Screen recording")
         m.durationMs in 1..SHORT_VIDEO_MS && !m.isWhatsApp ->
           items += m.toItem(FileCategory.SHORT_VIDEO, groupTag = "Under 3 seconds · likely accidental")
-        m.isWhatsApp -> items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = "WhatsApp video")
+        m.isWhatsApp -> {
+          val b = bucketFor(m)
+          items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = b?.second ?: "WhatsApp video", bucket = b?.first)
+        }
         m.otherApp != null -> items += m.toItem(FileCategory.OTHER_APPS_MEDIA, groupTag = "${m.otherApp} video")
       }
     }
     audio.filter { it.isWhatsApp }.forEach { m ->
       items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = if (m.path.contains("voice", true)) "WhatsApp voice note" else "WhatsApp audio")
     }
+    // Everything else that plays: browsable in Videos → Audio, never a cleanup suggestion.
+    audio.filter { !it.isWhatsApp && it.size > 0 }.forEach { m -> items += m.toItem(FileCategory.AUDIO, groupTag = audioKind(m)) }
     items += downloads
 
     // ---- compression candidates (Optimize tab): sizeable photos/videos that are not already junk
@@ -316,6 +413,67 @@ class StorageScanner(
     ScanResult(ordered, summary, optimizable)
   }
 
+  /** Photos (any storage) and received WhatsApp clips that still need on-device ML analysis. */
+  suspend fun mlPendingCount(): Int = withContext(Dispatchers.IO) { mlPending().size }
+
+  private suspend fun mlPending(): List<RawMedia> {
+    val cache = cacheDao.all().associateBy { it.uri }
+    return (queryMedia(Kind.IMAGE) + queryMedia(Kind.VIDEO)).filter {
+      val wanted = when (it.kind) {
+        // Screenshots-folder files, sent copies, stickers, GIFs and StorIQ's own output are already classified.
+        Kind.IMAGE -> it.size > 0 && !it.isScreenshot && !it.isWaSent && !it.isWaStickerOrGif && !it.isStorIQOutput && it.mime != "image/gif"
+        Kind.VIDEO -> it.isWhatsApp && !it.isWaSent && it.durationMs in 1..WA_SHORT_VIDEO_MS
+        Kind.AUDIO -> false
+      }
+      wanted && cache[it.key]?.takeIf { c -> c.sizeBytes == it.size && c.dateModified == it.dateModified }?.faceCount == null
+    }.sortedWith(compareByDescending<RawMedia> { it.isWhatsApp }.thenByDescending { it.dateMillis }) // WhatsApp first, newest first
+  }
+
+  /**
+   * Background pass after a scan: faces / labels / text for photos on every storage and received
+   * WhatsApp clips, all on the phone.
+   * Saves every [SAVE_EVERY] files so a locked phone or closed app resumes instead of starting over.
+   * Returns how many files were analysed (0 = nothing new; models may still be downloading).
+   */
+  suspend fun sortMedia(onProgress: (done: Int, total: Int) -> Unit): Int = withContext(Dispatchers.IO) {
+    val pending = mlPending()
+    if (pending.isEmpty()) return@withContext 0
+    val cache = cacheDao.all().associateBy { it.uri }
+    val classifier = WhatsAppClassifier()
+    val done = AtomicInteger()
+    val analysed = AtomicInteger()
+    try {
+      pending.chunked(SAVE_EVERY).forEach { chunk ->
+        val batch = java.util.concurrent.ConcurrentHashMap<String, AnalysisCacheEntity>()
+        parallelForEach(chunk) { m ->
+          val bmp = ImageAnalyzer.loadThumbnail(resolver, m.uri, WhatsAppClassifier.ML_EDGE)
+          if (bmp != null) {
+            try {
+              classifier.analyse(bmp)?.let { f ->
+                val base = cache[m.key]?.takeIf { it.sizeBytes == m.size && it.dateModified == m.dateModified }
+                  ?: AnalysisCacheEntity(m.key, m.size, m.dateModified)
+                batch[m.key] = base.copy(faceCount = f.faceCount, textChars = f.textChars, labels = f.labels)
+              }
+            } finally {
+              bmp.recycle()
+            }
+          }
+          onProgress(done.incrementAndGet(), pending.size)
+        }
+        if (batch.isNotEmpty()) cacheDao.upsertAll(batch.values.toList())
+        analysed.addAndGet(batch.size)
+        // Models not downloaded yet: stop early rather than grinding through every file for nothing.
+        if (batch.isEmpty() && done.get() >= SAVE_EVERY) return@withContext analysed.get().also {
+          Log.w(TAG, "Media ML: models unavailable, will retry on next scan")
+        }
+      }
+    } finally {
+      classifier.close()
+    }
+    Log.i(TAG, "Media ML: analysed ${analysed.get()} of ${pending.size}")
+    analysed.get()
+  }
+
   // ---------------------------------------------------------------- queries
 
   private fun collectionFor(kind: Kind): Uri {
@@ -345,6 +503,10 @@ class StorageScanner(
         add(MediaStore.Images.ImageColumns.DATE_TAKEN)
       }
       if (kind != Kind.IMAGE) add(MediaStore.Video.VideoColumns.DURATION)
+      if (kind == Kind.AUDIO) {
+        add(MediaStore.Audio.AudioColumns.ARTIST)
+        add(MediaStore.Audio.AudioColumns.ALBUM)
+      }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) add(MediaStore.MediaColumns.VOLUME_NAME)
     }.toTypedArray()
 
@@ -362,6 +524,8 @@ class StorageScanner(
         val hI = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
         val takenI = c.getColumnIndex(MediaStore.Images.ImageColumns.DATE_TAKEN)
         val durI = c.getColumnIndex(MediaStore.Video.VideoColumns.DURATION)
+        val artistI = if (kind == Kind.AUDIO) c.getColumnIndex(MediaStore.Audio.AudioColumns.ARTIST) else -1
+        val albumI = if (kind == Kind.AUDIO) c.getColumnIndex(MediaStore.Audio.AudioColumns.ALBUM) else -1
         val volI = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME) else -1
         while (c.moveToNext()) {
           val id = c.getLong(idI)
@@ -385,7 +549,9 @@ class StorageScanner(
             path = c.getString(pathI) ?: "",
             durationMs = if (durI >= 0) c.getLong(durI) else 0L,
             kind = kind,
-            volume = if (volI >= 0) c.getString(volI).orEmpty() else MediaStore.VOLUME_EXTERNAL_PRIMARY
+            volume = if (volI >= 0) c.getString(volI).orEmpty() else MediaStore.VOLUME_EXTERNAL_PRIMARY,
+            artist = if (artistI >= 0) c.getString(artistI).orEmpty().takeUnless { it == "<unknown>" }.orEmpty() else "",
+            album = if (albumI >= 0) c.getString(albumI).orEmpty() else ""
           )
         }
       }
@@ -442,7 +608,8 @@ class StorageScanner(
     category: FileCategory,
     isOriginal: Boolean = false,
     groupTag: String = "",
-    confidence: Float = 1f
+    confidence: Float = 1f,
+    bucket: WhatsAppBucket? = null
   ) = FileItem(
     id = key,
     title = name,
@@ -461,8 +628,23 @@ class StorageScanner(
     source = FileSource.MEDIA_STORE,
     width = width,
     height = height,
-    durationMs = durationMs
+    durationMs = durationMs,
+    bucket = bucket,
+    artist = artist,
+    album = album,
+    folder = path.removeSuffix(name).trimEnd('/').substringAfterLast('/'),
+    storage = volumeLabels[volume.lowercase()] ?: if (volume.isBlank() || volume == "external" || volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) "Phone" else "SD card"
   )
+
+  private fun audioKind(m: RawMedia): String {
+    val p = (m.path + "/" + m.name).lowercase()
+    return when {
+      "call" in p && ("record" in p || "rec" in p.split('/', '_', ' ', '-')) -> AUDIO_CALL
+      "record" in p || "voice" in p || "sound recorder" in p -> AUDIO_RECORDING
+      "ringtone" in p || "notification" in p || "alarm" in p -> AUDIO_TONE
+      else -> AUDIO_MUSIC
+    }
+  }
 
   private fun isOld(m: RawMedia) = System.currentTimeMillis() - m.dateMillis > OLD_MS
 
@@ -490,7 +672,22 @@ class StorageScanner(
     const val OLD_MS = 30L * 24 * 60 * 60 * 1000
     private const val DARK_THRESHOLD = 14.0 // mean luma 0..255
     private const val BRIGHT_THRESHOLD = 245.0 // near-white frame
+    private const val WA_SHORT_VIDEO_MS = 60_000L
+    private const val SAVE_EVERY = 50
+    private const val SENT_MATCH_HAMMING = 4
+    private const val BATCH_GAP_MS = 90_000L
+    private const val BATCH_MIN = 8
+    private const val DAY_MS = 86_400_000L
+    private const val YEAR_MS = 365L * DAY_MS
     private const val LOW_RES_PIXELS = 300_000L // ≈ 640×480
+    /** Camera photos with this much recognised text are treated as documents (notes, bills, boards). */
+    private const val DOC_TEXT_CHARS = 200
+    /** groupTag for screenshots found by ML outside the Screenshots folder (never auto-suggested). */
+    const val DETECTED_SCREENSHOT_TAG = "Looks like a screenshot · saved image"
+    const val AUDIO_MUSIC = "Music"
+    const val AUDIO_RECORDING = "Recordings"
+    const val AUDIO_CALL = "Call recordings"
+    const val AUDIO_TONE = "Ringtones & alerts"
     /** Folder name (lowercase) → app name shown to the user. */
     private val OTHER_APP_FOLDERS = mapOf(
       "telegram" to "Telegram", "telegram images" to "Telegram", "telegram video" to "Telegram",
@@ -514,11 +711,12 @@ class StorageScanner(
     fun isSafeSuggestion(item: FileItem): Boolean = when (item.category) {
       FileCategory.DUPLICATE, FileCategory.SIMILAR -> !item.isOriginal
       FileCategory.BLURRY -> item.confidenceScore >= 0.75f
-      FileCategory.SCREENSHOT -> System.currentTimeMillis() - item.dateMillis > OLD_MS
+      FileCategory.SCREENSHOT -> item.groupTag != DETECTED_SCREENSHOT_TAG && System.currentTimeMillis() - item.dateMillis > OLD_MS
       FileCategory.DOWNLOADS_CACHE -> item.groupTag == "Installer package" || item.groupTag == "Incomplete download"
       FileCategory.LARGE_VIDEO, FileCategory.WHATSAPP_MEDIA, FileCategory.DARK_PHOTO,
       FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.LARGE_PHOTO,
-      FileCategory.OVEREXPOSED, FileCategory.LOW_RES, FileCategory.OTHER_APPS_MEDIA -> false
+      FileCategory.OVEREXPOSED, FileCategory.LOW_RES, FileCategory.OTHER_APPS_MEDIA,
+      FileCategory.DOCUMENT_PHOTO, FileCategory.MEME_TEXT, FileCategory.PRODUCT_PHOTO, FileCategory.AUDIO -> false
     }
   }
 }

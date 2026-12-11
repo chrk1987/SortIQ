@@ -72,14 +72,15 @@ object ImageAnalyzer {
     }
   }
 
-  private fun loadThumbnail(resolver: ContentResolver, uri: Uri): Bitmap? = runCatching {
+  /** Thumbnail of an image, or a frame of a video (Android 10+), at roughly [edge] px. */
+  fun loadThumbnail(resolver: ContentResolver, uri: Uri, edge: Int = ANALYSIS_EDGE): Bitmap? = runCatching {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      resolver.loadThumbnail(uri, Size(ANALYSIS_EDGE, ANALYSIS_EDGE), null)
+      resolver.loadThumbnail(uri, Size(edge, edge), null)
     } else {
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
       var sample = 1
-      while (bounds.outWidth / (sample * 2) >= ANALYSIS_EDGE && bounds.outHeight / (sample * 2) >= ANALYSIS_EDGE) sample *= 2
+      while (bounds.outWidth / (sample * 2) >= edge && bounds.outHeight / (sample * 2) >= edge) sample *= 2
       val opts = BitmapFactory.Options().apply { inSampleSize = sample }
       resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
     }

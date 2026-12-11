@@ -140,6 +140,9 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  /** Current free bytes on phone storage (blocking; call off the main thread). */
+  fun freeBytesNow(): Long = scanner.deviceStorage().second
+
   fun refreshDeviceStorage() {
     viewModelScope.launch(Dispatchers.IO) {
       val (total, free) = scanner.deviceStorage()
@@ -150,18 +153,49 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
 
   // ---------------------------------------------------------------- scanning
 
+  /** (done, total) while WhatsApp forwards are being sorted in the background; null when idle. */
+  private val _waSorting = MutableStateFlow<Pair<Int, Int>?>(null)
+  val waSorting: StateFlow<Pair<Int, Int>?> = _waSorting.asStateFlow()
+  private var sortJob: kotlinx.coroutines.Job? = null
+
+  private fun applyScan(result: ScanResult) {
+    val previousSelection = _files.value.filter { it.isSelected }.map { it.id }.toSet()
+    _files.value = result.files.map { if (it.id in previousSelection) it.copy(isSelected = true) else it }
+    val previousOpt = _optimizable.value.filter { it.isSelected }.map { it.id }.toSet()
+    _optimizable.value = result.optimizable.map { if (it.id in previousOpt) it.copy(isSelected = true) else it }
+    _storageSummary.value = result.summary
+  }
+
+  /**
+   * After a scan: analyse received WhatsApp media on the phone without blocking the UI, then rebuild
+   * the lists from cache so the junk buckets appear. Progress is saved, so it resumes after interruptions.
+   */
+  private fun startWhatsAppSorting() {
+    if (sortJob?.isActive == true) return
+    sortJob = viewModelScope.launch {
+      try {
+        val analysed = scanner.sortMedia { done, total -> _waSorting.value = done to total }
+        if (analysed > 0 && scanJob?.isActive != true) applyScan(scanner.scan { })
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.w(TAG, "Media sorting failed", e)
+      } finally {
+        _waSorting.value = null
+      }
+    }
+  }
+
   fun startScan() {
     if (_mediaAccess.value == MediaAccess.NONE || scanJob?.isActive == true) return
+    sortJob?.cancel() // resumes after the scan; finished work is already saved
     scanJob = viewModelScope.launch {
       _isScanning.value = true
+      var ok = false
       try {
-        val previousSelection = _files.value.filter { it.isSelected }.map { it.id }.toSet()
-        val result = scanner.scan { _scanProgress.value = it }
-        _files.value = result.files.map { if (it.id in previousSelection) it.copy(isSelected = true) else it }
-        val previousOpt = _optimizable.value.filter { it.isSelected }.map { it.id }.toSet()
-        _optimizable.value = result.optimizable.map { if (it.id in previousOpt) it.copy(isSelected = true) else it }
-        _storageSummary.value = result.summary
+        applyScan(scanner.scan { _scanProgress.value = it })
         _volumes.value = withContext(Dispatchers.IO) { scanner.storageVolumes() }
+        ok = true
       } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -170,6 +204,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
       } finally {
         _isScanning.value = false
       }
+      if (ok) startWhatsAppSorting()
     }
   }
 
@@ -182,6 +217,13 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   fun selectAllInCategory(category: FileCategory, select: Boolean) {
     _files.update { list ->
       list.map { if (it.category == category && !(select && it.isOriginal)) it.copy(isSelected = select) else it }
+    }
+  }
+
+  /** Select / clear one WhatsApp junk bucket. */
+  fun selectAllInBucket(bucket: com.storiq.app.data.WhatsAppBucket, select: Boolean) {
+    _files.update { list ->
+      list.map { if (it.category == FileCategory.WHATSAPP_MEDIA && it.bucket == bucket) it.copy(isSelected = select) else it }
     }
   }
 
@@ -446,4 +488,8 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.OVEREXPOSED -> "overexposed photos"
   FileCategory.LOW_RES -> "low-resolution images"
   FileCategory.OTHER_APPS_MEDIA -> "other apps' media"
+  FileCategory.DOCUMENT_PHOTO -> "document photos"
+  FileCategory.MEME_TEXT -> "memes & quotes"
+  FileCategory.PRODUCT_PHOTO -> "product photos"
+  FileCategory.AUDIO -> "audio files"
 }

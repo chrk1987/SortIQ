@@ -12,6 +12,8 @@ import android.os.SystemClock
 import com.storiq.app.security.AppLock
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -19,6 +21,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -42,6 +45,19 @@ import com.storiq.app.ui.screens.*
 import com.storiq.app.ui.theme.StorIQTheme
 
 class MainActivity : FragmentActivity() {
+
+  companion object {
+    /** Set by the music notification: open the full player. */
+    const val EXTRA_OPEN_PLAYER = "storiq.open_player"
+  }
+
+  /** The full music player is showing (survives notification taps via onNewIntent). */
+  private var showPlayer by mutableStateOf(false)
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) showPlayer = true
+  }
 
   // App-lock state lives on the Activity so it survives recomposition and tracks background time.
   private var locked by mutableStateOf(false)
@@ -85,6 +101,7 @@ class MainActivity : FragmentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) showPlayer = true
     enableEdgeToEdge()
     appLockEnabled = runBlocking { (application as StorIQApp).settings.settings.first().appLock }
     if (savedInstanceState == null && appLockEnabled) locked = true
@@ -101,8 +118,10 @@ class MainActivity : FragmentActivity() {
       val allFilesAccess by viewModel.allFilesAccess.collectAsStateWithLifecycle()
       val volumes by viewModel.volumes.collectAsStateWithLifecycle()
       val optimizable by viewModel.optimizable.collectAsStateWithLifecycle()
+      val waSorting by viewModel.waSorting.collectAsStateWithLifecycle()
       val optimizeProgress by viewModel.optimizeProgress.collectAsStateWithLifecycle()
       var showDriveScreen by rememberSaveable { mutableStateOf(false) }
+      var showAppCacheScreen by rememberSaveable { mutableStateOf(false) }
       var initialVideoCategory by remember { mutableStateOf(FileCategory.LARGE_VIDEO) }
       LaunchedEffect(settings.appLock) { appLockEnabled = settings.appLock }
       val toggleAppLock: (Boolean) -> Unit = { enable ->
@@ -119,7 +138,7 @@ class MainActivity : FragmentActivity() {
       var initialPhotoCategory by remember { mutableStateOf(FileCategory.DUPLICATE) }
       val goToCategory: (FileCategory) -> Unit = { cat ->
         when (cat) {
-          FileCategory.LARGE_VIDEO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING -> {
+          FileCategory.LARGE_VIDEO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.AUDIO -> {
             initialVideoCategory = cat; currentScreen = "videos"
           }
           else -> { initialPhotoCategory = cat; currentScreen = "photos" }
@@ -170,6 +189,54 @@ class MainActivity : FragmentActivity() {
           permissionLauncher.launch(mediaPermissions)
         }
       }
+      // App cache: official system dialog (Android 11+, needs All files access); report what was freed.
+      val uiScope = rememberCoroutineScope()
+      var freeBeforeCacheClear by remember { mutableStateOf(0L) }
+      var cacheClearLaunchedAt by remember { mutableStateOf(0L) }
+      // Some phones (e.g. ColorOS) close the system clear-cache dialog instantly; then use Storage settings.
+      var systemCacheDialogBlocked by rememberSaveable { mutableStateOf(false) }
+      val openStorageSettingsForCache: () -> Unit = {
+        uiScope.launch {
+          snackbar.showSnackbar("This phone doesn't allow clearing every app's cache at once. Clear the biggest ones from the list.")
+        }
+      }
+      val cacheLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        uiScope.launch {
+          if (result.resultCode != Activity.RESULT_OK) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - cacheClearLaunchedAt
+            android.util.Log.i("StorIQCache", "Clear-cache dialog result=${result.resultCode} after ${elapsed}ms")
+            // Closed before anyone could read it: the system dialog is blocked on this phone.
+            if (elapsed < 1_000) {
+              systemCacheDialogBlocked = true
+              openStorageSettingsForCache()
+            }
+            return@launch
+          }
+          kotlinx.coroutines.delay(1_500) // let the system finish deleting before measuring
+          val freeAfter = withContext(kotlinx.coroutines.Dispatchers.IO) { viewModel.freeBytesNow() }
+          val freed = freeAfter - freeBeforeCacheClear
+          viewModel.refreshDeviceStorage()
+          snackbar.showSnackbar(
+            if (freed > 1_048_576) "App cache cleared. Freed ${com.storiq.app.data.Formatters.size(freed)}."
+            else "App cache cleared."
+          )
+        }
+      }
+      val clearAppCache: () -> Unit = {
+        when {
+          !com.storiq.app.data.PhoneHealth.systemCacheClearSupported || systemCacheDialogBlocked -> openStorageSettingsForCache()
+          !viewModel.allFilesAccess.value -> {
+            uiScope.launch { snackbar.showSnackbar("Allow \"All files access\" for StorIQ, then tap Clear again.") }
+            openAllFilesSettings()
+          }
+          else -> uiScope.launch {
+            freeBeforeCacheClear = withContext(kotlinx.coroutines.Dispatchers.IO) { viewModel.freeBytesNow() }
+            cacheClearLaunchedAt = android.os.SystemClock.elapsedRealtime()
+            runCatching { cacheLauncher.launch(com.storiq.app.data.PhoneHealth.clearCacheIntent()) }
+              .onFailure { openStorageSettingsForCache() }
+          }
+        }
+      }
       val openAppSettings: () -> Unit = {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
       }
@@ -186,7 +253,7 @@ class MainActivity : FragmentActivity() {
           return@StorIQTheme
         }
 
-        BackHandler(enabled = currentScreen != "home" && !showHistoryScreen && !showPremiumScreen && !showCloudScreen && !showDriveScreen) {
+        BackHandler(enabled = currentScreen != "home" && !showHistoryScreen && !showPremiumScreen && !showCloudScreen && !showDriveScreen && !showAppCacheScreen) {
           currentScreen = "home"
         }
 
@@ -199,7 +266,13 @@ class MainActivity : FragmentActivity() {
           return@StorIQTheme
         }
 
-        if (showDriveScreen) {
+        if (showAppCacheScreen) {
+          AppCacheScreen(
+            snackbar = snackbar,
+            onClearAll = if (com.storiq.app.data.PhoneHealth.systemCacheClearSupported && !systemCacheDialogBlocked) clearAppCache else null,
+            onBack = { showAppCacheScreen = false }
+          )
+        } else if (showDriveScreen) {
           DriveScreen(moveToTrash = settings.moveToTrash, onBack = { showDriveScreen = false })
         } else if (showHistoryScreen) {
           CleanupHistoryScreen(
@@ -230,10 +303,13 @@ class MainActivity : FragmentActivity() {
             modifier = Modifier.fillMaxSize(),
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-              StorIQBottomNav(
-                currentRoute = currentScreen,
-                onNavigate = { screen -> currentScreen = screen.route }
-              )
+              Column {
+                MiniPlayer(onOpen = { showPlayer = true })
+                StorIQBottomNav(
+                  currentRoute = currentScreen,
+                  onNavigate = { screen -> currentScreen = screen.route }
+                )
+              }
             }
           ) { innerPadding ->
             Box(
@@ -241,6 +317,7 @@ class MainActivity : FragmentActivity() {
                 .fillMaxSize()
                 .padding(innerPadding)
             ) {
+              if (showPlayer) AudioPlayerScreen(onDismiss = { showPlayer = false })
               when (currentScreen) {
                 "home" -> HomeScreen(
                   summary = summary,
@@ -268,6 +345,9 @@ class MainActivity : FragmentActivity() {
                     aiPromptQuery = query
                     currentScreen = "ai_curator"
                   },
+                  onNavigateToInsights = { currentScreen = "insights" },
+                  onClearCache = { showAppCacheScreen = true },
+                  waSorting = waSorting,
                   onToggleSelection = { fileId -> viewModel.toggleFileSelection(fileId) }
                 )
                 "photos" -> PhotosScreen(
@@ -277,6 +357,8 @@ class MainActivity : FragmentActivity() {
                   onRequestAllFilesAccess = openAllFilesSettings,
                   onToggleSelection = { fileId -> viewModel.toggleFileSelection(fileId) },
                   onSelectAll = { cat, select -> viewModel.selectAllInCategory(cat, select) },
+                  onSelectWhatsAppBucket = { b, select -> viewModel.selectAllInBucket(b, select) },
+                  waSorting = waSorting,
                   onNavigateToCleanup = { showCleanupModal = true }
                 )
                 "videos" -> VideosScreen(
@@ -284,6 +366,10 @@ class MainActivity : FragmentActivity() {
                   initialCategory = initialVideoCategory,
                   onToggleSelection = { fileId -> viewModel.toggleFileSelection(fileId) },
                   onSelectAll = { cat, select -> viewModel.selectAllInCategory(cat, select) },
+                  onPlayAudio = { list, start ->
+                    com.storiq.app.data.audio.AudioHub.playQueue(this@MainActivity, list, start)
+                    showPlayer = true
+                  },
                   onNavigateToCleanup = { showCleanupModal = true }
                 )
                 "insights" -> InsightsScreen(summary = summary, files = files)

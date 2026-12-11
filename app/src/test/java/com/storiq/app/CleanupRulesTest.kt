@@ -42,6 +42,8 @@ class CleanupRulesTest {
   @Test fun onlyOldScreenshotsAndClearBlurAreSuggested() {
     assertFalse(StorageScanner.isSafeSuggestion(item(FileCategory.SCREENSHOT, ageDays = 3)))
     assertTrue(StorageScanner.isSafeSuggestion(item(FileCategory.SCREENSHOT, ageDays = 45)))
+    // Found by ML outside the Screenshots folder: review only, however old.
+    assertFalse(StorageScanner.isSafeSuggestion(item(FileCategory.SCREENSHOT, ageDays = 45, tag = StorageScanner.DETECTED_SCREENSHOT_TAG)))
     assertFalse(StorageScanner.isSafeSuggestion(item(FileCategory.BLURRY, confidence = 0.6f)))
     assertTrue(StorageScanner.isSafeSuggestion(item(FileCategory.BLURRY, confidence = 0.9f)))
   }
@@ -54,7 +56,8 @@ class CleanupRulesTest {
 
   @Test fun reviewOnlyCategoriesAreNeverAutoSelected() {
     listOf(FileCategory.DARK_PHOTO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.LARGE_PHOTO,
-      FileCategory.OVEREXPOSED, FileCategory.LOW_RES, FileCategory.OTHER_APPS_MEDIA)
+      FileCategory.OVEREXPOSED, FileCategory.LOW_RES, FileCategory.OTHER_APPS_MEDIA,
+      FileCategory.DOCUMENT_PHOTO, FileCategory.MEME_TEXT, FileCategory.PRODUCT_PHOTO, FileCategory.AUDIO)
       .forEach { assertFalse(it.name, StorageScanner.isSafeSuggestion(item(it))) }
   }
 

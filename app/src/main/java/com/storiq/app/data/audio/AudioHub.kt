@@ -1,0 +1,348 @@
+package com.storiq.app.data.audio
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Choreographer
+import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.storiq.app.data.FileItem
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Single place the UI talks to for music. The player itself lives in [PlaybackService] so it keeps
+ * playing in the background with a notification; screens control it through a [MediaController]
+ * and read effects / spectrum / sleep timer from here (same process).
+ */
+object AudioHub {
+  private const val TAG = "StorIQAudio"
+  /** Files at least this long remember where you stopped (audiobooks, long mixes, recordings). */
+  private const val RESUME_MIN_MS = 10 * 60_000L
+  /** ~7 s of analyser frames; far more than the player ever decodes ahead. */
+  private const val MAX_FRAMES = 600
+
+  private val _controller = MutableStateFlow<MediaController?>(null)
+  val controller: StateFlow<MediaController?> = _controller.asStateFlow()
+
+  /** The files behind the current queue, for album art and details. */
+  private val _queue = MutableStateFlow<List<FileItem>>(emptyList())
+  val queue: StateFlow<List<FileItem>> = _queue.asStateFlow()
+
+  private val _spectrum = MutableStateFlow(Spectrum.EMPTY)
+  val spectrum: StateFlow<Spectrum> = _spectrum.asStateFlow()
+
+  /** >0: pause at this wall-clock time; -1: at the end of the current song; 0: off. */
+  private val _sleepAt = MutableStateFlow(0L)
+  val sleepAt: StateFlow<Long> = _sleepAt.asStateFlow()
+
+  /** Position a long file was resumed from (ms), shown briefly by the player; 0 = none. */
+  private val _resumedFrom = MutableStateFlow(0L)
+  val resumedFrom: StateFlow<Long> = _resumedFrom.asStateFlow()
+
+  private val _muted = MutableStateFlow(false)
+  val muted: StateFlow<Boolean> = _muted.asStateFlow()
+
+  /** Auto volume + Noise boost for music, applied through the effects' loudness enhancer. */
+  val leveler = SmartVolume.Leveler { mb -> effects?.setExtraGain(mb) }
+
+  /** Read by the noise listener's thread. */
+  @Volatile var isPlayingNow = false
+    private set
+
+  @Volatile var effects: AudioEffects? = null
+    private set
+  private var player: ExoPlayer? = null
+  private var prefs: SharedPreferences? = null
+  private var future: ListenableFuture<MediaController>? = null
+  private val pending = mutableListOf<(MediaController) -> Unit>()
+  private val main = Handler(Looper.getMainLooper())
+
+  // ------------------------------------------------------------ service side
+
+  // ---- LED sync -----------------------------------------------------------------------------
+  // The analyser sees audio when it is decoded, which is ahead of the speaker and comes in bursts.
+  // Frames are queued with their media time and shown on each screen refresh only once the player's
+  // own position (what you actually hear) reaches them.
+
+  private class Frame(val gen: Int, val us: Long, val s: Spectrum)
+  /** Media position (ms) of a flush generation's first sample, within the item counted by [serial]. */
+  private class Anchor(val ms: Long, val serial: Int)
+
+  private val frames = ArrayDeque<Frame>()
+  private val anchors = LinkedHashMap<Int, Anchor>()
+  private var serial = 0
+  private var lastJumpAt = 0L
+  private var itemDurationMs = 0L
+  private var leadUs = 350_000L
+
+  /** Receives the analyser's output on the playback thread. */
+  internal val tap = object : SpectrumAnalyzer.Listener {
+    override fun onFrame(spectrum: Spectrum, gen: Int, audioUs: Long, frameSec: Float) {
+      leveler.feed(spectrum.rmsDb, frameSec)
+      synchronized(frames) {
+        frames.addLast(Frame(gen, audioUs, spectrum))
+        while (frames.size > MAX_FRAMES) frames.removeFirst()
+      }
+    }
+    override fun onFlush(gen: Int) { main.post { anchorFlush(gen) } }
+  }
+
+  private fun anchorFlush(gen: Int) {
+    val p = player ?: return
+    // After a seek / new song the new audio starts at the current position. A flush during steady
+    // playback is the next song being queued gaplessly: it starts at 0 once that song begins.
+    val jump = !p.isPlaying || SystemClock.elapsedRealtime() - lastJumpAt < 2_000
+    anchors[gen] = if (jump) Anchor(p.currentPosition, serial) else Anchor(0L, serial + 1)
+    while (anchors.size > 16) anchors.remove(anchors.keys.first())
+  }
+
+  private fun pick(p: ExoPlayer): Spectrum {
+    val pos = p.currentPosition
+    val gen = anchors.entries.reversed().firstOrNull { it.value.serial == serial && it.value.ms <= pos + 50 }?.key
+    synchronized(frames) {
+      if (gen != null) {
+        val t = (pos - anchors.getValue(gen).ms) * 1000
+        var best: Frame? = null
+        var newest = Long.MIN_VALUE
+        for (f in frames) if (f.gen == gen) {
+          if (f.us <= t) best = f
+          if (f.us > newest) newest = f.us
+        }
+        val b = best ?: return Spectrum.EMPTY // just seeked: the new audio hasn't started yet
+        val lead = newest - t
+        if (lead in 0..2_000_000) leadUs = (leadUs * 7 + lead) / 8
+        frames.removeAll { it.gen < gen || (it.gen == gen && it.us < b.us - 50_000) }
+        return b.s
+      }
+      // Unusual stream change we couldn't place: fall back to the measured decode-ahead time.
+      val last = frames.lastOrNull() ?: return Spectrum.EMPTY
+      val t = last.us - leadUs
+      return frames.lastOrNull { it.gen == last.gen && it.us <= t }?.s ?: Spectrum.EMPTY
+    }
+  }
+
+  private val pump = object : Choreographer.FrameCallback {
+    override fun doFrame(frameTimeNanos: Long) {
+      val p = player ?: return
+      if (!p.isPlaying) return
+      _spectrum.value = pick(p)
+      Choreographer.getInstance().postFrameCallback(this)
+    }
+  }
+
+  private val ticker = object : Runnable {
+    private var last = 0L
+    override fun run() {
+      val now = SystemClock.elapsedRealtime()
+      val dt = if (last == 0L) 0.1f else ((now - last) / 1000f).coerceIn(0f, 0.5f)
+      last = now
+      player?.let { if (it.duration > 0) itemDurationMs = it.duration }
+      leveler.tick(dt)
+      if (player?.isPlaying == true) main.postDelayed(this, 100) else last = 0L
+    }
+  }
+
+  internal fun attach(context: Context, p: ExoPlayer) {
+    player = p
+    effects = AudioEffects(context, p.audioSessionId)
+    SmartVolume.init(context)
+    p.volume = if (_muted.value) 0f else 1f
+    prefs = context.getSharedPreferences("storiq_audio_resume", Context.MODE_PRIVATE)
+    p.addListener(object : Player.Listener {
+      override fun onIsPlayingChanged(isPlaying: Boolean) {
+        isPlayingNow = isPlaying
+        savePosition()
+        val chor = Choreographer.getInstance()
+        chor.removeFrameCallback(pump)
+        main.removeCallbacks(ticker)
+        if (isPlaying) {
+          chor.postFrameCallback(pump)
+          main.post(ticker)
+        } else _spectrum.value = Spectrum.EMPTY
+      }
+      override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+          lastJumpAt = SystemClock.elapsedRealtime()
+        }
+      }
+      override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        val natural = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+        if (natural && anchors.values.none { it.serial == serial + 1 }) {
+          // Same audio stream carried on into the next song without a flush: shift its anchor.
+          anchors.keys.lastOrNull()?.let { g ->
+            anchors[g]?.let { a -> anchors[g] = Anchor(a.ms - itemDurationMs, serial + 1) }
+          }
+        }
+        serial++
+        if (!natural) lastJumpAt = SystemClock.elapsedRealtime()
+        leveler.newTrack()
+        _resumedFrom.value = 0L
+        if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) main.post { resumeIfSaved() }
+      }
+      override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+          p.pauseAtEndOfMediaItems = false
+          _sleepAt.value = 0L
+        }
+      }
+    })
+    main.post(saver)
+  }
+
+  internal fun detach() {
+    Choreographer.getInstance().removeFrameCallback(pump)
+    main.removeCallbacks(ticker)
+    isPlayingNow = false
+    synchronized(frames) { frames.clear() }
+    anchors.clear()
+    main.removeCallbacks(saver)
+    main.removeCallbacks(sleepRunnable)
+    savePosition()
+    effects?.release()
+    effects = null
+    player = null
+    _spectrum.value = Spectrum.EMPTY
+    _sleepAt.value = 0L
+  }
+
+  private val saver = object : Runnable {
+    override fun run() {
+      if (player?.isPlaying == true) savePosition()
+      main.postDelayed(this, 5_000)
+    }
+  }
+
+  private fun savePosition() {
+    val p = player ?: return
+    val id = p.currentMediaItem?.mediaId ?: return
+    val d = p.duration
+    if (d < RESUME_MIN_MS) return
+    val pos = p.currentPosition
+    prefs?.edit()?.apply {
+      if (pos < 10_000 || pos > d - 15_000) remove(id) else putLong(id, pos)
+    }?.apply()
+  }
+
+  private fun resumeIfSaved() {
+    val p = player ?: return
+    val id = p.currentMediaItem?.mediaId ?: return
+    val saved = prefs?.getLong(id, 0L) ?: 0L
+    if (saved > 0 && p.currentPosition < saved) {
+      p.seekTo(saved)
+      _resumedFrom.value = saved
+    }
+  }
+
+  private val sleepRunnable = Runnable {
+    player?.pause()
+    _sleepAt.value = 0L
+  }
+
+  fun setMuted(on: Boolean) {
+    _muted.value = on
+    player?.volume = if (on) 0f else 1f
+  }
+
+  /** minutes > 0: pause after that long; -1: at the end of the current song; 0: off. */
+  fun setSleepTimer(minutes: Int) {
+    main.removeCallbacks(sleepRunnable)
+    player?.pauseAtEndOfMediaItems = false
+    _sleepAt.value = when {
+      minutes > 0 -> {
+        main.postDelayed(sleepRunnable, minutes * 60_000L)
+        System.currentTimeMillis() + minutes * 60_000L
+      }
+      minutes < 0 -> {
+        player?.pauseAtEndOfMediaItems = true
+        -1L
+      }
+      else -> 0L
+    }
+  }
+
+  // ------------------------------------------------------------ UI side
+
+  /** Connects to (and starts) the playback service; safe to call repeatedly. */
+  fun connect(context: Context) {
+    if (future != null) return
+    val app = context.applicationContext
+    val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+    val f = MediaController.Builder(app, token)
+      .setListener(object : MediaController.Listener {
+        override fun onDisconnected(controller: MediaController) {
+          _controller.value = null
+          future = null
+        }
+      })
+      .buildAsync()
+    future = f
+    f.addListener({
+      val c = runCatching { f.get() }.onFailure { Log.w(TAG, "Controller failed", it) }.getOrNull()
+      if (c == null) {
+        future = null
+        return@addListener
+      }
+      _controller.value = c
+      pending.toList().forEach { it(c) }
+      pending.clear()
+    }, ContextCompat.getMainExecutor(app))
+  }
+
+  private fun withController(context: Context, block: (MediaController) -> Unit) {
+    val c = _controller.value
+    if (c != null) block(c) else {
+      pending += block
+      connect(context)
+    }
+  }
+
+  /** Plays [files] from [start], replacing the current queue. */
+  fun playQueue(context: Context, files: List<FileItem>, start: Int) {
+    val playable = files.filter { it.uri != null }
+    if (playable.isEmpty()) return
+    val first = playable.indexOfFirst { it.id == files.getOrNull(start)?.id }.coerceAtLeast(0)
+    _queue.value = playable
+    SmartVolume.ensureListening(context)
+    withController(context) { c ->
+      c.setMediaItems(playable.map { it.toMediaItem() }, first, 0L)
+      c.prepare()
+      c.play()
+    }
+  }
+
+  /** Stops playback and clears the queue (the notification goes away). */
+  fun stop() {
+    _controller.value?.run {
+      stop()
+      clearMediaItems()
+    }
+    _queue.value = emptyList()
+    setSleepTimer(0)
+  }
+
+  private fun FileItem.toMediaItem(): MediaItem = MediaItem.Builder()
+    .setMediaId(id)
+    .setUri(uri)
+    .setMediaMetadata(
+      MediaMetadata.Builder()
+        .setTitle(title.substringBeforeLast('.'))
+        .setArtist(artist.ifBlank { null })
+        .setAlbumTitle(album.ifBlank { null })
+        .setIsPlayable(true)
+        .setIsBrowsable(false)
+        .build()
+    )
+    .build()
+}

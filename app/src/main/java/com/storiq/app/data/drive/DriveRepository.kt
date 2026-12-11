@@ -17,7 +17,16 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-data class DriveQuota(val email: String, val usedBytes: Long, val limitBytes: Long, val trashBytes: Long)
+data class DriveQuota(
+  val email: String,
+  val usedBytes: Long,
+  val limitBytes: Long,
+  val trashBytes: Long,
+  /** Files in Drive (including trash). The rest of [usedBytes] is Gmail + Google Photos. */
+  val driveBytes: Long = 0L
+) {
+  val otherServicesBytes: Long get() = (usedBytes - driveBytes).coerceAtLeast(0L)
+}
 
 data class DriveScanResult(val quota: DriveQuota?, val items: List<FileItem>, val photoCount: Int, val videoCount: Int, val mediaBytes: Long)
 
@@ -37,7 +46,8 @@ class DriveRepository {
         email = json.optJSONObject("user")?.optString("emailAddress").orEmpty(),
         usedBytes = q.optString("usage", "0").toLong(),
         limitBytes = q.optString("limit", "0").toLongOrNull() ?: 0L,
-        trashBytes = q.optString("usageInDriveTrash", "0").toLong()
+        trashBytes = q.optString("usageInDriveTrash", "0").toLong(),
+        driveBytes = q.optString("usageInDrive", "0").toLongOrNull() ?: 0L
       )
     }.onFailure { if (it is DriveAuthException) throw it; Log.w(TAG, "quota failed", it) }.getOrNull()
   }
@@ -55,6 +65,7 @@ class DriveRepository {
       val url = "$API/files?q=$q&fields=$fields&pageSize=1000&spaces=drive" + (pageToken?.let { "&pageToken=$it" } ?: "")
       val json = get(token, url)
       val files = json.optJSONArray("files")
+      Log.i(TAG, "files.list page: ${files?.length() ?: 0} media files, more=${json.has("nextPageToken")}")
       if (files != null) for (i in 0 until files.length()) all += RemoteFile.from(files.getJSONObject(i))
       pageToken = json.optString("nextPageToken").ifBlank { null }
       onProgress("Reading Google Drive… ${all.size} photos & videos")
@@ -149,9 +160,15 @@ class DriveRepository {
     conn.readTimeout = 30_000
     try {
       val code = conn.responseCode
-      if (code == 401 || code == 403) {
-        val body = conn.errorStream?.bufferedReader()?.readText().orEmpty()
-        throw DriveAuthException(if (code == 401) "Google sign-in expired" else "Drive access denied: ${body.take(200)}")
+      val errorBody = if (code !in 200..299) conn.errorStream?.bufferedReader()?.readText().orEmpty() else ""
+      if (code !in 200..299) {
+        // Google's error JSON (reason + message) explains 403s such as "API not enabled" or "insufficient scopes".
+        Log.w(TAG, "GET ${url.substringAfter(API).substringBefore('?')} -> HTTP $code: ${errorBody.take(400)}")
+      }
+      if (code == 401) throw DriveAuthException("Google sign-in expired")
+      if (code == 403) {
+        val reason = runCatching { JSONObject(errorBody).getJSONObject("error").getString("message") }.getOrDefault(errorBody.take(200))
+        throw DriveAuthException("Drive access denied: $reason")
       }
       if (code !in 200..299) throw IllegalStateException("Drive API error $code")
       return JSONObject(conn.inputStream.bufferedReader().readText())

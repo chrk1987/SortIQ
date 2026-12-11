@@ -6,6 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -30,18 +34,27 @@ fun VideosScreen(
   initialCategory: FileCategory = FileCategory.LARGE_VIDEO,
   onToggleSelection: (String) -> Unit,
   onSelectAll: (FileCategory, Boolean) -> Unit = { _, _ -> },
+  /** Plays the given audio list from an index (background playback + notification). */
+  onPlayAudio: (List<FileItem>, Int) -> Unit = { _, _ -> },
   onNavigateToCleanup: () -> Unit
 ) {
   val tabs = listOf(
     "Large" to FileCategory.LARGE_VIDEO,
     "Short clips" to FileCategory.SHORT_VIDEO,
-    "Screen recordings" to FileCategory.SCREEN_RECORDING
+    "Screen recordings" to FileCategory.SCREEN_RECORDING,
+    "Audio" to FileCategory.AUDIO
   )
   var tab by remember(initialCategory) { mutableIntStateOf(tabs.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0)) }
   val activeCategory = tabs[tab].second
-  val videoFiles = files.filter { it.category == activeCategory }
-  val selectedCount = files.count { it.isSelected && it.isVideo }
-  val selectedBytes = files.filter { it.isSelected && it.isVideo }.sumOf { it.fileSizeBytes }
+  val isAudioTab = activeCategory == FileCategory.AUDIO
+  // Audio: library views (songs, albums, artists, folders, favourites, playlists, duplicates).
+  val lib = remember { AudioLibraryState() }
+  val allAudio = files.filter { it.category == FileCategory.AUDIO }
+  val audio = if (isAudioTab) rememberAudioContent(lib, allAudio) else null
+  val videoFiles = audio?.songs ?: files.filter { it.category == activeCategory }
+  val tabCategories = tabs.map { it.second }.toSet()
+  val selectedCount = files.count { it.isSelected && it.category in tabCategories }
+  val selectedBytes = files.filter { it.isSelected && it.category in tabCategories }.sumOf { it.fileSizeBytes }
   val totalBytes = videoFiles.sumOf { it.fileSizeBytes }
 
   var previewVideo by remember { mutableStateOf<FileItem?>(null) }
@@ -57,7 +70,7 @@ fun VideosScreen(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Text("Videos Cleanup", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Videos & Audio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         if (selectedCount > 0) {
           Badge(
             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
@@ -96,6 +109,8 @@ fun VideosScreen(
               Spacer(modifier = Modifier.width(8.dp))
               Text(
                 text = when {
+                  isAudioTab && allAudio.isEmpty() -> "No audio files found on this phone."
+                  isAudioTab -> "${allAudio.size} audio files use ${Formatters.size(allAudio.sumOf { it.fileSizeBytes })}. Tap one to play with the equalizer; select any you no longer need."
                   videoFiles.isEmpty() -> "Nothing in this list. Nice and tidy!"
                   activeCategory == FileCategory.SHORT_VIDEO -> "${videoFiles.size} clips of 3 seconds or less (${Formatters.size(totalBytes)}) are usually accidental recordings."
                   activeCategory == FileCategory.SCREEN_RECORDING -> "${videoFiles.size} screen recordings use ${Formatters.size(totalBytes)}. Most are only needed once."
@@ -109,22 +124,25 @@ fun VideosScreen(
           }
         }
 
-        if (videoFiles.isNotEmpty()) {
-          item {
-            SelectAllRow(
-              label = "Select every video in this list",
-              allSelected = videoFiles.all { it.isSelected },
-              onSelectAll = { onSelectAll(activeCategory, it) }
+        if (isAudioTab) {
+          audioLibraryItems(lib, audio!!, allAudio, onToggleSelection, onPlayAudio)
+        } else {
+          if (videoFiles.isNotEmpty()) {
+            item {
+              SelectAllRow(
+                label = "Select every video in this list",
+                allSelected = videoFiles.all { it.isSelected },
+                onSelectAll = { onSelectAll(activeCategory, it) }
+              )
+            }
+          }
+          items(videoFiles, key = { it.id }) { file ->
+            VideoFileCard(
+              file = file,
+              onToggle = { onToggleSelection(file.id) },
+              onPreview = { previewVideo = file }
             )
           }
-        }
-
-        items(videoFiles, key = { it.id }) { file ->
-          VideoFileCard(
-            file = file,
-            onToggle = { onToggleSelection(file.id) },
-            onPreview = { previewVideo = file }
-          )
         }
 
         item {
@@ -175,6 +193,54 @@ fun VideosScreen(
         allFiles = videoFiles,
         onToggleSelection = onToggleSelection,
         onDismiss = { previewVideo = null }
+      )
+    }
+  }
+}
+
+@Composable
+fun AudioFileCard(file: FileItem, onToggle: () -> Unit, onPlay: () -> Unit, badge: String? = null, playlist: String? = null) {
+  Card(
+    shape = RoundedCornerShape(12.dp),
+    colors = CardDefaults.cardColors(
+      containerColor = if (file.isSelected) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.3f)
+      else MaterialTheme.colorScheme.surface
+    ),
+    border = if (file.isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.tertiary) else null,
+    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    modifier = Modifier.fillMaxWidth().clickable(onClick = onPlay)
+  ) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Box(
+        Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center
+      ) {
+        Icon(
+          when (file.groupTag) {
+            com.storiq.app.data.StorageScanner.AUDIO_CALL -> Icons.Default.Call
+            com.storiq.app.data.StorageScanner.AUDIO_RECORDING -> Icons.Default.Mic
+            com.storiq.app.data.StorageScanner.AUDIO_TONE -> Icons.Default.NotificationsActive
+            else -> Icons.Default.MusicNote
+          },
+          contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer
+        )
+      }
+      Spacer(Modifier.width(10.dp))
+      Column(Modifier.weight(1f)) {
+        Text(file.title.substringBeforeLast('.'), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+          listOf(file.artist, file.duration, file.fileSize).filter { it.isNotBlank() }.joinToString(" • "),
+          fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        if (!badge.isNullOrBlank()) {
+          Text(badge, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+      }
+      SongActions(file, playlist)
+      Checkbox(
+        checked = file.isSelected,
+        onCheckedChange = { onToggle() },
+        colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.tertiary)
       )
     }
   }

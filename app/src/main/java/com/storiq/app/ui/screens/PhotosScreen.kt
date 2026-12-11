@@ -3,6 +3,8 @@ package com.storiq.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -35,25 +37,10 @@ fun PhotosScreen(
   onRequestAllFilesAccess: () -> Unit = {},
   onToggleSelection: (String) -> Unit,
   onSelectAll: (FileCategory, Boolean) -> Unit = { _, _ -> },
+  onSelectWhatsAppBucket: (com.storiq.app.data.WhatsAppBucket, Boolean) -> Unit = { _, _ -> },
+  waSorting: Pair<Int, Int>? = null,
   onNavigateToCleanup: () -> Unit
 ) {
-  var selectedTab by remember(initialCategory) {
-    mutableStateOf(
-      when (initialCategory) {
-        FileCategory.SIMILAR -> 1
-        FileCategory.BLURRY -> 2
-        FileCategory.SCREENSHOT -> 3
-        FileCategory.DARK_PHOTO -> 4
-        FileCategory.OVEREXPOSED -> 5
-        FileCategory.LOW_RES -> 6
-        FileCategory.WHATSAPP_MEDIA -> 7
-        FileCategory.OTHER_APPS_MEDIA -> 8
-        FileCategory.DOWNLOADS_CACHE -> 9
-        else -> 0
-      }
-    )
-  }
-
   val categories = listOf(
     "Duplicates" to FileCategory.DUPLICATE,
     "Similar" to FileCategory.SIMILAR,
@@ -62,13 +49,28 @@ fun PhotosScreen(
     "Dark" to FileCategory.DARK_PHOTO,
     "Overexposed" to FileCategory.OVEREXPOSED,
     "Low-res" to FileCategory.LOW_RES,
+    "Documents" to FileCategory.DOCUMENT_PHOTO,
+    "Memes" to FileCategory.MEME_TEXT,
+    "Products" to FileCategory.PRODUCT_PHOTO,
     "WhatsApp" to FileCategory.WHATSAPP_MEDIA,
     "Other apps" to FileCategory.OTHER_APPS_MEDIA,
     "Downloads" to FileCategory.DOWNLOADS_CACHE
   )
+  var selectedTab by remember(initialCategory) {
+    mutableStateOf(categories.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0))
+  }
 
   val activeCategory = categories[selectedTab].second
-  val filteredFiles = files.filter { it.category == activeCategory }
+  // Inside the WhatsApp tab, chips narrow the list to one junk bucket (null = all WhatsApp media).
+  var waBucket by remember { mutableStateOf<com.storiq.app.data.WhatsAppBucket?>(null) }
+  val bucketActive = activeCategory == FileCategory.WHATSAPP_MEDIA && waBucket != null
+  // Storage filter (Phone / SD card / USB): shown only when files come from more than one place.
+  val storages = files.map { it.storage }.filter { it.isNotBlank() }.distinct().sorted()
+  var storageFilter by remember { mutableStateOf<String?>(null) }
+  if (storageFilter != null && storageFilter !in storages) storageFilter = null
+  val filteredFiles = files.filter {
+    it.category == activeCategory && (!bucketActive || it.bucket == waBucket) && (storageFilter == null || it.storage == storageFilter)
+  }
   val selectedCount = files.count { it.isSelected }
   val selectedBytes = files.filter { it.isSelected }.sumOf { it.fileSizeBytes }
   val selectable = filteredFiles.filter { !it.isOriginal }
@@ -133,6 +135,36 @@ fun PhotosScreen(
             )
           }
         }
+        if (storages.size > 1) {
+          item {
+            val inTab = files.filter { it.category == activeCategory }
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              FilterChip(selected = storageFilter == null, onClick = { storageFilter = null },
+                label = { Text("All storage (${inTab.size})", fontSize = 11.sp) })
+              storages.forEach { s ->
+                FilterChip(selected = storageFilter == s, onClick = { storageFilter = s },
+                  label = { Text("$s (${inTab.count { it.storage == s }})", fontSize = 11.sp) })
+              }
+            }
+          }
+        }
+        if (activeCategory in setOf(FileCategory.DOCUMENT_PHOTO, FileCategory.MEME_TEXT, FileCategory.PRODUCT_PHOTO) || (activeCategory == FileCategory.SCREENSHOT && waSorting != null)) {
+          item {
+            Text(
+              (waSorting?.let { (d, t) -> "Sorting photos on your phone… $d / $t. More appear as it goes. " } ?: "") +
+                "Found on your phone by on-device AI across all storage. Photos with people are never included; nothing is selected for you.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 4.dp)
+            )
+          }
+        }
+        if (activeCategory == FileCategory.WHATSAPP_MEDIA) {
+          item { WhatsAppBucketChips(files = files, selected = waBucket, sorting = waSorting, onSelect = { waBucket = it }) }
+        }
         if (filteredFiles.isEmpty()) {
           item {
             Box(
@@ -157,9 +189,9 @@ fun PhotosScreen(
         } else {
           item {
             SelectAllRow(
-              label = activeCategory.selectAllHint,
+              label = if (bucketActive) waBucket!!.hint else activeCategory.selectAllHint,
               allSelected = allSelected,
-              onSelectAll = { onSelectAll(activeCategory, it) }
+              onSelectAll = { if (bucketActive) onSelectWhatsAppBucket(waBucket!!, it) else onSelectAll(activeCategory, it) }
             )
           }
 
@@ -304,7 +336,7 @@ fun PhotoFileCard(
         )
         Spacer(modifier = Modifier.height(1.dp))
         Text(
-          text = "${file.fileSize} • ${file.date}",
+          text = "${file.fileSize} • ${file.date}" + if (file.storage.isNotBlank() && file.storage != "Phone") " • ${file.storage}" else "",
           style = MaterialTheme.typography.bodySmall,
           fontSize = 10.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -406,5 +438,59 @@ fun FileThumbnail(file: FileItem, modifier: Modifier = Modifier) {
     )
   } else {
     Box(modifier = modifier) { fallback() }
+  }
+}
+
+/** "All" + one chip per non-empty WhatsApp junk bucket, with counts and sizes. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WhatsAppBucketChips(
+  files: List<FileItem>,
+  selected: com.storiq.app.data.WhatsAppBucket?,
+  sorting: Pair<Int, Int>?,
+  onSelect: (com.storiq.app.data.WhatsAppBucket?) -> Unit
+) {
+  val wa = files.filter { it.category == FileCategory.WHATSAPP_MEDIA }
+  val byBucket = wa.filter { it.bucket != null }.groupBy { it.bucket!! }
+  val junkBytes = byBucket.values.flatten().sumOf { it.fileSizeBytes }
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    if (sorting != null) {
+      val (d, t) = sorting
+      Text("Sorting photos on your phone… $d / $t. Groups appear when done; you can keep using the app.",
+        fontSize = 10.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.primary)
+      LinearProgressIndicator(
+        progress = { if (t > 0) d.toFloat() / t else 0f },
+        modifier = Modifier.fillMaxWidth().height(3.dp),
+        drawStopIndicator = {},
+        gapSize = 0.dp
+      )
+    }
+    if (byBucket.isNotEmpty()) {
+      Text(
+        "${byBucket.values.sumOf { it.size }} likely-junk files · ${Formatters.size(junkBytes)}. Photos with people and documents are never included.",
+        fontSize = 10.sp,
+        lineHeight = 13.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+      )
+    }
+    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      item {
+        FilterChip(
+          selected = selected == null,
+          onClick = { onSelect(null) },
+          label = { Text("All (${wa.size})", fontSize = 11.sp) }
+        )
+      }
+      com.storiq.app.data.WhatsAppBucket.entries.forEach { b ->
+        val list = byBucket[b].orEmpty()
+        if (list.isNotEmpty()) item {
+          FilterChip(
+            selected = selected == b,
+            onClick = { onSelect(if (selected == b) null else b) },
+            label = { Text("${b.title} (${list.size} · ${Formatters.size(list.sumOf { it.fileSizeBytes })})", fontSize = 11.sp) }
+          )
+        }
+      }
+    }
   }
 }

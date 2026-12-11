@@ -33,6 +33,10 @@ When the app ships on Google Play with Play App Signing, also add a client with 
 
 No code change and no `google-services.json` is needed for Drive. Changes take a few minutes to apply.
 
+**Current setup (development):** Google Cloud project `cardatax` (shared with CarDataX), Android client
+`135997163812-sv8smfo043hl010sdppiuggdlkbhmnul.apps.googleusercontent.com` for the debug build.
+The consent screen therefore shows "CarDataX". Before release, move to a dedicated StorIQ project.
+
 ## 4. Before public release
 `auth/drive` is a **restricted** scope. Publishing to all users needs Google's OAuth
 verification plus an annual third-party security assessment (CASA). Plan for this before

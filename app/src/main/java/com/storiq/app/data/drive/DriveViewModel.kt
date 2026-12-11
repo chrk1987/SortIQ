@@ -28,6 +28,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 sealed interface DriveEvent {
+  /** Show Android's account picker so the user decides which Google account to clean. */
+  data object ChooseAccount : DriveEvent
   data class Authorize(val sender: IntentSender) : DriveEvent
   data class Message(val text: String) : DriveEvent
 }
@@ -57,30 +59,36 @@ class DriveViewModel(app: Application) : AndroidViewModel(app) {
   val uiEvents = events.receiveAsFlow()
 
   private var token: String? = null
+  /** Account chosen in the picker; every authorization is pinned to it. */
+  private var account: String? = null
   private var pendingAction: (suspend (String) -> Unit)? = null
 
   init {
     viewModelScope.launch {
       settings.settings.collect { s ->
+        account = s.driveAccount
         _state.update { it.copy(linked = s.driveLinked) }
       }
     }
   }
 
-  private val request: AuthorizationRequest = AuthorizationRequest.builder()
+  /** Pinned to the chosen account, so Google never silently switches to a different one. */
+  private fun request(): AuthorizationRequest = AuthorizationRequest.builder()
     .setRequestedScopes(listOf(Scope(DRIVE_SCOPE)))
+    .apply { account?.let { setAccount(android.accounts.Account(it, "com.google")) } }
     .build()
 
   /** Runs [action] with a valid access token, asking the user to authorise if needed. */
-  private fun withToken(action: suspend (String) -> Unit) {
+  private fun withToken(isRetry: Boolean = false, action: suspend (String) -> Unit) {
     viewModelScope.launch {
       try {
         val result = authorize()
+        Log.i(TAG, "authorize: needsConsent=${result.hasResolution()} hasToken=${result.accessToken != null} scopes=${result.grantedScopes}")
         if (result.hasResolution()) {
           pendingAction = action
           result.pendingIntent?.intentSender?.let { events.send(DriveEvent.Authorize(it)) }
         } else {
-          onToken(result.accessToken, action)
+          onToken(result.accessToken, action, isRetry)
         }
       } catch (e: ApiException) {
         Log.w(TAG, "Authorization failed", e)
@@ -90,18 +98,28 @@ class DriveViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(busy = false, error = msg) }
         events.send(DriveEvent.Message(msg))
       } catch (e: Exception) {
-        Log.w(TAG, "Authorization failed", e)
-        _state.update { it.copy(busy = false, error = e.localizedMessage) }
+        Log.w(TAG, "Drive flow failed", e)
+        _state.update { it.copy(busy = false, progress = "", error = e.localizedMessage ?: e.javaClass.simpleName) }
+        events.send(DriveEvent.Message("Google Drive error: ${e.localizedMessage ?: e.javaClass.simpleName}"))
       }
     }
   }
 
-  fun onAuthorizationResult(data: Intent?) {
-    val action = pendingAction ?: return
+  fun onAuthorizationResult(resultCode: Int, data: Intent?) {
+    Log.i(TAG, "consent screen returned: resultCode=$resultCode hasData=${data != null} pendingAction=${pendingAction != null}")
+    // Even without a pending action (e.g. the screen was recreated), a granted consent should start a scan.
+    val action = pendingAction ?: { t: String -> scanWith(t) }
     pendingAction = null
     viewModelScope.launch {
       try {
         val result = Identity.getAuthorizationClient(getApplication<Application>()).getAuthorizationResultFromIntent(data)
+        Log.i(TAG, "consent result: hasToken=${result.accessToken != null} scopes=${result.grantedScopes}")
+        if (DRIVE_SCOPE !in result.grantedScopes) {
+          val msg = "Drive access wasn't allowed. On Google's screen, tick \"See, edit, create and delete all of your Google Drive files\"."
+          _state.update { it.copy(busy = false, progress = "", error = msg) }
+          events.send(DriveEvent.Message(msg))
+          return@launch
+        }
         onToken(result.accessToken, action)
       } catch (e: Exception) {
         Log.w(TAG, "User cancelled or authorization failed", e)
@@ -117,7 +135,7 @@ class DriveViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  private suspend fun onToken(accessToken: String?, action: suspend (String) -> Unit) {
+  private suspend fun onToken(accessToken: String?, action: suspend (String) -> Unit, isRetry: Boolean = false) {
     if (accessToken == null) {
       events.send(DriveEvent.Message("Couldn't get Google Drive access."))
       return
@@ -127,28 +145,72 @@ class DriveViewModel(app: Application) : AndroidViewModel(app) {
     try {
       action(accessToken)
     } catch (e: DriveAuthException) {
-      // Token expired mid-session: drop it and retry once with a fresh one.
+      // Google Play services caches access tokens and can hand back one that expired or was revoked
+      // (e.g. after Unlink). Evict it from the cache and retry once with a fresh token.
       token = null
+      clearCachedToken(accessToken)
+      if (!isRetry && e.message?.contains("expired") == true) {
+        Log.i(TAG, "Drive token rejected (401); cleared cache, retrying once")
+        withToken(isRetry = true, action = action)
+        return
+      }
+      Log.w(TAG, "Drive request failed after retry: ${e.message}")
       _state.update { it.copy(busy = false, error = e.message) }
-      events.send(DriveEvent.Message("${e.message}. Tap again to retry."))
+      events.send(DriveEvent.Message("${e.message}. Tap Link Drive to sign in again."))
+    }
+  }
+
+  /** Removes a dead token from Google Play services' cache so the next authorize() mints a new one. */
+  private suspend fun clearCachedToken(accessToken: String) {
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+      runCatching { com.google.android.gms.auth.GoogleAuthUtil.clearToken(getApplication(), accessToken) }
+        .onFailure { Log.w(TAG, "clearToken failed", it) }
     }
   }
 
   private suspend fun authorize(): AuthorizationResult = suspendCancellableCoroutine { cont ->
     Identity.getAuthorizationClient(getApplication<Application>())
-      .authorize(request)
+      .authorize(request())
       .addOnSuccessListener { cont.resume(it) }
       .addOnFailureListener { cont.resumeWithException(it) }
   }
 
   // ---------------------------------------------------------------- actions
 
-  fun link() = scan()
+  /** Always lets the user pick the account (Google would otherwise reuse the last one silently). */
+  fun link() {
+    viewModelScope.launch { events.send(DriveEvent.ChooseAccount) }
+  }
+
+  fun onAccountChosen(name: String?) {
+    Log.i(TAG, "account picker returned: chosen=${name != null}")
+    if (name.isNullOrBlank()) {
+      viewModelScope.launch { events.send(DriveEvent.Message("No Google account selected.")) }
+      return
+    }
+    viewModelScope.launch {
+      if (name != account) {
+        // Switching accounts: drop everything that belonged to the previous one.
+        token?.let { clearCachedToken(it) }
+        token = null
+        _state.update { DriveUiState(linked = it.linked) }
+      }
+      account = name
+      settings.setDriveAccount(name)
+      scan()
+    }
+  }
 
   fun scan() {
     _state.update { it.copy(busy = true, error = null, progress = "Connecting to Google Drive…") }
-    withToken { t ->
+    withToken { t -> scanWith(t) }
+  }
+
+  private suspend fun scanWith(t: String) {
+    run {
       val result = repo.scan(t) { p -> _state.update { it.copy(progress = p) } }
+      Log.i(TAG, "scan done: photos=${result.photoCount} videos=${result.videoCount} cleanupItems=${result.items.size} " +
+        "quotaUsed=${result.quota?.usedBytes} inDrive=${result.quota?.driveBytes}")
       val previous = _state.value.items.filter { it.isSelected }.map { it.id }.toSet()
       _state.update {
         it.copy(
@@ -223,8 +285,17 @@ class DriveViewModel(app: Application) : AndroidViewModel(app) {
 
   fun unlink() {
     viewModelScope.launch {
-      token?.let { repo.revoke(it) }
+      token?.let { repo.revoke(it); clearCachedToken(it) }
       token = null
+      // Forget the remembered Google account so the next Link shows the account list again.
+      runCatching {
+        suspendCancellableCoroutine<Unit> { cont ->
+          Identity.getSignInClient(getApplication<Application>()).signOut()
+            .addOnCompleteListener { cont.resume(Unit) }
+        }
+      }
+      account = null
+      settings.setDriveAccount(null)
       settings.setDriveLinked(false)
       _state.value = DriveUiState()
       events.send(DriveEvent.Message("Google Drive unlinked."))

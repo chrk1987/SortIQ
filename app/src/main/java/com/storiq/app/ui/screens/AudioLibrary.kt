@@ -1,0 +1,513 @@
+package com.storiq.app.ui.screens
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.storiq.app.data.FileItem
+import com.storiq.app.data.Formatters
+import com.storiq.app.data.StorageScanner
+import com.storiq.app.data.audio.MusicLibrary
+
+// ============================================================== state
+
+enum class LibraryView(val label: String, val icon: ImageVector, val key: ((FileItem) -> String)? = null) {
+  SONGS("Songs", Icons.Default.MusicNote),
+  ALBUMS("Albums", Icons.Default.Album, { it.album.ifBlank { "Unknown album" } }),
+  ARTISTS("Artists", Icons.Default.Person, { it.artist.ifBlank { "Unknown artist" } }),
+  FOLDERS("Folders", Icons.Default.Folder, { it.folder.ifBlank { "Other" } }),
+  FAVOURITES("Favourites", Icons.Default.Favorite),
+  PLAYLISTS("Playlists", Icons.AutoMirrored.Filled.QueueMusic),
+  DUPLICATES("Duplicates", Icons.Default.ContentCopy)
+}
+
+/** What the Audio tab is showing: view, open album / artist / folder / playlist, filters and sort. */
+class AudioLibraryState {
+  var view by mutableStateOf(LibraryView.SONGS)
+  var open by mutableStateOf<String?>(null)
+  var kind by mutableStateOf<String?>(null)
+  var query by mutableStateOf("")
+  var sort by mutableIntStateOf(0) // 0 = newest, 1 = A–Z, 2 = largest
+}
+
+data class AudioGroup(val name: String, val files: List<FileItem>)
+
+/** The Audio tab's content: [songs] is the playable list (Play all / select all apply to it). */
+class AudioContent(
+  val songs: List<FileItem>,
+  val groups: List<AudioGroup>? = null,
+  val duplicates: List<MusicLibrary.DuplicateGroup>? = null
+)
+
+@Composable
+fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): AudioContent {
+  val context = LocalContext.current
+  LaunchedEffect(Unit) { MusicLibrary.init(context) }
+  val favs by MusicLibrary.favourites.collectAsStateWithLifecycle()
+  val lists by MusicLibrary.playlists.collectAsStateWithLifecycle()
+  val q = lib.query.trim()
+  fun matches(f: FileItem) = q.isEmpty() || listOf(f.title, f.artist, f.album, f.folder).any { it.contains(q, ignoreCase = true) }
+  val base = allAudio.filter { (lib.kind == null || it.groupTag == lib.kind) && matches(it) }
+  fun sorted(l: List<FileItem>) = when (lib.sort) {
+    1 -> l.sortedBy { it.title.lowercase() }
+    2 -> l.sortedByDescending { it.fileSizeBytes }
+    else -> l.sortedByDescending { it.dateMillis }
+  }
+  return when (val v = lib.view) {
+    LibraryView.SONGS -> AudioContent(sorted(base))
+    LibraryView.FAVOURITES -> AudioContent(sorted(base.filter { it.id in favs }))
+    LibraryView.ALBUMS, LibraryView.ARTISTS, LibraryView.FOLDERS -> {
+      val key = v.key!!
+      val open = lib.open
+      if (open == null) AudioContent(emptyList(), groups = base.groupBy(key).map { (k, l) -> AudioGroup(k, l) }.sortedBy { it.name.lowercase() })
+      else AudioContent(sorted(base.filter { key(it) == open }))
+    }
+    LibraryView.PLAYLISTS -> {
+      val byId = allAudio.associateBy { it.id }
+      val open = lib.open
+      if (open == null) AudioContent(emptyList(), groups = lists.map { (n, ids) -> AudioGroup(n, ids.mapNotNull { byId[it] }) })
+      else AudioContent(lists[open].orEmpty().mapNotNull { byId[it] }.filter(::matches)) // playlist order
+    }
+    LibraryView.DUPLICATES -> {
+      val d = MusicLibrary.findDuplicates(allAudio.filter(::matches))
+      AudioContent(d.flatMap { it.all }, duplicates = d)
+    }
+  }
+}
+
+// ============================================================== list content
+
+/** Everything below the tabs for the Audio tab. */
+fun LazyListScope.audioLibraryItems(
+  lib: AudioLibraryState,
+  content: AudioContent,
+  allAudio: List<FileItem>,
+  onToggleSelection: (String) -> Unit,
+  onPlayAudio: (List<FileItem>, Int) -> Unit
+) {
+  if (allAudio.isEmpty()) return
+  fun setSelected(list: List<FileItem>, on: Boolean) = list.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
+
+  item(key = "lib_views") {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      LibraryView.entries.forEach { v ->
+        FilterChip(
+          selected = lib.view == v,
+          onClick = { lib.view = v; lib.open = null },
+          label = { Text(v.label, fontSize = 11.sp) },
+          leadingIcon = { Icon(v.icon, null, Modifier.size(15.dp)) },
+          modifier = Modifier.height(32.dp)
+        )
+      }
+    }
+  }
+
+  if (lib.view != LibraryView.DUPLICATES && lib.view != LibraryView.PLAYLISTS && allAudio.map { it.groupTag }.distinct().size > 1) {
+    item(key = "lib_kinds") {
+      val kinds = allAudio.groupBy { it.groupTag }
+      Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(selected = lib.kind == null, onClick = { lib.kind = null }, label = { Text("All (${allAudio.size})", fontSize = 11.sp) }, modifier = Modifier.height(32.dp))
+        listOf(StorageScanner.AUDIO_MUSIC, StorageScanner.AUDIO_RECORDING, StorageScanner.AUDIO_CALL, StorageScanner.AUDIO_TONE)
+          .filter { kinds.containsKey(it) }
+          .forEach { k ->
+            FilterChip(selected = lib.kind == k, onClick = { lib.kind = k }, label = { Text("$k (${kinds[k]!!.size})", fontSize = 11.sp) }, modifier = Modifier.height(32.dp))
+          }
+      }
+    }
+  }
+
+  item(key = "lib_search") { SearchField(lib.query, { lib.query = it }, "Search songs, artists, albums, folders") }
+
+  val open = lib.open
+  val browsingGroups = content.groups != null
+  if (open != null) {
+    item(key = "lib_open_header") { OpenGroupHeader(lib, content.songs, onPlayAudio) }
+  } else if (!browsingGroups && content.duplicates == null) {
+    item(key = "lib_play_sort") {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        PlayAllButton(enabled = content.songs.isNotEmpty()) { onPlayAudio(content.songs, 0) }
+        Spacer(Modifier.weight(1f))
+        SortButton(lib)
+      }
+    }
+  }
+
+  // ---- group lists (albums / artists / folders / playlists)
+  content.groups?.let { groups ->
+    if (lib.view == LibraryView.PLAYLISTS) item(key = "lib_new_playlist") { NewPlaylistRow() }
+    if (groups.isEmpty()) item(key = "lib_empty") {
+      EmptyNote(if (lib.view == LibraryView.PLAYLISTS) "No playlists yet. Create one, or use ⋮ → Add to playlist on any song." else "Nothing matches.")
+    }
+    items(groups, key = { "g_" + it.name }) { g ->
+      GroupCard(g, lib.view.icon, onOpen = { lib.open = g.name }, onPlay = { if (g.files.isNotEmpty()) onPlayAudio(g.files, 0) })
+    }
+    return
+  }
+
+  // ---- duplicates
+  content.duplicates?.let { dups ->
+    item(key = "dup_summary") {
+      DuplicateSummary(dups) {
+        dups.forEach { g -> setSelected(g.extras, true); setSelected(listOf(g.keep), false) }
+      }
+    }
+    dups.forEachIndexed { gi, g ->
+      item(key = "dup_h_$gi") {
+        Text(
+          "${MusicLibrary.normalTitle(g.keep.title).replaceFirstChar { it.uppercase() }} · ${g.all.size} copies · ${Formatters.size(g.wastedBytes)} extra",
+          fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary,
+          maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+        )
+      }
+      itemsIndexed(g.all, key = { _, f -> "dup_${gi}_${f.id}" }) { i, f ->
+        AudioFileCard(
+          file = f, onToggle = { onToggleSelection(f.id) }, onPlay = { onPlayAudio(g.all, i) },
+          badge = if (i == 0) "Best copy · keep" else listOfNotNull(f.folder.ifBlank { null }, f.storage.ifBlank { null }).joinToString(" · ")
+        )
+      }
+    }
+    return
+  }
+
+  // ---- song list
+  if (content.songs.isEmpty()) {
+    item(key = "lib_empty") {
+      EmptyNote(
+        when (lib.view) {
+          LibraryView.FAVOURITES -> "No favourites yet. Tap the heart on any song to add it here."
+          LibraryView.PLAYLISTS -> "This playlist is empty. Use ⋮ → Add to playlist on any song."
+          else -> "Nothing matches."
+        }
+      )
+    }
+    return
+  }
+  item(key = "lib_select_all") {
+    SelectAllRow(
+      label = "Select every audio file in this list",
+      allSelected = content.songs.all { it.isSelected },
+      onSelectAll = { on -> setSelected(content.songs, on) }
+    )
+  }
+  val playlist = if (lib.view == LibraryView.PLAYLISTS) open else null
+  itemsIndexed(content.songs, key = { _, f -> f.id }) { i, f ->
+    AudioFileCard(file = f, onToggle = { onToggleSelection(f.id) }, onPlay = { onPlayAudio(content.songs, i) }, playlist = playlist)
+  }
+}
+
+// ============================================================== pieces
+
+@Composable
+private fun SearchField(value: String, onChange: (String) -> Unit, hint: String) {
+  // Compact search field (40 dp), matching the app's chips and buttons.
+  Surface(
+    shape = RoundedCornerShape(10.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+    modifier = Modifier.fillMaxWidth().height(40.dp)
+  ) {
+    Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+      Icon(Icons.Default.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+      Spacer(Modifier.width(8.dp))
+      Box(Modifier.weight(1f)) {
+        if (value.isEmpty()) Text(hint, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        BasicTextField(
+          value = value,
+          onValueChange = onChange,
+          singleLine = true,
+          textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
+          cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+          modifier = Modifier.fillMaxWidth()
+        )
+      }
+      if (value.isNotEmpty()) {
+        Icon(Icons.Default.Close, "Clear search", Modifier.size(18.dp).clickable { onChange("") }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+    }
+  }
+}
+
+@Composable
+private fun PlayAllButton(enabled: Boolean, onClick: () -> Unit) {
+  FilledTonalButton(
+    onClick = onClick, enabled = enabled,
+    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+    modifier = Modifier.height(34.dp)
+  ) {
+    Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Play all", fontSize = 12.sp)
+  }
+}
+
+@Composable
+private fun SortButton(lib: AudioLibraryState) {
+  TextButton(onClick = { lib.sort = (lib.sort + 1) % 3 }) {
+    Icon(Icons.AutoMirrored.Filled.Sort, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp))
+    Text(listOf("Newest", "A–Z", "Largest")[lib.sort], fontSize = 12.sp)
+  }
+}
+
+@Composable
+private fun EmptyNote(text: String) {
+  Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 8.dp))
+}
+
+/** Back arrow, name, Play all and sort for an open album / artist / folder / playlist. */
+@Composable
+private fun OpenGroupHeader(lib: AudioLibraryState, songs: List<FileItem>, onPlayAudio: (List<FileItem>, Int) -> Unit) {
+  val name = lib.open ?: return
+  var menu by remember { mutableStateOf(false) }
+  var renaming by remember { mutableStateOf(false) }
+  Column {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      IconButton(onClick = { lib.open = null }, modifier = Modifier.size(36.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+      Column(Modifier.weight(1f)) {
+        Text(name, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${songs.size} songs · ${Formatters.size(songs.sumOf { it.fileSizeBytes })}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      if (lib.view == LibraryView.PLAYLISTS) {
+        Box {
+          IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "Playlist options") }
+          DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("Rename", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { menu = false; renaming = true })
+            DropdownMenuItem(
+              text = { Text("Delete playlist", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Delete, null) },
+              onClick = { menu = false; MusicLibrary.deletePlaylist(name); lib.open = null }
+            )
+          }
+        }
+      }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      PlayAllButton(enabled = songs.isNotEmpty()) { onPlayAudio(songs, 0) }
+      Spacer(Modifier.weight(1f))
+      if (lib.view != LibraryView.PLAYLISTS) SortButton(lib)
+    }
+  }
+  if (renaming) {
+    NameDialog(title = "Rename playlist", initial = name, onDismiss = { renaming = false }) { newName ->
+      if (MusicLibrary.renamePlaylist(name, newName)) { lib.open = newName.trim(); true } else false
+    }
+  }
+}
+
+@Composable
+private fun GroupCard(group: AudioGroup, icon: ImageVector, onOpen: () -> Unit, onPlay: () -> Unit) {
+  Card(
+    shape = RoundedCornerShape(12.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)
+  ) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Box(
+        Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
+        contentAlignment = Alignment.Center
+      ) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+      Spacer(Modifier.width(10.dp))
+      Column(Modifier.weight(1f)) {
+        Text(group.name, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+          "${group.files.size} ${if (group.files.size == 1) "song" else "songs"} · ${Formatters.size(group.files.sumOf { it.fileSizeBytes })}",
+          fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+      }
+      IconButton(onClick = onPlay, enabled = group.files.isNotEmpty()) {
+        Icon(Icons.Default.PlayCircle, contentDescription = "Play ${group.name}", tint = MaterialTheme.colorScheme.primary)
+      }
+      Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+  }
+}
+
+@Composable
+private fun NewPlaylistRow() {
+  var creating by remember { mutableStateOf(false) }
+  OutlinedButton(onClick = { creating = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
+    Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("New playlist", fontSize = 12.sp)
+  }
+  if (creating) NameDialog(title = "New playlist", initial = "", onDismiss = { creating = false }) { MusicLibrary.createPlaylist(it) }
+}
+
+@Composable
+private fun DuplicateSummary(dups: List<MusicLibrary.DuplicateGroup>, onSelectExtras: () -> Unit) {
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)),
+    shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      if (dups.isEmpty()) {
+        Text("No duplicate songs found.", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text("StorIQ looks for the same song saved twice: identical copies, and the same title and length (e.g. \"Song (1).mp3\").", fontSize = 11.sp)
+      } else {
+        val extra = dups.sumOf { it.extras.size }
+        Text("${dups.size} songs are saved more than once", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text(
+          "$extra extra copies use ${Formatters.size(dups.sumOf { it.wastedBytes })}. The biggest copy (best quality) of each is kept.",
+          fontSize = 11.sp
+        )
+        Button(onClick = onSelectExtras, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
+          Icon(Icons.Default.DoneAll, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Select extra copies", fontSize = 12.sp)
+        }
+      }
+    }
+  }
+}
+
+/** Single text-field dialog; [onConfirm] returns false to keep it open (e.g. name already used). */
+@Composable
+private fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Boolean) {
+  var text by remember { mutableStateOf(initial) }
+  var error by remember { mutableStateOf(false) }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(title, fontSize = 16.sp) },
+    text = {
+      OutlinedTextField(
+        value = text, onValueChange = { text = it; error = false }, singleLine = true,
+        label = { Text("Name") }, isError = error,
+        supportingText = if (error) ({ Text("Use a different name") }) else null
+      )
+    },
+    confirmButton = { TextButton(onClick = { if (onConfirm(text)) onDismiss() else error = true }, enabled = text.isNotBlank()) { Text("Save") } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+  )
+}
+
+// ============================================================== per-song actions
+
+/** Heart (favourite) and ⋮ menu: add to playlist, remove from [playlist], set as ringtone / notification / alarm. */
+@Composable
+fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = true) {
+  val context = LocalContext.current
+  LaunchedEffect(Unit) { MusicLibrary.init(context) }
+  val favs by MusicLibrary.favourites.collectAsStateWithLifecycle()
+  val fav = file.id in favs
+  var menu by remember { mutableStateOf(false) }
+  var addTo by remember { mutableStateOf(false) }
+  val btn = if (compact) Modifier.size(36.dp) else Modifier
+  val iconSize = if (compact) 20.dp else 24.dp
+  IconButton(onClick = { MusicLibrary.toggleFavourite(file.id) }, modifier = btn) {
+    Icon(
+      if (fav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+      contentDescription = if (fav) "Remove from favourites" else "Add to favourites",
+      tint = if (fav) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.size(iconSize)
+    )
+  }
+  Box {
+    IconButton(onClick = { menu = true }, modifier = btn) {
+      Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(iconSize))
+    }
+    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+      DropdownMenuItem(
+        text = { Text("Add to playlist", fontSize = 13.sp) },
+        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+        onClick = { menu = false; addTo = true }
+      )
+      if (playlist != null) {
+        DropdownMenuItem(
+          text = { Text("Remove from \"$playlist\"", fontSize = 13.sp) },
+          leadingIcon = { Icon(Icons.Default.PlaylistRemove, null) },
+          onClick = { menu = false; MusicLibrary.removeFromPlaylist(playlist, file.id) }
+        )
+      }
+      HorizontalDivider()
+      MusicLibrary.ToneType.entries.forEach { tone ->
+        DropdownMenuItem(
+          text = { Text("Set as ${tone.label.lowercase()}", fontSize = 13.sp) },
+          leadingIcon = {
+            Icon(
+              when (tone) {
+                MusicLibrary.ToneType.RINGTONE -> Icons.Default.RingVolume
+                MusicLibrary.ToneType.NOTIFICATION -> Icons.Default.NotificationsActive
+                MusicLibrary.ToneType.ALARM -> Icons.Default.Alarm
+              }, null
+            )
+          },
+          onClick = {
+            menu = false
+            when {
+              !MusicLibrary.canSetTones(context) -> {
+                Toast.makeText(context, "Allow \"Modify system settings\" for StorIQ, then try again", Toast.LENGTH_LONG).show()
+                MusicLibrary.requestToneAccess(context)
+              }
+              MusicLibrary.setAsTone(context, file, tone) ->
+                Toast.makeText(context, "\"${file.title.substringBeforeLast('.')}\" is now your ${tone.label.lowercase()}", Toast.LENGTH_SHORT).show()
+              else -> Toast.makeText(context, "This phone didn't accept the ${tone.label.lowercase()}", Toast.LENGTH_SHORT).show()
+            }
+          }
+        )
+      }
+    }
+  }
+  if (addTo) AddToPlaylistDialog(listOf(file.id)) { addTo = false }
+}
+
+@Composable
+fun AddToPlaylistDialog(ids: List<String>, onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  val lists by MusicLibrary.playlists.collectAsStateWithLifecycle()
+  var newName by remember { mutableStateOf("") }
+  fun done(name: String) {
+    Toast.makeText(context, "Added to \"$name\"", Toast.LENGTH_SHORT).show()
+    onDismiss()
+  }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Add to playlist", fontSize = 16.sp) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        lists.forEach { (name, songIds) ->
+          val already = ids.all { it in songIds }
+          Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+              .clickable(enabled = !already) { MusicLibrary.addToPlaylist(name, ids); done(name) }
+              .padding(horizontal = 6.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Icon(if (already) Icons.Default.CheckCircle else Icons.AutoMirrored.Filled.QueueMusic, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(10.dp))
+            Text(name, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (already) "Added" else "${songIds.size}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
+        OutlinedTextField(
+          value = newName, onValueChange = { newName = it }, singleLine = true,
+          label = { Text("New playlist name") }, modifier = Modifier.fillMaxWidth()
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(
+        enabled = newName.isNotBlank(),
+        onClick = { if (MusicLibrary.createPlaylist(newName, ids)) done(newName.trim()) else Toast.makeText(context, "A playlist with that name exists", Toast.LENGTH_SHORT).show() }
+      ) { Text("Create") }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+  )
+}

@@ -50,11 +50,20 @@ fun DriveScreen(
   var preview by remember { mutableStateOf<com.storiq.app.data.FileItem?>(null) }
 
   val authLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-    vm.onAuthorizationResult(it.data)
+    vm.onAuthorizationResult(it.resultCode, it.data)
+  }
+  val accountLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+    vm.onAccountChosen(it.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME))
   }
   LaunchedEffect(Unit) {
     vm.uiEvents.collect { e ->
       when (e) {
+        is DriveEvent.ChooseAccount -> accountLauncher.launch(
+          // System picker of Google accounts on the phone; needs no permission.
+          android.accounts.AccountManager.newChooseAccountIntent(
+            null, null, arrayOf("com.google"), "Choose the Google account whose Drive StorIQ should clean", null, null, null
+          )
+        )
         is DriveEvent.Authorize -> authLauncher.launch(IntentSenderRequest.Builder(e.sender).build())
         is DriveEvent.Message -> snackbar.showSnackbar(e.text)
       }
@@ -204,6 +213,7 @@ private fun QuotaCard(
   onUnlink: () -> Unit,
   onEmptyTrash: () -> Unit
 ) {
+  val context = androidx.compose.ui.platform.LocalContext.current
   Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
     Column(Modifier.padding(12.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -249,6 +259,25 @@ private fun QuotaCard(
           fontSize = 11.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        // Where the quota goes: Drive (what StorIQ can clean) vs Gmail & Google Photos (not reachable by apps).
+        Text(
+          "Drive files ${Formatters.size(q.driveBytes)} · Gmail & Google Photos ${Formatters.size(q.otherServicesBytes)}",
+          fontSize = 11.sp,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (q.limitBytes > 0 && q.otherServicesBytes > q.driveBytes && q.otherServicesBytes > q.limitBytes / 2) {
+          Spacer(Modifier.height(4.dp))
+          Text(
+            "Most of your space is Gmail and Google Photos. Google doesn't let other apps clean these. " +
+              "Use the Google One storage manager to free it.",
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          TextButton(onClick = { openGoogleStorageManager(context, q.email) }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+            Text("Open Google storage manager" + if (q.email.isNotBlank()) " for this account" else "", fontSize = 12.sp)
+          }
+        }
         if (q.trashBytes > 0) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Drive trash holds ${Formatters.size(q.trashBytes)}", fontSize = 11.sp, modifier = Modifier.weight(1f))
@@ -267,4 +296,25 @@ private fun QuotaCard(
       }
     }
   }
+}
+
+/**
+ * Opens Google One's storage manager for [email]. `authuser` selects the account on the web; the URL is sent
+ * to the browser directly because the Google One app would ignore it and show its own default account.
+ */
+private fun openGoogleStorageManager(context: android.content.Context, email: String) {
+  val uri = android.net.Uri.parse("https://one.google.com/storage/management")
+    .buildUpon()
+    .apply { if (email.isNotBlank()) appendQueryParameter("authuser", email) }
+    .build()
+  val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+  val browser = context.packageManager
+    .resolveActivity(
+      android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.example.com")),
+      android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+    )
+    ?.activityInfo?.packageName
+    ?.takeIf { it != "android" } // "android" = no default browser, let the system ask
+  runCatching { context.startActivity(intent.apply { browser?.let { setPackage(it) } }) }
+    .onFailure { runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) } }
 }
