@@ -310,6 +310,15 @@ fun HomeScreen(
           )
 
           CategoryCard(
+            title = "Large Old Files",
+            subtitle = if (allFilesAccess) "${files.count { it.category == FileCategory.LARGE_OLD_FILE }} files over 50 MB untouched for 6+ months" else "Tap to enable: backups, archives & documents",
+            sizeText = if (allFilesAccess) catSize(FileCategory.LARGE_OLD_FILE) else "Enable",
+            icon = Icons.Default.Inventory2,
+            accentColor = categoryAccent(),
+            onClick = { if (allFilesAccess) onNavigateToCategory(FileCategory.LARGE_OLD_FILE) else onRequestAllFilesAccess() }
+          )
+
+          CategoryCard(
             title = "Blurry & Out of Focus",
             subtitle = "$blurryCount blurry or out-of-focus images",
             sizeText = catSize(FileCategory.BLURRY),

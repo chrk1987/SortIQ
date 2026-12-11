@@ -1,6 +1,10 @@
 package com.storiq.app.ui.theme
 
+import android.app.Activity
 import android.os.Build
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -107,6 +111,18 @@ fun StorIQTheme(
       else -> getLightColorScheme(colorTheme)
     }
 
+  // Status / navigation bar icons follow the app's own light or dark setting (not the system's),
+  // so the time and battery stay readable on light screens.
+  val view = LocalView.current
+  if (!view.isInEditMode) {
+    SideEffect {
+      val window = (view.context as? Activity)?.window ?: return@SideEffect
+      WindowCompat.getInsetsController(window, view).apply {
+        isAppearanceLightStatusBars = !darkTheme
+        isAppearanceLightNavigationBars = !darkTheme
+      }
+    }
+  }
   MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
 }
 

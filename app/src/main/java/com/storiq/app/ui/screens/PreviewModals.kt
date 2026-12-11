@@ -329,6 +329,7 @@ private fun ZoomableImage(file: FileItem, onZoomChanged: (Boolean) -> Unit, onTa
 
 /** Media3 player: built-in seek bar, ±10 s, playback speed (gear menu), plus mute, loop and fit/fill. */
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VideoPlayer(file: FileItem) {
   val context = LocalContext.current
@@ -347,6 +348,7 @@ private fun VideoPlayer(file: FileItem) {
     while (true) {
       SmartVolume.videoPlaying = player.isPlaying
       sound.leveler.tick(0.1f)
+      com.storiq.app.data.audio.HearingCare.tick(0.1f, player.isPlaying, sound.leveler.recentDb, sound.leveler.appliedDb, player.volume == 0f)
       delay(100)
     }
   }
@@ -354,6 +356,8 @@ private fun VideoPlayer(file: FileItem) {
   val noiseBoost by SmartVolume.ambient.collectAsStateWithLifecycle()
   val gain by sound.leveler.gain.collectAsStateWithLifecycle()
   val toggleNoise = rememberNoiseBoostToggle()
+  val hearing by com.storiq.app.data.audio.HearingCare.state.collectAsStateWithLifecycle()
+  var showHearing by remember(file.id) { mutableStateOf(false) }
 
   var muted by remember(file.id) { mutableStateOf(false) }
   var looping by remember(file.id) { mutableStateOf(false) }
@@ -399,6 +403,11 @@ private fun VideoPlayer(file: FileItem) {
         active = noiseBoost,
         onClick = toggleNoise
       )
+      VideoControl(
+        icon = Icons.Default.HealthAndSafety,
+        label = hearing.levelDb?.takeIf { it >= 85 }?.let { "$it dB" } ?: "Ears ${(hearing.dose * 100).toInt()}%",
+        active = (hearing.levelDb ?: 0) >= 85 || hearing.limitOn
+      ) { showHearing = true }
       VideoControl(icon = Icons.Default.Speed, label = "${speed}×", active = speed != 1f) {
         speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
         player.setPlaybackSpeed(speed)
@@ -413,6 +422,9 @@ private fun VideoPlayer(file: FileItem) {
         active = fill
       ) { fill = !fill }
     }
+  }
+  if (showHearing) {
+    ModalBottomSheet(onDismissRequest = { showHearing = false }) { HearingPanel() }
   }
 }
 

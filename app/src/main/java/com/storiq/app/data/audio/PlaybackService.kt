@@ -25,7 +25,7 @@ class PlaybackService : MediaSessionService() {
   override fun onCreate() {
     super.onCreate()
     // A tee in the audio pipeline feeds the LED visualiser with what is actually being played.
-    val renderers = tappedRenderers(this, SpectrumAnalyzer(AudioHub.tap))
+    val renderers = tappedRenderers(this, SpectrumAnalyzer(AudioHub.tap), ToneProcessor())
     val player = ExoPlayer.Builder(this, renderers)
       .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
       .setHandleAudioBecomingNoisy(true) // pause when headphones are unplugged

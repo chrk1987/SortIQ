@@ -134,8 +134,15 @@ object SmartVolume {
     private val _gain = MutableStateFlow(Gain())
     val gain: StateFlow<Gain> = _gain.asStateFlow()
 
+    /** How loud the audio is right now (RMS dBFS, ~0.5 s average); used by [HearingCare]. */
+    @Volatile var recentDb = -100f
+      private set
+    /** Gain currently applied by Auto volume + Noise boost, in dB. */
+    val appliedDb: Float get() = currentDb
+
     /** Playback thread: one analysed slice of the file. */
     fun feed(rmsDb: Float, sec: Float) {
+      recentDb += (rmsDb.coerceAtLeast(-100f) - recentDb) * (sec / 0.5f).coerceAtMost(1f)
       if (rmsDb < GATE_DB) return
       val tau = if (measuredSec < 3f) 0.8f else 5f
       measuredSec += sec
@@ -166,13 +173,14 @@ object SmartVolume {
 
 /** Player renderers with a [TeeAudioProcessor] so [analyzer] sees the decoded audio. */
 @UnstableApi
-fun tappedRenderers(context: Context, analyzer: SpectrumAnalyzer): DefaultRenderersFactory =
+fun tappedRenderers(context: Context, analyzer: SpectrumAnalyzer, tone: ToneProcessor? = null): DefaultRenderersFactory =
   object : DefaultRenderersFactory(context) {
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
       DefaultAudioSink.Builder(context)
         .setEnableFloatOutput(enableFloatOutput)
         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-        .setAudioProcessors(arrayOf(TeeAudioProcessor(analyzer)))
+        // Tone first, so the visualiser and level meters show what you actually hear.
+        .setAudioProcessors(listOfNotNull<androidx.media3.common.audio.AudioProcessor>(tone, TeeAudioProcessor(analyzer)).toTypedArray())
         .build()
   }
 
@@ -195,6 +203,7 @@ class VideoSound(context: Context) {
 
   init {
     SmartVolume.init(context)
+    HearingCare.init(context)
     enhancer = runCatching { LoudnessEnhancer(player.audioSessionId) }.getOrNull()
   }
 

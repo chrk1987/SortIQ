@@ -51,6 +51,12 @@ object AudioHub {
   private val _resumedFrom = MutableStateFlow(0L)
   val resumedFrom: StateFlow<Long> = _resumedFrom.asStateFlow()
 
+  /** Lyrics of the current song (embedded or from a .lrc file beside it); null when none. */
+  private val _lyrics = MutableStateFlow<Lyrics?>(null)
+  val lyrics: StateFlow<Lyrics?> = _lyrics.asStateFlow()
+  private var appContext: Context? = null
+  private val lyricsThread = java.util.concurrent.Executors.newSingleThreadExecutor()
+
   private val _muted = MutableStateFlow(false)
   val muted: StateFlow<Boolean> = _muted.asStateFlow()
 
@@ -150,14 +156,23 @@ object AudioHub {
       last = now
       player?.let { if (it.duration > 0) itemDurationMs = it.duration }
       leveler.tick(dt)
+      val fx = effects
+      HearingCare.tick(
+        dt, player?.isPlaying == true, leveler.recentDb,
+        leveler.appliedDb + (if (fx?.enabled == true) fx.loudGain / 100f else 0f) + maxOf(0f, ToneControl.bass.value, ToneControl.treble.value) * 0.4f,
+        _muted.value
+      )
       if (player?.isPlaying == true) main.postDelayed(this, 100) else last = 0L
     }
   }
 
   internal fun attach(context: Context, p: ExoPlayer) {
     player = p
+    appContext = context.applicationContext
     effects = AudioEffects(context, p.audioSessionId)
     SmartVolume.init(context)
+    ToneControl.init(context)
+    HearingCare.init(context)
     p.volume = if (_muted.value) 0f else 1f
     prefs = context.getSharedPreferences("storiq_audio_resume", Context.MODE_PRIVATE)
     p.addListener(object : Player.Listener {
@@ -172,6 +187,7 @@ object AudioHub {
           main.post(ticker)
         } else _spectrum.value = Spectrum.EMPTY
       }
+      override fun onTracksChanged(tracks: androidx.media3.common.Tracks) = loadLyrics(p, tracks)
       override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
         if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
           lastJumpAt = SystemClock.elapsedRealtime()
@@ -188,6 +204,7 @@ object AudioHub {
         serial++
         if (!natural) lastJumpAt = SystemClock.elapsedRealtime()
         leveler.newTrack()
+        _lyrics.value = null
         _resumedFrom.value = 0L
         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) main.post { resumeIfSaved() }
       }
@@ -213,8 +230,27 @@ object AudioHub {
     effects?.release()
     effects = null
     player = null
+    _lyrics.value = null
     _spectrum.value = Spectrum.EMPTY
     _sleepAt.value = 0L
+  }
+
+  /** Prefers a synced .lrc beside the file, then lyrics embedded in its tags. */
+  @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+  private fun loadLyrics(p: ExoPlayer, tracks: androidx.media3.common.Tracks) {
+    val id = p.currentMediaItem?.mediaId ?: return
+    val uri = p.currentMediaItem?.localConfiguration?.uri
+    val embedded = tracks.groups.firstNotNullOfOrNull { g ->
+      (0 until g.length).firstNotNullOfOrNull { LyricsReader.fromMetadata(g.getTrackFormat(it).metadata) }
+    }
+    val ctx = appContext
+    lyricsThread.execute {
+      val lrc = if (ctx != null && uri != null) LyricsReader.sidecar(ctx, uri) else null
+      val found = LyricsReader.parse(lrc, ".lrc file")?.takeIf { it.synced }
+        ?: LyricsReader.parse(embedded, "song file")
+        ?: LyricsReader.parse(lrc, ".lrc file")
+      main.post { if (player?.currentMediaItem?.mediaId == id) _lyrics.value = found }
+    }
   }
 
   private val saver = object : Runnable {
@@ -337,8 +373,8 @@ object AudioHub {
     .setUri(uri)
     .setMediaMetadata(
       MediaMetadata.Builder()
-        .setTitle(title.substringBeforeLast('.'))
-        .setArtist(artist.ifBlank { null })
+        .setTitle(songTitle)
+        .setArtist(songArtist.ifBlank { null })
         .setAlbumTitle(album.ifBlank { null })
         .setIsPlayable(true)
         .setIsBrowsable(false)

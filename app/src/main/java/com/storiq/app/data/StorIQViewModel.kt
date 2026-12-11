@@ -227,6 +227,12 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  /** Files renamed in place (e.g. song names cleaned): id → new file name. */
+  fun applyRenames(renamed: Map<String, String>) {
+    if (renamed.isEmpty()) return
+    _files.update { list -> list.map { f -> renamed[f.id]?.let { f.copy(title = it) } ?: f } }
+  }
+
   fun clearSelection() {
     _files.update { list -> list.map { if (it.isSelected) it.copy(isSelected = false) else it } }
   }
@@ -492,4 +498,5 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.MEME_TEXT -> "memes & quotes"
   FileCategory.PRODUCT_PHOTO -> "product photos"
   FileCategory.AUDIO -> "audio files"
+  FileCategory.LARGE_OLD_FILE -> "large old files"
 }

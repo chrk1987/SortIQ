@@ -105,7 +105,7 @@ object MusicLibrary {
 
   /** "Song (1).mp3", "Song - Copy.mp3", "song_2.MP3" → "song". */
   fun normalTitle(title: String): String {
-    var t = title.substringBeforeLast('.').lowercase().trim()
+    var t = SongNames.clean(title).lowercase().trim()
     repeat(3) { t = t.replace(copyMarks, "").trim() }
     return t.replace(noise, " ").trim()
   }
@@ -125,7 +125,7 @@ object MusicLibrary {
       while (j < songs.size && songs[j].durationMs - songs[i].durationMs <= 2_000) {
         val a = songs[i]; val b = songs[j]
         val sameCopy = a.fileSizeBytes == b.fileSizeBytes && abs(a.durationMs - b.durationMs) <= 1_000
-        val sameArtist = a.artist.isBlank() || b.artist.isBlank() || a.artist.equals(b.artist, ignoreCase = true)
+        val sameArtist = a.songArtist.isBlank() || b.songArtist.isBlank() || a.songArtist.equals(b.songArtist, ignoreCase = true)
         val sameSong = titles[i].length >= 3 && titles[i] == titles[j] && sameArtist
         if (sameCopy || sameSong) parent[find(i)] = find(j)
         j++

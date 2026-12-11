@@ -49,7 +49,11 @@ class MainActivity : FragmentActivity() {
   companion object {
     /** Set by the music notification: open the full player. */
     const val EXTRA_OPEN_PLAYER = "storiq.open_player"
+    /** Set by the weekly reminder: open the cleanup review with the safe files selected. */
+    const val EXTRA_OPEN_CLEANUP = "storiq.open_cleanup"
   }
+
+  private var openCleanup by mutableStateOf(false)
 
   /** The full music player is showing (survives notification taps via onNewIntent). */
   private var showPlayer by mutableStateOf(false)
@@ -57,6 +61,7 @@ class MainActivity : FragmentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) showPlayer = true
+    if (intent.getBooleanExtra(EXTRA_OPEN_CLEANUP, false)) openCleanup = true
   }
 
   // App-lock state lives on the Activity so it survives recomposition and tracks background time.
@@ -102,7 +107,9 @@ class MainActivity : FragmentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) showPlayer = true
+    if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_OPEN_CLEANUP, false) == true) openCleanup = true
     enableEdgeToEdge()
+    com.storiq.app.data.CleanupReminder.init(this)
     appLockEnabled = runBlocking { (application as StorIQApp).settings.settings.first().appLock }
     if (savedInstanceState == null && appLockEnabled) locked = true
     setContent {
@@ -147,6 +154,21 @@ class MainActivity : FragmentActivity() {
 
       var showScanModal by remember { mutableStateOf(false) }
       var showCleanupModal by remember { mutableStateOf(false) }
+      // Weekly reminder tapped: once files are loaded, select the safe ones and open the review.
+      LaunchedEffect(openCleanup, files.isNotEmpty(), isScanning) {
+        if (openCleanup && files.isNotEmpty() && !isScanning) {
+          viewModel.applyAiPlan()
+          showCleanupModal = true
+          openCleanup = false
+        }
+      }
+      // Ask once (Android 13+) for notifications, after the first scan, so the reminder can be shown.
+      val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+      LaunchedEffect(summary.lastScanMillis) {
+        if (summary.lastScanMillis > 0 && Build.VERSION.SDK_INT >= 33 &&
+          com.storiq.app.data.CleanupReminder.shouldAskPermission(this@MainActivity)
+        ) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
       var showHistoryScreen by rememberSaveable { mutableStateOf(false) }
       var showPremiumScreen by rememberSaveable { mutableStateOf(false) }
       var showCloudScreen by rememberSaveable { mutableStateOf(false) }
@@ -370,6 +392,7 @@ class MainActivity : FragmentActivity() {
                     com.storiq.app.data.audio.AudioHub.playQueue(this@MainActivity, list, start)
                     showPlayer = true
                   },
+                  onRenameAudio = { viewModel.applyRenames(it) },
                   onNavigateToCleanup = { showCleanupModal = true }
                 )
                 "insights" -> InsightsScreen(summary = summary, files = files)

@@ -40,7 +40,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import kotlin.math.pow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -59,7 +68,12 @@ import com.storiq.app.data.FileItem
 import com.storiq.app.data.Formatters
 import com.storiq.app.data.audio.AudioEffects
 import com.storiq.app.data.audio.AudioHub
+import com.storiq.app.data.audio.Lyrics
+import com.storiq.app.data.audio.HearingCare
 import com.storiq.app.data.audio.SmartVolume
+import com.storiq.app.data.audio.ToneControl
+import com.storiq.app.data.audio.songArtist
+import com.storiq.app.data.audio.songTitle
 import com.storiq.app.data.audio.SoundKind
 import com.storiq.app.data.audio.Spectrum
 import com.storiq.app.ui.components.AppSwitch
@@ -145,10 +159,13 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
   val sleepAt by AudioHub.sleepAt.collectAsStateWithLifecycle()
   val resumedFrom by AudioHub.resumedFrom.collectAsStateWithLifecycle()
   val muted by AudioHub.muted.collectAsStateWithLifecycle()
+  val lyrics by AudioHub.lyrics.collectAsStateWithLifecycle()
+  var showLyrics by rememberSaveable { mutableStateOf(false) }
   val ui = rememberPlayerUi(controller)
   LaunchedEffect(Unit) { SmartVolume.ensureListening(context) }
   var showEq by remember { mutableStateOf(false) }
   var showQueue by remember { mutableStateOf(false) }
+  var showHearing by remember { mutableStateOf(false) }
   var scrubbing by remember { mutableStateOf<Float?>(null) }
   var visual by rememberSaveable { mutableStateOf(VisualMode.SPECTRUM) }
   val current = queue.getOrNull(ui.index)
@@ -171,7 +188,11 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
         }
 
         Spacer(Modifier.height(8.dp))
-        AlbumArt(current, Modifier.fillMaxWidth(0.66f).aspectRatio(1f))
+        if (showLyrics) {
+          LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().aspectRatio(1.5f)) { ms -> p?.seekTo(ms) }
+        } else {
+          AlbumArt(current, Modifier.fillMaxWidth(0.5f).aspectRatio(1f))
+        }
         Spacer(Modifier.height(14.dp))
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -179,11 +200,11 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
           Spacer(Modifier.width(if (current != null) 72.dp else 0.dp))
           Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-              ui.title.ifBlank { current?.title?.substringBeforeLast('.').orEmpty() },
+              ui.title.ifBlank { current?.songTitle.orEmpty() },
               fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
             )
             Text(
-              listOf(current?.artist.orEmpty(), current?.album.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { current?.groupTag.orEmpty() },
+              listOf(current?.songArtist.orEmpty(), current?.album.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { current?.groupTag.orEmpty() },
               fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
           }
@@ -199,6 +220,10 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
             visual = VisualMode.entries[(visual.ordinal + 1) % VisualMode.entries.size]
           }
         )
+
+        // Amplifier faceplate: Bass knob, analog VU meters, Treble knob.
+        Spacer(Modifier.height(6.dp))
+        AmpPanel(playing = ui.isPlaying, modifier = Modifier.fillMaxWidth().height(78.dp))
 
         Spacer(Modifier.height(6.dp))
         val fraction = if (ui.duration > 0) (scrubbing ?: (ui.position.toFloat() / ui.duration)).coerceIn(0f, 1f) else 0f
@@ -252,6 +277,10 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
           SmallChip("${ui.speed.toString().removeSuffix(".0")}×", Icons.Default.Speed) {
             p?.playbackParameters = PlaybackParameters(SPEEDS[(SPEEDS.indexOf(ui.speed).coerceAtLeast(0) + 1) % SPEEDS.size])
           }
+          SmallChip(if (lyrics?.synced == true) "Lyrics · synced" else "Lyrics", Icons.Default.Lyrics, selected = showLyrics) {
+            showLyrics = !showLyrics
+          }
+          HearingChip { showHearing = true }
           SmartVolumeChips(AudioHub.leveler)
           var sleepMenu by remember { mutableStateOf(false) }
           Box {
@@ -285,6 +314,9 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
         if (fx != null) EqualizerPanel(fx) else Text("Start playing to use the equalizer.", fontSize = 12.sp, modifier = Modifier.padding(20.dp))
       }
     }
+    if (showHearing) {
+      ModalBottomSheet(onDismissRequest = { showHearing = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { HearingPanel() }
+    }
     if (showQueue) {
       ModalBottomSheet(onDismissRequest = { showQueue = false }) {
         val listState = rememberLazyListState(initialFirstVisibleItemIndex = ui.index.coerceAtLeast(0))
@@ -303,11 +335,11 @@ fun AudioPlayerScreen(onDismiss: () -> Unit) {
               Spacer(Modifier.width(12.dp))
               Column(Modifier.weight(1f)) {
                 Text(
-                  f.title.substringBeforeLast('.'), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
+                  f.songTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
                   fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                   color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                 )
-                Text(f.artist.ifBlank { f.groupTag }, maxLines = 1, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(f.songArtist.ifBlank { f.groupTag }, maxLines = 1, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
               Text(f.duration, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -753,4 +785,300 @@ fun CompactSlider(
       )
     }
   )
+}
+
+// ============================================================== lyrics
+
+/** Lyrics in place of the album art: synced lines highlight and scroll along (tap a line to jump). */
+@Composable
+private fun LyricsView(lyrics: Lyrics?, positionMs: Long, modifier: Modifier, onSeek: (Long) -> Unit) {
+  Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(18.dp), modifier = modifier) {
+    if (lyrics == null) {
+      Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(Icons.Default.Lyrics, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+        Text("No lyrics in this song", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text(
+          "Lyrics show when the song file contains them, or when a .lrc file with the same name sits next to it (needs All files access).",
+          fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center
+        )
+      }
+      return@Surface
+    }
+    val current = lyrics.indexAt(positionMs)
+    val listState = rememberLazyListState()
+    LaunchedEffect(current) { if (current >= 0) listState.animateScrollToItem((current - 2).coerceAtLeast(0)) }
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+      itemsIndexed(lyrics.lines) { i, line ->
+        val active = i == current
+        Text(
+          line.text.ifBlank { "♪" },
+          fontSize = if (active) 15.sp else 13.sp,
+          fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+          color = when {
+            active -> MaterialTheme.colorScheme.primary
+            lyrics.synced && i < current -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            else -> MaterialTheme.colorScheme.onSurface
+          },
+          textAlign = TextAlign.Center,
+          modifier = Modifier.fillMaxWidth()
+            .then(if (lyrics.synced) Modifier.clickable { onSeek(line.timeMs) } else Modifier)
+            .padding(vertical = 4.dp)
+        )
+      }
+      item {
+        Text("From the ${lyrics.source}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+      }
+    }
+  }
+}
+
+// ============================================================== amp panel (analog VU + tone knobs)
+
+/**
+ * Amplifier faceplate under the spectrum: Bass knob, analog L/R VU meters with real needle
+ * ballistics (~300 ms), and Treble knob. Drag a knob up/down to turn it; double-tap to reset.
+ */
+@Composable
+private fun AmpPanel(playing: Boolean, modifier: Modifier = Modifier) {
+  val bass by ToneControl.bass.collectAsStateWithLifecycle()
+  val treble by ToneControl.treble.collectAsStateWithLifecycle()
+  val needles = remember { floatArrayOf(VU_REST, VU_REST) }
+  val peaks = remember { FloatArray(2) }
+  var tick by remember { mutableLongStateOf(0L) }
+  LaunchedEffect(playing) {
+    var last = 0L
+    while (isActive) {
+      val now = withFrameNanos { it }
+      val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
+      last = now
+      val s = if (playing) AudioHub.spectrum.value else Spectrum.EMPTY
+      var moving = false
+      listOf(s.left, s.right).forEachIndexed { i, v ->
+        // Meter value back to dBFS, then 0 VU = -18 dBFS.
+        val target = if (v <= 0f) VU_REST else (v * 50f - 50f + 18f).coerceIn(VU_REST, 4f)
+        needles[i] += (target - needles[i]) * (1f - kotlin.math.exp(-dt / 0.3f))
+        peaks[i] = if (target > 2f) 0.5f else maxOf(0f, peaks[i] - dt)
+        if (kotlin.math.abs(needles[i] - target) > 0.05f || peaks[i] > 0f) moving = true
+      }
+      tick = now
+      if (!playing && !moving) break
+    }
+  }
+  Surface(color = Color(0xFF101014), shape = RoundedCornerShape(12.dp), modifier = modifier) {
+    Row(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+      ToneKnob("BASS", bass, ToneControl::setBass)
+      Spacer(Modifier.width(6.dp))
+      listOf("L", "R").forEachIndexed { i, ch ->
+        val measurer = rememberTextMeasurer()
+        Canvas(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp)) {
+          tick
+          drawVu(needles[i], peaks[i] > 0f, ch, measurer)
+        }
+      }
+      Spacer(Modifier.width(6.dp))
+      ToneKnob("TREBLE", treble, ToneControl::setTreble)
+    }
+  }
+}
+
+private const val VU_REST = -22f
+private val VU_FACE = Color(0xFFF3E7C9)
+private val VU_INK = Color(0xFF2A2420)
+private val VU_RED = Color(0xFFD7261E)
+
+/** Needle angle (degrees from vertical) for a VU reading; the scale is linear in voltage like real meters. */
+private fun vuAngle(vu: Float): Float {
+  val lo = 10f.pow(-20f / 20f)
+  val hi = 10f.pow(3f / 20f)
+  val v = 10f.pow(vu.coerceIn(-22f, 4f) / 20f)
+  return -48f + 96f * ((v - lo) / (hi - lo)).coerceIn(-0.03f, 1.04f)
+}
+
+private fun DrawScope.drawVu(vu: Float, peak: Boolean, channel: String, measurer: TextMeasurer) {
+  val r = 6.dp.toPx()
+  drawRoundRect(VU_FACE, cornerRadius = CornerRadius(r))
+  val pivot = Offset(size.width / 2, size.height * 1.12f)
+  val radius = size.height * 0.92f
+  fun point(deg: Float, rad: Float): Offset {
+    val a = Math.toRadians(deg.toDouble())
+    return Offset(pivot.x + rad * kotlin.math.sin(a).toFloat(), pivot.y - rad * kotlin.math.cos(a).toFloat())
+  }
+  // Scale arc: black up to 0 VU, red above.
+  val steps = 30
+  for (k in 0 until steps) {
+    val a0 = -48f + 96f * k / steps
+    val a1 = -48f + 96f * (k + 1) / steps
+    drawLine(if (a0 >= vuAngle(0f)) VU_RED else VU_INK, point(a0, radius * 0.8f), point(a1, radius * 0.8f), strokeWidth = if (a0 >= vuAngle(0f)) 2.5.dp.toPx() else 1.dp.toPx())
+  }
+  listOf(-20f, -10f, -7f, -5f, -3f, -1f, 0f, 1f, 2f, 3f).forEach { m ->
+    val a = vuAngle(m)
+    val major = m == -20f || m == -10f || m == -5f || m == 0f || m == 3f
+    drawLine(if (m > 0f) VU_RED else VU_INK, point(a, radius * 0.8f), point(a, radius * (if (major) 0.9f else 0.86f)), strokeWidth = 1.dp.toPx())
+    if (major) {
+      val label = if (m > 0) "+${m.toInt()}" else "${m.toInt()}"
+      val layout = measurer.measure(label, TextStyle(fontSize = 7.sp, color = if (m > 0) VU_RED else VU_INK))
+      val p = point(a, radius * 0.99f)
+      drawText(layout, topLeft = Offset(p.x - layout.size.width / 2, p.y - layout.size.height / 2))
+    }
+  }
+  val vuText = measurer.measure("VU", TextStyle(fontSize = 8.sp, fontWeight = FontWeight.Bold, color = VU_INK))
+  drawText(vuText, topLeft = Offset(size.width / 2 - vuText.size.width / 2, size.height * 0.52f))
+  val chText = measurer.measure(channel, TextStyle(fontSize = 8.sp, color = VU_INK))
+  drawText(chText, topLeft = Offset(5.dp.toPx(), size.height - chText.size.height - 3.dp.toPx()))
+  // Peak lamp.
+  drawCircle(if (peak) VU_RED else Color(0xFFB9AE95), radius = 2.5.dp.toPx(), center = Offset(size.width - 7.dp.toPx(), 7.dp.toPx()))
+  // Needle, clipped to the face by starting it above the bottom edge.
+  val angle = vuAngle(vu)
+  val tip = point(angle, radius * 0.95f)
+  val baseFrac = ((pivot.y - size.height) / (pivot.y - tip.y)).coerceIn(0f, 1f)
+  val base = Offset(pivot.x + (tip.x - pivot.x) * baseFrac, pivot.y + (tip.y - pivot.y) * baseFrac)
+  drawLine(Color(0xFF151515), base, tip, strokeWidth = 1.5.dp.toPx())
+}
+
+/** Rotary knob (−12…+12 dB): drag up/down to turn, double-tap to centre. */
+@Composable
+private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
+  val current by rememberUpdatedState(value)
+  val change by rememberUpdatedState(onChange)
+  val primary = MaterialTheme.colorScheme.primary
+  Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(52.dp)) {
+    Text(label, fontSize = 8.sp, letterSpacing = 1.sp, color = Color(0xFFB0B0B8), fontWeight = FontWeight.Bold)
+    Canvas(
+      Modifier.size(40.dp)
+        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { change(0f) }) }
+        .pointerInput(Unit) {
+          var acc = 0f
+          detectVerticalDragGestures(onDragStart = { acc = current }) { c, dy ->
+            c.consume()
+            acc = (acc - dy / 6.dp.toPx() * 0.5f).coerceIn(-ToneControl.MAX_DB, ToneControl.MAX_DB)
+            change(acc)
+          }
+        }
+    ) {
+      val stroke = 3.dp.toPx()
+      val inset = stroke / 2 + 1.dp.toPx()
+      val arcSize = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2)
+      // Track (270°), then the value arc from the centre (12 o'clock).
+      drawArc(Color(0xFF2E2E36), startAngle = 135f, sweepAngle = 270f, useCenter = false, topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+      val sweep = 135f * value / ToneControl.MAX_DB
+      drawArc(primary, startAngle = 270f, sweepAngle = sweep, useCenter = false, topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+      // Knob body with a pointer.
+      val body = size.minDimension / 2 - stroke - 3.dp.toPx()
+      drawCircle(Brush.radialGradient(listOf(Color(0xFF4A4A55), Color(0xFF1E1E24)), center = center, radius = body), radius = body)
+      val a = Math.toRadians((sweep).toDouble())
+      val dir = Offset(kotlin.math.sin(a).toFloat(), -kotlin.math.cos(a).toFloat())
+      drawLine(Color.White, center + dir * (body * 0.35f), center + dir * (body * 0.85f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+    }
+    Text(
+      if (value == 0f) "0 dB" else "${if (value > 0) "+" else ""}${"%.1f".format(value).removeSuffix(".0")} dB",
+      fontSize = 9.sp, color = if (value == 0f) Color(0xFF8A8A94) else primary
+    )
+  }
+}
+
+// ============================================================== hearing care
+
+/** Chip: this week's safe-listening use, red-ish when the sound is loud right now. */
+@Composable
+fun HearingChip(onClick: () -> Unit) {
+  val s by HearingCare.state.collectAsStateWithLifecycle()
+  val pct = (s.dose * 100).roundToInt()
+  val level = s.levelDb
+  SmallChip(
+    when {
+      s.lowered -> "Volume lowered"
+      level != null && level >= 85 -> "${HearingCare.levelWord(level)} $level dB"
+      else -> "Ears $pct%"
+    },
+    Icons.Default.HealthAndSafety,
+    selected = s.limitOn || (s.levelDb ?: 0) >= 85,
+    onClick = onClick
+  )
+}
+
+/** Hearing care sheet: level now, weekly dose, volume limit and break reminder. */
+@Composable
+fun HearingPanel() {
+  val s by HearingCare.state.collectAsStateWithLifecycle()
+  Column(
+    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 20.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp)
+  ) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Icon(Icons.Default.HealthAndSafety, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+      Spacer(Modifier.width(8.dp))
+      Text("Hearing care", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+    }
+    val level = s.levelDb
+    val levelColor = when {
+      level == null -> MaterialTheme.colorScheme.onSurfaceVariant
+      level < 80 -> Color(0xFF2E9E50)
+      level < 90 -> Color(0xFFE0A000)
+      else -> MaterialTheme.colorScheme.error
+    }
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(12.dp)) {
+      Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Right now", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+          when {
+            !s.headphones -> "Headphones not connected"
+            level == null -> "Nothing playing"
+            else -> "≈ $level dB · ${HearingCare.levelWord(level)}"
+          },
+          fontWeight = FontWeight.Bold, fontSize = 18.sp, color = levelColor
+        )
+        LinearProgressIndicator(
+          progress = { ((level ?: 0) - 50) / 60f },
+          color = levelColor, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+          drawStopIndicator = {}
+        )
+        Text("Estimated from the phone volume, how loud this song is and any boost. Speaker listening isn't counted.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+    }
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(12.dp)) {
+      Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val pct = (s.dose * 100).roundToInt()
+        Text("This week", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("$pct% of safe listening", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = if (pct >= 100) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+        LinearProgressIndicator(
+          progress = { s.dose.coerceIn(0f, 1f) },
+          color = if (pct >= 100) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+          modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+          drawStopIndicator = {}
+        )
+        Text(
+          "${s.listenMinutes / 60} h ${s.listenMinutes % 60} min with headphones. WHO guideline: up to 40 hours a week at 80 dB; every +3 dB halves the safe time.",
+          fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+      }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+        Text("Volume limit", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text("Lowers the phone volume when it stays above ${s.limitDb} dB", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      AppSwitch(checked = s.limitOn, onCheckedChange = { HearingCare.setLimit(it) })
+    }
+    if (s.limitOn) {
+      var local by remember(s.limitDb) { mutableFloatStateOf(s.limitDb.toFloat()) }
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("75", fontSize = 10.sp)
+        CompactSlider(
+          value = (local - 75f) / 20f, onValueChange = { local = 75f + it * 20f },
+          onValueChangeFinished = { HearingCare.setLimit(true, local.roundToInt()) },
+          modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+        )
+        Text("95 dB", fontSize = 10.sp)
+      }
+      Text("Limit: ${local.roundToInt()} dB${if (local.roundToInt() <= 85) " (recommended)" else ""}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+        Text("Break reminder", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text("A gentle notification after an hour of headphone listening", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      AppSwitch(checked = s.breakReminder, onCheckedChange = { HearingCare.setBreakReminder(it) })
+    }
+  }
 }

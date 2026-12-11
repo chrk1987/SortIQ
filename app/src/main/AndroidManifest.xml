@@ -26,6 +26,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Weekly "space you can free" reminder. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Noise boost: hears background noise (train, bus) to raise volume; nothing is recorded. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- "Set as ringtone": the user allows this once under Modify system settings. -->

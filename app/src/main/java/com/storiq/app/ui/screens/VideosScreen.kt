@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.sp
 import com.storiq.app.data.FileCategory
 import com.storiq.app.data.FileItem
 import com.storiq.app.data.Formatters
+import com.storiq.app.data.audio.songArtist
+import com.storiq.app.data.audio.songTitle
 
 @Composable
 fun VideosScreen(
@@ -36,6 +38,8 @@ fun VideosScreen(
   onSelectAll: (FileCategory, Boolean) -> Unit = { _, _ -> },
   /** Plays the given audio list from an index (background playback + notification). */
   onPlayAudio: (List<FileItem>, Int) -> Unit = { _, _ -> },
+  /** Song files renamed (clean names): id → new file name. */
+  onRenameAudio: (Map<String, String>) -> Unit = {},
   onNavigateToCleanup: () -> Unit
 ) {
   val tabs = listOf(
@@ -125,7 +129,7 @@ fun VideosScreen(
         }
 
         if (isAudioTab) {
-          audioLibraryItems(lib, audio!!, allAudio, onToggleSelection, onPlayAudio)
+          audioLibraryItems(lib, audio!!, allAudio, onToggleSelection, onPlayAudio, onRenameAudio)
         } else {
           if (videoFiles.isNotEmpty()) {
             item {
@@ -227,9 +231,9 @@ fun AudioFileCard(file: FileItem, onToggle: () -> Unit, onPlay: () -> Unit, badg
       }
       Spacer(Modifier.width(10.dp))
       Column(Modifier.weight(1f)) {
-        Text(file.title.substringBeforeLast('.'), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(file.songTitle, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-          listOf(file.artist, file.duration, file.fileSize).filter { it.isNotBlank() }.joinToString(" • "),
+          listOf(file.songArtist, file.duration, file.fileSize).filter { it.isNotBlank() }.joinToString(" • "),
           fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
         if (!badge.isNullOrBlank()) {

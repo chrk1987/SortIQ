@@ -165,6 +165,8 @@ class StorageScanner(
 
     onProgress(ScanProgress("Checking Downloads for installers & archives…", 0.08f))
     val downloads = if (hasAllFilesAccess()) scanDownloads() else emptyList()
+    onProgress(ScanProgress("Looking for large files you haven't touched in months…", 0.10f))
+    val oldFiles = if (hasAllFilesAccess()) scanLargeOldFiles(downloads.map { it.id }.toSet()) else emptyList()
 
     val cache = cacheDao.all().associateBy { it.uri }.toMutableMap()
     fun cached(m: RawMedia): AnalysisCacheEntity? =
@@ -362,6 +364,7 @@ class StorageScanner(
     // Everything else that plays: browsable in Videos → Audio, never a cleanup suggestion.
     audio.filter { !it.isWhatsApp && it.size > 0 }.forEach { m -> items += m.toItem(FileCategory.AUDIO, groupTag = audioKind(m)) }
     items += downloads
+    items += oldFiles
 
     // ---- compression candidates (Optimize tab): sizeable photos/videos that are not already junk
     val junkIds = items.filter { isSafeSuggestion(it) }.map { it.id }.toSet()
@@ -604,6 +607,56 @@ class StorageScanner(
     return out
   }
 
+  /**
+   * Large (50 MB+) non-media files not modified for 6+ months anywhere on the phone's storage:
+   * old backups, archives, disk images, PDFs, game data… Photos, videos and music are left to their
+   * own tabs. Files already listed under Downloads ([skip]) aren't repeated.
+   */
+  @Suppress("DEPRECATION")
+  private fun scanLargeOldFiles(skip: Set<String>): List<FileItem> {
+    val root = Environment.getExternalStorageDirectory()
+    val androidDir = java.io.File(root, "Android")
+    val cutoff = System.currentTimeMillis() - OLD_FILE_MS
+    val out = mutableListOf<FileItem>()
+    runCatching {
+      root.walkTopDown()
+        .onEnter { d -> d != androidDir && !d.name.startsWith('.') }
+        .maxDepth(10)
+        .filter { it.isFile }
+        .forEach { f ->
+          val ext = f.extension.lowercase()
+          if (ext in ALL_MEDIA_EXT) return@forEach
+          val size = f.length()
+          if (size < OLD_FILE_BYTES || f.lastModified() > cutoff) return@forEach
+          val id = "file:${f.absolutePath}"
+          if (id in skip) return@forEach
+          out += FileItem(
+            id = id,
+            title = f.name,
+            category = FileCategory.LARGE_OLD_FILE,
+            fileSize = Formatters.size(size),
+            fileSizeBytes = size,
+            date = Formatters.date(f.lastModified()),
+            dateMillis = f.lastModified(),
+            groupTag = when (ext) {
+              in INSTALLER_EXT -> "Installer"
+              in ARCHIVE_EXT -> "Archive"
+              "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "epub" -> "Document"
+              "iso", "img", "bin", "bak", "backup", "db", "ab" -> "Backup / disk image"
+              else -> "Other file"
+            },
+            filePath = f.absolutePath,
+            folder = f.parentFile?.name.orEmpty(),
+            uri = Uri.fromFile(f),
+            mimeType = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream",
+            source = FileSource.FILE_SYSTEM,
+            storage = "Phone"
+          )
+        }
+    }.onFailure { Log.w(TAG, "Old files scan failed", it) }
+    return out.sortedByDescending { it.fileSizeBytes }
+  }
+
   private fun RawMedia.toItem(
     category: FileCategory,
     isOriginal: Boolean = false,
@@ -705,6 +758,13 @@ class StorageScanner(
     private val INSTALLER_EXT = setOf("apk", "apks", "xapk", "apkm")
     private val ARCHIVE_EXT = setOf("zip", "rar", "7z", "tar", "gz", "tgz")
     private val PARTIAL_EXT = setOf("tmp", "part", "crdownload", "download")
+    const val OLD_FILE_BYTES = 50L * 1024 * 1024
+    const val OLD_FILE_MS = 180L * 24 * 60 * 60 * 1000
+    private val ALL_MEDIA_EXT = setOf(
+      "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "dng", "raw",
+      "mp4", "mkv", "mov", "avi", "3gp", "webm", "m4v", "ts", "wmv", "flv",
+      "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "amr", "wma"
+    )
     private val MEDIA_EXT = setOf("mp4", "mkv", "mov", "avi", "jpg", "jpeg", "png", "heic", "webp", "mp3", "m4a")
 
     /** Items the app considers safe to recommend for deletion without risking memories. */
@@ -716,7 +776,8 @@ class StorageScanner(
       FileCategory.LARGE_VIDEO, FileCategory.WHATSAPP_MEDIA, FileCategory.DARK_PHOTO,
       FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.LARGE_PHOTO,
       FileCategory.OVEREXPOSED, FileCategory.LOW_RES, FileCategory.OTHER_APPS_MEDIA,
-      FileCategory.DOCUMENT_PHOTO, FileCategory.MEME_TEXT, FileCategory.PRODUCT_PHOTO, FileCategory.AUDIO -> false
+      FileCategory.DOCUMENT_PHOTO, FileCategory.MEME_TEXT, FileCategory.PRODUCT_PHOTO, FileCategory.AUDIO,
+      FileCategory.LARGE_OLD_FILE -> false
     }
   }
 }

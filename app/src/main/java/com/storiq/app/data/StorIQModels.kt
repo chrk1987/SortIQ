@@ -139,7 +139,9 @@ enum class FileCategory {
   /** Saved product / catalogue images (jewellery, clothes, vehicles, gadgets) without people. */
   PRODUCT_PHOTO,
   /** Songs, voice and call recordings, ringtones: browse & play (never suggested for cleanup). */
-  AUDIO
+  AUDIO,
+  /** Non-media files of 50 MB+ untouched for 6+ months anywhere on the phone (backups, archives, PDFs…). */
+  LARGE_OLD_FILE
 }
 
 /** Quality presets for photo/video compression. */

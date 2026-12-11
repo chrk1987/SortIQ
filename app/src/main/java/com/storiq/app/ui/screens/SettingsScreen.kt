@@ -250,6 +250,8 @@ fun SettingsScreen(
               com.storiq.app.ui.components.AppSwitch(checked = moveToTrash, onCheckedChange = onMoveToTrashChanged)
             }
 
+            WeeklyReminderRow()
+
             SettingsItem(
               icon = Icons.Default.FolderOpen,
               title = "Downloads scanning",
@@ -479,3 +481,34 @@ fun SettingsItem(
 
 private fun String.capitalize(): String =
   replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+
+/** "Weekly cleanup reminder" switch; asks for notification permission when turned on (Android 13+). */
+@Composable
+private fun WeeklyReminderRow() {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val on by com.storiq.app.data.CleanupReminder.enabled.collectAsState()
+  val ask = androidx.activity.compose.rememberLauncherForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+  ) { }
+  fun toggle(v: Boolean) {
+    com.storiq.app.data.CleanupReminder.setEnabled(context, v)
+    if (v && !com.storiq.app.data.CleanupReminder.canNotify(context) && android.os.Build.VERSION.SDK_INT >= 33) {
+      ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+  }
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { toggle(!on) }
+      .padding(horizontal = 14.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+    Spacer(modifier = Modifier.width(12.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text("Weekly cleanup reminder", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+      Text("Checks while charging; tells you when 200 MB+ can be freed safely", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    com.storiq.app.ui.components.AppSwitch(checked = on, onCheckedChange = { toggle(it) })
+  }
+}

@@ -102,6 +102,7 @@ dependencies {
   implementation(libs.media3.exoplayer)
   implementation(libs.media3.ui)
   implementation(libs.media3.session)
+  implementation(libs.androidx.work.runtime)
   // On-device ML (models delivered by Google Play services, not bundled): WhatsApp junk buckets.
   implementation(libs.mlkit.text)
   implementation(libs.mlkit.labeling)

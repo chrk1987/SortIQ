@@ -1,6 +1,17 @@
 package com.storiq.app.ui.screens
 
+import android.app.Activity
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -34,13 +45,16 @@ import com.storiq.app.data.FileItem
 import com.storiq.app.data.Formatters
 import com.storiq.app.data.StorageScanner
 import com.storiq.app.data.audio.MusicLibrary
+import com.storiq.app.data.audio.SongNames
+import com.storiq.app.data.audio.songArtist
+import com.storiq.app.data.audio.songTitle
 
 // ============================================================== state
 
 enum class LibraryView(val label: String, val icon: ImageVector, val key: ((FileItem) -> String)? = null) {
   SONGS("Songs", Icons.Default.MusicNote),
   ALBUMS("Albums", Icons.Default.Album, { it.album.ifBlank { "Unknown album" } }),
-  ARTISTS("Artists", Icons.Default.Person, { it.artist.ifBlank { "Unknown artist" } }),
+  ARTISTS("Artists", Icons.Default.Person, { it.songArtist.ifBlank { "Unknown artist" } }),
   FOLDERS("Folders", Icons.Default.Folder, { it.folder.ifBlank { "Other" } }),
   FAVOURITES("Favourites", Icons.Default.Favorite),
   PLAYLISTS("Playlists", Icons.AutoMirrored.Filled.QueueMusic),
@@ -72,10 +86,10 @@ fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): Audi
   val favs by MusicLibrary.favourites.collectAsStateWithLifecycle()
   val lists by MusicLibrary.playlists.collectAsStateWithLifecycle()
   val q = lib.query.trim()
-  fun matches(f: FileItem) = q.isEmpty() || listOf(f.title, f.artist, f.album, f.folder).any { it.contains(q, ignoreCase = true) }
+  fun matches(f: FileItem) = q.isEmpty() || listOf(f.title, f.songTitle, f.artist, f.album, f.folder).any { it.contains(q, ignoreCase = true) }
   val base = allAudio.filter { (lib.kind == null || it.groupTag == lib.kind) && matches(it) }
   fun sorted(l: List<FileItem>) = when (lib.sort) {
-    1 -> l.sortedBy { it.title.lowercase() }
+    1 -> l.sortedBy { it.songTitle.lowercase() }
     2 -> l.sortedByDescending { it.fileSizeBytes }
     else -> l.sortedByDescending { it.dateMillis }
   }
@@ -109,7 +123,8 @@ fun LazyListScope.audioLibraryItems(
   content: AudioContent,
   allAudio: List<FileItem>,
   onToggleSelection: (String) -> Unit,
-  onPlayAudio: (List<FileItem>, Int) -> Unit
+  onPlayAudio: (List<FileItem>, Int) -> Unit,
+  onRenamed: (Map<String, String>) -> Unit
 ) {
   if (allAudio.isEmpty()) return
   fun setSelected(list: List<FileItem>, on: Boolean) = list.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
@@ -140,6 +155,11 @@ fun LazyListScope.audioLibraryItems(
           }
       }
     }
+  }
+
+  if (lib.view == LibraryView.SONGS && lib.open == null) {
+    val messy = allAudio.filter { SongNames.needsCleaning(it) }
+    if (messy.isNotEmpty()) item(key = "lib_names") { NameCleanupCard(messy, onRenamed) }
   }
 
   item(key = "lib_search") { SearchField(lib.query, { lib.query = it }, "Search songs, artists, albums, folders") }
@@ -457,7 +477,7 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
                 MusicLibrary.requestToneAccess(context)
               }
               MusicLibrary.setAsTone(context, file, tone) ->
-                Toast.makeText(context, "\"${file.title.substringBeforeLast('.')}\" is now your ${tone.label.lowercase()}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "\"${file.songTitle}\" is now your ${tone.label.lowercase()}", Toast.LENGTH_SHORT).show()
               else -> Toast.makeText(context, "This phone didn't accept the ${tone.label.lowercase()}", Toast.LENGTH_SHORT).show()
             }
           }
@@ -510,4 +530,74 @@ fun AddToPlaylistDialog(ids: List<String>, onDismiss: () -> Unit) {
     },
     dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
   )
+}
+
+// ============================================================== name cleanup
+
+/**
+ * "N song names have website tags": shows a preview and renames the files to their clean names.
+ * Needs All files access, or Android's one-time consent for those files (Android 11+).
+ */
+@Composable
+private fun NameCleanupCard(messy: List<FileItem>, onRenamed: (Map<String, String>) -> Unit) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var busy by remember { mutableStateOf(false) }
+  var showAll by remember { mutableStateOf(false) }
+  var dismissed by rememberSaveable { mutableStateOf(false) }
+  if (dismissed) return
+  fun rename() {
+    busy = true
+    scope.launch {
+      val done = withContext(Dispatchers.IO) { SongNames.rename(context, messy) }
+      busy = false
+      onRenamed(done)
+      Toast.makeText(
+        context,
+        if (done.size == messy.size) "Renamed ${done.size} songs" else "Renamed ${done.size} of ${messy.size} songs",
+        Toast.LENGTH_SHORT
+      ).show()
+    }
+  }
+  val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+    if (r.resultCode == Activity.RESULT_OK) rename()
+  }
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)),
+    shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.AutoFixHigh, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(8.dp))
+        Text("${messy.size} song names have website tags or track numbers", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Icon(Icons.Default.Close, "Hide", Modifier.size(18.dp).clickable { dismissed = true }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      Text("StorIQ already shows clean names. You can also rename the files so other apps show them too:", fontSize = 11.sp)
+      (if (showAll) messy else messy.take(3)).forEach { f ->
+        Text(
+          "${f.title}  →  ${SongNames.cleanFileName(f)}",
+          fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+      }
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Button(
+          enabled = !busy,
+          onClick = {
+            val uris = messy.mapNotNull { it.uri }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+              val req = MediaStore.createWriteRequest(context.contentResolver, uris)
+              consent.launch(IntentSenderRequest.Builder(req.intentSender).build())
+            } else rename()
+          },
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)
+        ) {
+          if (busy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp) else Icon(Icons.Default.DriveFileRenameOutline, null, Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp)); Text("Fix file names", fontSize = 12.sp)
+        }
+        Spacer(Modifier.weight(1f))
+        if (messy.size > 3) TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "Show less" else "See all ${messy.size}", fontSize = 12.sp) }
+      }
+    }
+  }
 }

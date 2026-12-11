@@ -1,0 +1,128 @@
+package com.storiq.app.data
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.storiq.app.MainActivity
+import com.storiq.app.R
+import com.storiq.app.StorIQApp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.TimeUnit
+
+/**
+ * Weekly smart-clean reminder: once a week, while the phone is charging, StorIQ re-checks storage
+ * in the background and, if at least [MIN_BYTES] can be freed safely, posts a notification that
+ * opens the cleanup review with those files already selected.
+ */
+object CleanupReminder {
+  private const val TAG = "StorIQReminder"
+  private const val WORK = "weekly_cleanup_reminder"
+  private const val CHANNEL = "cleanup_reminder"
+  private const val NOTIFICATION_ID = 2001
+  /** Don't bother the user for less than this. */
+  const val MIN_BYTES = 200L * 1024 * 1024
+
+  private val _enabled = MutableStateFlow(true)
+  val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+
+  private fun prefs(context: Context) = context.getSharedPreferences("storiq_reminder", Context.MODE_PRIVATE)
+
+  /** Call on app start: restores the setting and (re)schedules the weekly check. */
+  fun init(context: Context) {
+    _enabled.value = prefs(context).getBoolean("enabled", true)
+    schedule(context)
+  }
+
+  fun setEnabled(context: Context, on: Boolean) {
+    _enabled.value = on
+    prefs(context).edit().putBoolean("enabled", on).apply()
+    schedule(context)
+  }
+
+  fun canNotify(context: Context): Boolean =
+    Build.VERSION.SDK_INT < 33 ||
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+  /** True once: the app should ask for notification permission (Android 13+) for the reminder. */
+  fun shouldAskPermission(context: Context): Boolean {
+    if (!_enabled.value || canNotify(context)) return false
+    val p = prefs(context)
+    if (p.getBoolean("asked", false)) return false
+    p.edit().putBoolean("asked", true).apply()
+    return true
+  }
+
+  private fun schedule(context: Context) {
+    val wm = WorkManager.getInstance(context)
+    if (!_enabled.value) {
+      wm.cancelUniqueWork(WORK)
+      return
+    }
+    val request = PeriodicWorkRequestBuilder<Worker>(7, TimeUnit.DAYS, 1, TimeUnit.DAYS)
+      .setConstraints(Constraints.Builder().setRequiresCharging(true).setRequiresBatteryNotLow(true).build())
+      .build()
+    wm.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
+  }
+
+  internal fun notify(context: Context, bytes: Long, count: Int) {
+    if (!canNotify(context)) return
+    val nm = context.getSystemService(NotificationManager::class.java)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      nm.createNotificationChannel(
+        NotificationChannel(CHANNEL, "Weekly cleanup reminder", NotificationManager.IMPORTANCE_DEFAULT).apply {
+          description = "Tells you when there's space you can free safely"
+        }
+      )
+    }
+    val open = PendingIntent.getActivity(
+      context, 2,
+      Intent(context, MainActivity::class.java)
+        .putExtra(MainActivity.EXTRA_OPEN_CLEANUP, true)
+        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+    val n = NotificationCompat.Builder(context, CHANNEL)
+      .setSmallIcon(R.drawable.ic_stat_storiq)
+      .setContentTitle("${Formatters.size(bytes)} can be freed safely")
+      .setContentText("$count duplicate copies, old screenshots, installers and more. Tap to review.")
+      .setAutoCancel(true)
+      .setContentIntent(open)
+      .build()
+    runCatching { NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, n) }
+      .onFailure { Log.w(TAG, "Notify failed", it) }
+  }
+
+  class Worker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+      if (!_enabled.value && !prefs(applicationContext).getBoolean("enabled", true)) return Result.success()
+      return runCatching {
+        val result = (applicationContext as StorIQApp).scanner.scan { }
+        val safe = result.files.filter { StorageScanner.isSafeSuggestion(it) }
+        val bytes = safe.sumOf { it.fileSizeBytes }
+        Log.i(TAG, "Weekly check: ${safe.size} files, $bytes bytes can be freed")
+        if (bytes >= MIN_BYTES) notify(applicationContext, bytes, safe.size)
+        Result.success()
+      }.getOrElse {
+        Log.w(TAG, "Weekly check failed", it)
+        Result.retry()
+      }
+    }
+  }
+}

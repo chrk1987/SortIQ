@@ -1,0 +1,50 @@
+package com.storiq.app
+
+import com.storiq.app.data.audio.LyricsReader
+import com.storiq.app.data.audio.SongNames
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SongNamesTest {
+  @Test fun stripsWebsiteTags() {
+    assertEquals("Bommali", SongNames.clean("Bommali-SenSongsMp3.Co.mp3"))
+    assertEquals("Evaree Ammayani Adiga", SongNames.clean("Evaree Ammayani Adiga - SenSongsmp3.Co.mp3"))
+    assertEquals("Star Star Megastar", SongNames.clean("05 - Star Star Megastar [www.SenSongsMp3.co].mp3"))
+    assertEquals("Chik Chik Let", SongNames.clean("Chik Chik Let - SenSongsMp3.Co.mp3"))
+    assertEquals("Song Name", SongNames.clean("Song_Name (320 kbps).mp3"))
+    assertEquals("Nanna Nuv Naa Pranam", SongNames.clean("00 - Nanna Nuv Naa Pranam - Naa-Songs.com.mp3"))
+    assertEquals("Andamaa Andamaa", SongNames.clean("02 - Andamaa Andamaa [www.SenSongsMp3.co].mp3"))
+    assertEquals("The Most Powerful Hare Krishna Chant for Peace", SongNames.clean("The Most Powerful Hare Krishna Chant for Peace - (320 Kbps).mp3"))
+  }
+
+  @Test fun keepsNormalNames() {
+    assertEquals("Yedi (From Nilavuku En Mel Ennadi Kobam )", SongNames.clean("Yedi (From Nilavuku En Mel Ennadi Kobam ).mp3"))
+    assertEquals("Mr.Perfect", SongNames.clean("Mr.Perfect.mp3"))
+    assertEquals("A.R.Rahman Songs Collection", SongNames.clean("A.R.Rahman Songs Collection.m4a"))
+    assertEquals("Spider-Man Theme", SongNames.clean("Spider-Man Theme.mp3"))
+  }
+
+  @Test fun cleansArtist() {
+    assertEquals("", SongNames.cleanArtist("www.SenSongsMp3.co"))
+    assertEquals("Haricharan", SongNames.cleanArtist("Haricharan"))
+  }
+
+  @Test fun parsesSyncedLrc() {
+    val l = LyricsReader.parse("[ar:Someone]\n[00:01.00]First\n[00:05.50]Second\n[00:10]Third\n", "test")
+    assertNotNull(l)
+    assertTrue(l!!.synced)
+    assertEquals(3, l.lines.size)
+    assertEquals(5_500L, l.lines[1].timeMs)
+    assertEquals(1, l.indexAt(6_000))
+    assertEquals(-1, l.indexAt(500))
+  }
+
+  @Test fun parsesPlainLyrics() {
+    val l = LyricsReader.parse("Line one\nLine two\n", "test")!!
+    assertFalse(l.synced)
+    assertEquals(listOf("Line one", "Line two"), l.lines.map { it.text })
+  }
+}

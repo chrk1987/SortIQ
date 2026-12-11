@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.SubcomposeAsyncImage
 import com.storiq.app.data.FileCategory
@@ -54,7 +55,8 @@ fun PhotosScreen(
     "Products" to FileCategory.PRODUCT_PHOTO,
     "WhatsApp" to FileCategory.WHATSAPP_MEDIA,
     "Other apps" to FileCategory.OTHER_APPS_MEDIA,
-    "Downloads" to FileCategory.DOWNLOADS_CACHE
+    "Downloads" to FileCategory.DOWNLOADS_CACHE,
+    "Large old files" to FileCategory.LARGE_OLD_FILE
   )
   var selectedTab by remember(initialCategory) {
     mutableStateOf(categories.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0))
@@ -125,6 +127,16 @@ fun PhotosScreen(
           .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
       ) {
+        if (activeCategory == FileCategory.LARGE_OLD_FILE && !allFilesAccess) {
+          item {
+            AccessBanner(
+              title = "Large old files needs All files access",
+              body = "To find big backups, archives and documents you haven't touched in 6 months, Android requires \"All files access\".",
+              action = "Enable",
+              onClick = onRequestAllFilesAccess
+            )
+          }
+        }
         if (activeCategory == FileCategory.DOWNLOADS_CACHE && !allFilesAccess) {
           item {
             AccessBanner(
@@ -400,6 +412,12 @@ fun FileThumbnail(file: FileItem, modifier: Modifier = Modifier) {
       Icon(
         imageVector = when {
           file.category == FileCategory.DOWNLOADS_CACHE -> Icons.Default.Android
+          file.category == FileCategory.LARGE_OLD_FILE -> when (file.groupTag) {
+            "Archive" -> Icons.Default.FolderZip
+            "Document" -> Icons.Default.Description
+            "Installer" -> Icons.Default.Android
+            else -> Icons.AutoMirrored.Filled.InsertDriveFile
+          }
           file.source == com.storiq.app.data.FileSource.GOOGLE_DRIVE && !file.isVideo -> Icons.Default.CloudQueue
           file.mimeType.startsWith("audio/") -> Icons.Default.Mic
           file.category == FileCategory.WHATSAPP_MEDIA -> Icons.AutoMirrored.Filled.Chat
