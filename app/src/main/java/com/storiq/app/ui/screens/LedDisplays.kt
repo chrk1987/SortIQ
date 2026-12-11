@@ -260,9 +260,8 @@ private fun NameField(name: String) {
 // ============================================================== mirror bars & peak dots
 
 /** Bars growing up and down from a centre line. */
-internal fun DrawScope.drawMirror(values: FloatArray, peaks: FloatArray, voice: Boolean) {
+internal fun DrawScope.drawMirror(values: FloatArray, peaks: FloatArray, voice: Boolean, half: Int = 5) {
   val columns = Spectrum.BANDS
-  val half = 5
   val gap = 2.dp.toPx()
   val colW = (size.width - gap * (columns - 1)) / columns
   val mid = size.height / 2
@@ -283,9 +282,8 @@ internal fun DrawScope.drawMirror(values: FloatArray, peaks: FloatArray, voice: 
 }
 
 /** Only the falling peak LEDs, each with a faint trail: "LED rain". */
-internal fun DrawScope.drawPeakDots(values: FloatArray, peaks: FloatArray, voice: Boolean) {
+internal fun DrawScope.drawPeakDots(values: FloatArray, peaks: FloatArray, voice: Boolean, segments: Int = 10) {
   val columns = Spectrum.BANDS
-  val segments = 10
   val gap = 2.dp.toPx()
   val colW = (size.width - gap * (columns - 1)) / columns
   val segH = (size.height - gap * (segments - 1)) / segments
@@ -375,7 +373,9 @@ internal fun DrawScope.drawName(
   val glyphs = text.uppercase().ifBlank { " " }.map { DOT_FONT[it] ?: DOT_FONT['?']!! }
   val textCols = glyphs.size * 6 - 1
   val rows = 7
-  val pitch = size.height / rows
+  // Dots sized by the height, but at least 24 columns across; centred up and down.
+  val pitch = minOf(size.height / rows, size.width / 24f)
+  val top = (size.height - pitch * rows) / 2
   val visibleCols = (size.width / pitch).toInt().coerceAtLeast(1)
   val scrolls = style == NameStyle.SCROLL || textCols > visibleCols
   val loop = textCols + 8 // gap before the name comes round again
@@ -400,7 +400,7 @@ internal fun DrawScope.drawName(
         else -> NAME_IDLE
       }
       val x = vc * pitch + (pitch - dot) / 2
-      val y = row * pitch + (pitch - dot) / 2
+      val y = top + row * pitch + (pitch - dot) / 2
       drawRoundRect(color, Offset(x, y), Size(dot, dot), CornerRadius(dot * 0.3f))
     }
   }

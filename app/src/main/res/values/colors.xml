@@ -7,4 +7,6 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- Launch screen: warm walnut, like the golden vintage player. -->
+    <color name="splash_bg">#FF241911</color>
 </resources>

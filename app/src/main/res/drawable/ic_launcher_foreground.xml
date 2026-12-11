@@ -1,8 +1,51 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/storiq_icon_1796383351142"
-        android:gravity="center" />
-</layer-list>
+<!--
+  StorIQ mark: a ring gauge (storage, about three-quarters full, with a gold tip) around three
+  equaliser bars (sound). Drawn inside the 66 dp safe zone of the 108 dp adaptive icon.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="1.12"
+        android:scaleY="1.12">
+    <!-- Gauge track: 270 degrees, open at the bottom. -->
+    <path
+        android:pathData="M38.44,69.56 A22,22 0 1,1 69.56,69.56"
+        android:strokeWidth="6"
+        android:strokeColor="#40FFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Filled part of the gauge. -->
+    <path
+        android:pathData="M38.44,69.56 A22,22 0 0,1 66.62,35.98"
+        android:strokeWidth="6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Gold tip. -->
+    <path
+        android:pathData="M66.62,35.98 A22,22 0 0,1 73.94,44.70"
+        android:strokeWidth="6"
+        android:strokeColor="#FFE0B25A"
+        android:strokeLineCap="round" />
+    <!-- Equaliser bars. -->
+    <path
+        android:pathData="M47,60.5 L47,53.5"
+        android:strokeWidth="5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M54,60.5 L54,45.5"
+        android:strokeWidth="5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M61,60.5 L61,50.5"
+        android:strokeWidth="5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    </group>
+</vector>

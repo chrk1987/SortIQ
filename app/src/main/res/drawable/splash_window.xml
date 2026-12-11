@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launch screen on Android 8-11: walnut background with the mark in the middle. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_bg" />
+    <item
+        android:width="160dp"
+        android:height="160dp"
+        android:drawable="@drawable/splash_icon"
+        android:gravity="center" />
+</layer-list>

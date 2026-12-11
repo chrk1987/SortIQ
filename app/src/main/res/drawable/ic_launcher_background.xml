@@ -1,2 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<color xmlns:android="http://schemas.android.com/apk/res/android">#5E35B1</color>
+<!-- StorIQ icon background: deep indigo to violet. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:endColor="#7B3FE4"
+        android:startColor="#3726B0"
+        android:type="linear" />
+</shape>

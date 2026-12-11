@@ -229,6 +229,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
   remember { LedPrefs.init(context) }
   var visual by rememberSaveable { mutableStateOf(LedPrefs.defaultMode.value) }
   var showDisplaySettings by remember { mutableStateOf(false) }
+  var fullLed by rememberSaveable { mutableStateOf(false) }
   val current = queue.getOrNull(ui.index)
   val p = controller
 
@@ -285,6 +286,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
         LedVisualizer(
           mode = visual,
           playing = ui.isPlaying,
+          onFullScreen = { fullLed = true },
           modifier = Modifier.fillMaxWidth().height(74.dp).combinedClickable(
             onClick = { visual = LedPrefs.next(visual) },
             onLongClick = { showDisplaySettings = true },
@@ -392,6 +394,12 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
           LedVisualizer(mode = m, playing = ui.isPlaying, modifier = Modifier.fillMaxWidth().height(74.dp))
         }
       }
+    }
+    if (fullLed) {
+      FullScreenLed(
+        visual, onModeChange = { visual = it },
+        title = ui.title.ifBlank { current?.songTitle.orEmpty() }, artist = current?.songArtist.orEmpty(), ui = ui, player = p
+      ) { fullLed = false }
     }
     if (fullLyrics) {
       FullScreenLyrics(
@@ -564,7 +572,16 @@ private fun MiniPlayerContent(onOpen: () -> Unit) {
  * falling peak markers. Colours follow the sound type: green→amber→red for music, cyan for voice.
  */
 @Composable
-private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier, compact: Boolean = false) {
+private fun LedVisualizer(
+  mode: VisualMode,
+  playing: Boolean,
+  modifier: Modifier,
+  compact: Boolean = false,
+  /** Full-screen size: more LED segments, bigger labels. */
+  big: Boolean = false,
+  /** Shows a small full-screen button in the corner when set. */
+  onFullScreen: (() -> Unit)? = null
+) {
   val anim = remember { LedMotion() }
   // Redraw on every screen frame: rise instantly with the music, fall at a steady speed.
   var tick by remember { mutableLongStateOf(0L) }
@@ -593,13 +610,20 @@ private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier
   }
   Surface(color = com.storiq.app.ui.theme.Vintage.Panel, shape = RoundedCornerShape(12.dp), modifier = modifier) {
     Box(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
+      if (onFullScreen != null) {
+        Icon(
+          Icons.Default.Fullscreen, contentDescription = "Full-screen display",
+          tint = com.storiq.app.ui.theme.Vintage.PanelText,
+          modifier = Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp).size(20.dp).clickable(onClick = onFullScreen)
+        )
+      }
       when (mode) {
         VisualMode.SPECTRUM -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) {
           tick
-          drawBars(shown, peaks, voice, segments = 10, columns = Spectrum.BANDS, showPeaks = true)
+          drawBars(shown, peaks, voice, segments = if (big) 24 else 10, columns = Spectrum.BANDS, showPeaks = true)
         }
-        VisualMode.MIRROR -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawMirror(shown, peaks, voice) }
-        VisualMode.PEAKS -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawPeakDots(shown, peaks, voice) }
+        VisualMode.MIRROR -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawMirror(shown, peaks, voice, half = if (big) 12 else 5) }
+        VisualMode.PEAKS -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawPeakDots(shown, peaks, voice, segments = if (big) 24 else 10) }
         VisualMode.SCOPE -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawScope(anim.wave, anim.scopeGain) }
         VisualMode.EYE -> Row(Modifier.fillMaxSize().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
           listOf("L", "R").forEachIndexed { i, ch ->
@@ -618,7 +642,7 @@ private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier
           listOf("L", "R").forEach { ch ->
             Row(verticalAlignment = Alignment.CenterVertically) {
               Text(ch, fontSize = 10.sp, color = com.storiq.app.ui.theme.Vintage.PanelText, modifier = Modifier.width(14.dp))
-              Canvas(Modifier.weight(1f).height(12.dp)) { tick; drawMeter(meter[if (ch == "L") 0 else 1], voice) }
+              Canvas(Modifier.weight(1f).height(if (big) 36.dp else 12.dp)) { tick; drawMeter(meter[if (ch == "L") 0 else 1], voice) }
             }
           }
         }
@@ -636,7 +660,11 @@ private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier
           Spacer(Modifier.width(5.dp))
           Text(if (!playing) "Paused" else s.kind.label, fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelText, fontWeight = FontWeight.SemiBold)
         }
-        Text("${mode.label} · tap to change · hold for settings", fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim, modifier = Modifier.align(Alignment.TopEnd))
+        Text(
+          "${mode.label} · tap to change · hold for settings",
+          fontSize = if (big) 11.sp else 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim,
+          modifier = Modifier.align(Alignment.TopEnd).padding(end = if (onFullScreen != null) 22.dp else 0.dp)
+        )
       }
     }
   }
@@ -1049,6 +1077,71 @@ private fun LyricsView(
   }
 }
 
+/** Close button with the song title and artist, for the full-screen views. */
+@Composable
+private fun FullScreenHeader(title: String, artist: String, onClose: () -> Unit) {
+  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    IconButton(onClick = onClose) { Icon(Icons.Default.FullscreenExit, contentDescription = "Close full screen") }
+    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+      Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
+      if (artist.isNotBlank()) Text(artist, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Spacer(Modifier.width(48.dp))
+  }
+}
+
+/** Progress, time and previous / play-pause / next, for the full-screen views. */
+@Composable
+private fun FullScreenControls(ui: PlayerUiState, player: Player?) {
+  Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    val fraction = if (ui.duration > 0) (ui.position.toFloat() / ui.duration).coerceIn(0f, 1f) else 0f
+    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(3.dp), drawStopIndicator = {})
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+      Text(Formatters.duration(ui.position).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Spacer(Modifier.weight(1f))
+      Text(Formatters.duration(ui.duration).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+      IconButton(onClick = { player?.seekToPrevious() }) { Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(30.dp)) }
+      FilledIconButton(onClick = { player?.let { if (it.isPlaying) it.pause() else it.play() } }, modifier = Modifier.size(56.dp)) {
+        Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (ui.isPlaying) "Pause" else "Play", modifier = Modifier.size(32.dp))
+      }
+      IconButton(onClick = { player?.seekToNext() }, enabled = ui.hasNext) { Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(30.dp)) }
+    }
+  }
+}
+
+/**
+ * The LED display filling the screen (turn the phone sideways for a wide one). Tap it to change
+ * the display, like the small one. The screen stays on while it is open.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun FullScreenLed(
+  mode: VisualMode, onModeChange: (VisualMode) -> Unit,
+  title: String, artist: String, ui: PlayerUiState, player: Player?, onClose: () -> Unit
+) {
+  val view = androidx.compose.ui.platform.LocalView.current
+  DisposableEffect(Unit) {
+    view.keepScreenOn = true
+    onDispose { view.keepScreenOn = false }
+  }
+  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Surface(Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
+      Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        FullScreenHeader(title, artist, onClose)
+        Spacer(Modifier.height(8.dp))
+        LedVisualizer(
+          mode = mode, playing = ui.isPlaying, big = true,
+          modifier = Modifier.fillMaxWidth().weight(1f).clickable { onModeChange(LedPrefs.next(mode)) }
+        )
+        Spacer(Modifier.height(10.dp))
+        FullScreenControls(ui, player)
+      }
+    }
+  }
+}
+
 /**
  * Lyrics filling the whole screen, big and centred, following the song (tap a line to jump to
  * it). The screen stays on while it is open. Play/pause, previous/next and the time are at the bottom.
@@ -1066,30 +1159,10 @@ private fun FullScreenLyrics(lyrics: Lyrics?, title: String, artist: String, ui:
       Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
       horizontalAlignment = Alignment.CenterHorizontally
     ) {
-      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onClose) { Icon(Icons.Default.FullscreenExit, contentDescription = "Close full-screen lyrics") }
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-          Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
-          if (artist.isNotBlank()) Text(artist, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(48.dp))
-      }
+      FullScreenHeader(title, artist, onClose)
       LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().weight(1f), large = true) { ms -> player?.seekTo(ms) }
       Spacer(Modifier.height(8.dp))
-      val fraction = if (ui.duration > 0) (ui.position.toFloat() / ui.duration).coerceIn(0f, 1f) else 0f
-      LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(3.dp), drawStopIndicator = {})
-      Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        Text(Formatters.duration(ui.position).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.weight(1f))
-        Text(Formatters.duration(ui.duration).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-      }
-      Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { player?.seekToPrevious() }) { Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(30.dp)) }
-        FilledIconButton(onClick = { player?.let { if (it.isPlaying) it.pause() else it.play() } }, modifier = Modifier.size(56.dp)) {
-          Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (ui.isPlaying) "Pause" else "Play", modifier = Modifier.size(32.dp))
-        }
-        IconButton(onClick = { player?.seekToNext() }, enabled = ui.hasNext) { Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(30.dp)) }
-      }
+      FullScreenControls(ui, player)
     }
     }
   }

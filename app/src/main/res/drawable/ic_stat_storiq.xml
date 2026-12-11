@@ -1,11 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Status-bar icon: a broom-like sweep over a storage card (single colour, as Android requires). -->
+<!-- Status-bar icon: the StorIQ ring gauge with equaliser bars (single colour, as Android requires). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M19.36,2.72l1.42,1.42 -5.72,5.72c1.07,1.54 1.22,3.39 0.32,4.59L9.06,8.12c1.2,-0.9 3.05,-0.75 4.59,0.32l5.71,-5.72zM5.93,17.57c-2.01,-2.01 -3.24,-4.41 -3.58,-6.65l4.88,-2.09 7.44,7.44 -2.09,4.88c-2.24,-0.34 -4.64,-1.57 -6.65,-3.58z" />
+    android:viewportWidth="56"
+    android:viewportHeight="56">
+    <group
+        android:translateX="-26"
+        android:translateY="-26">
+        <path
+            android:pathData="M38.44,69.56 A22,22 0 1,1 69.56,69.56"
+            android:strokeWidth="6"
+            android:strokeAlpha="0.45"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M38.44,69.56 A22,22 0 0,1 73.94,44.70"
+            android:strokeWidth="6"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M47,60.5 L47,53.5 M54,60.5 L54,45.5 M61,60.5 L61,50.5"
+            android:strokeWidth="5"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round" />
+    </group>
 </vector>
