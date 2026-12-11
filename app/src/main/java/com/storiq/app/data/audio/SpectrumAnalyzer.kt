@@ -13,9 +13,14 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** One analysed slice of audio for the LED visualiser. Values are 0..1; [rmsDb] is the level in dBFS. */
-class Spectrum(val bands: FloatArray, val left: Float, val right: Float, val kind: SoundKind, val rmsDb: Float = -100f) {
+class Spectrum(
+  val bands: FloatArray, val left: Float, val right: Float, val kind: SoundKind, val rmsDb: Float = -100f,
+  /** The sound wave itself (mono, -1..1), [WAVE] points across ~12 ms: for the oscilloscope. */
+  val wave: FloatArray = FloatArray(WAVE)
+) {
   companion object {
     const val BANDS = 16
+    const val WAVE = 128
     val EMPTY = Spectrum(FloatArray(BANDS), 0f, 0f, SoundKind.QUIET)
   }
 }
@@ -93,6 +98,9 @@ class SpectrumAnalyzer(private val listener: Listener) : TeeAudioProcessor.Audio
   }
 
   private fun analyze() {
+    // The middle half of the window, before it is windowed for the FFT.
+    val step = (N / 2) / Spectrum.WAVE
+    val wave = FloatArray(Spectrum.WAVE) { j -> history[(writeIdx + N / 4 + j * step) and (N - 1)] }
     for (i in 0 until N) {
       re[i] = history[(writeIdx + i) and (N - 1)] * hann[i]
       im[i] = 0f
@@ -142,7 +150,8 @@ class SpectrumAnalyzer(private val listener: Listener) : TeeAudioProcessor.Audio
       toMeter(sqrt(hopL / HOP).toFloat()),
       toMeter(sqrt(hopR / HOP).toFloat()),
       kind,
-      20 * log10(rms + 1e-9f)
+      20 * log10(rms + 1e-9f),
+      wave
     )
     // Time stamp the middle of the analysed window.
     val us = ((samples - N / 2).coerceAtLeast(0L) * 1_000_000L) / sampleRate

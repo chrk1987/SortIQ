@@ -261,6 +261,8 @@ fun SettingsScreen(
 
             WeeklyReminderRow()
 
+            GoldenPlayerRow()
+
             SettingsItem(
               icon = Icons.Default.FolderOpen,
               title = "Downloads scanning",
@@ -490,6 +492,29 @@ fun SettingsItem(
 
 private fun String.capitalize(): String =
   replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+
+/** "Golden vintage player" switch: on by default; off brings back the earlier player look. */
+@Composable
+private fun GoldenPlayerRow() {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  androidx.compose.runtime.remember { com.storiq.app.ui.theme.PlayerLook.init(context) }
+  val on by com.storiq.app.ui.theme.PlayerLook.vintage.collectAsState()
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { com.storiq.app.ui.theme.PlayerLook.setVintage(context, !on) }
+      .padding(horizontal = 14.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Icon(Icons.Default.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+    Spacer(modifier = Modifier.width(12.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text("Golden vintage player", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+      Text("Walnut and brass, like an old hi-fi amplifier. Turn off for the earlier look.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    com.storiq.app.ui.components.AppSwitch(checked = on, onCheckedChange = { com.storiq.app.ui.theme.PlayerLook.setVintage(context, it) })
+  }
+}
 
 /** "Weekly cleanup reminder" switch; asks for notification permission when turned on (Android 13+). */
 @Composable

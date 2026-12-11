@@ -1,5 +1,6 @@
 package com.storiq.app.ui.screens
 
+import androidx.compose.foundation.combinedClickable
 import android.Manifest
 import android.graphics.Bitmap
 import android.widget.Toast
@@ -148,7 +149,6 @@ private enum class SleepOption(val label: String, val minutes: Int) {
   OFF("Off", 0), M15("15 min", 15), M30("30 min", 30), M45("45 min", 45), M60("1 hour", 60), END("End of song", -1)
 }
 
-private enum class VisualMode(val label: String) { SPECTRUM("Spectrum"), METER("L / R meter"), ANALOG("Analog VU"), OFF("Off") }
 
 private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
@@ -208,7 +208,7 @@ private fun SwipeToSkip(player: Player?, content: @Composable () -> Unit) {
 @Composable
 fun AudioPlayerScreen(onDismiss: () -> Unit) = com.storiq.app.ui.theme.VintageTheme { AudioPlayerContent(onDismiss) }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun AudioPlayerContent(onDismiss: () -> Unit) {
   val context = LocalContext.current
@@ -226,7 +226,9 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
   var showQueue by remember { mutableStateOf(false) }
   var showHearing by remember { mutableStateOf(false) }
   var scrubbing by remember { mutableStateOf<Float?>(null) }
-  var visual by rememberSaveable { mutableStateOf(VisualMode.SPECTRUM) }
+  remember { LedPrefs.init(context) }
+  var visual by rememberSaveable { mutableStateOf(LedPrefs.defaultMode.value) }
+  var showDisplaySettings by remember { mutableStateOf(false) }
   val current = queue.getOrNull(ui.index)
   val p = controller
 
@@ -283,9 +285,11 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
         LedVisualizer(
           mode = visual,
           playing = ui.isPlaying,
-          modifier = Modifier.fillMaxWidth().height(74.dp).clickable {
-            visual = VisualMode.entries[(visual.ordinal + 1) % VisualMode.entries.size]
-          }
+          modifier = Modifier.fillMaxWidth().height(74.dp).combinedClickable(
+            onClick = { visual = LedPrefs.next(visual) },
+            onLongClick = { showDisplaySettings = true },
+            onLongClickLabel = "Display settings"
+          )
         )
 
         Spacer(Modifier.height(6.dp))
@@ -380,6 +384,13 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
       ModalBottomSheet(onDismissRequest = { showEq = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         val fx = AudioHub.effects
         if (fx != null) EqualizerPanel(fx) else Text("Start playing to use the equalizer.", fontSize = 12.sp, modifier = Modifier.padding(20.dp))
+      }
+    }
+    if (showDisplaySettings) {
+      ModalBottomSheet(onDismissRequest = { showDisplaySettings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        DisplaySettings(current = visual, onShow = { visual = it }) { m ->
+          LedVisualizer(mode = m, playing = ui.isPlaying, modifier = Modifier.fillMaxWidth().height(74.dp))
+        }
       }
     }
     if (fullLyrics) {
@@ -511,7 +522,11 @@ private fun MiniPlayerContent(onOpen: () -> Unit) {
   val ui = rememberPlayerUi(controller)
   if (controller == null || ui.count == 0) return
   val current = queue.getOrNull(ui.index)
-  Surface(color = com.storiq.app.ui.theme.Vintage.Walnut, contentColor = com.storiq.app.ui.theme.Vintage.Cream) {
+  Surface(
+    color = if (com.storiq.app.ui.theme.Vintage.on) com.storiq.app.ui.theme.Vintage.Walnut else MaterialTheme.colorScheme.secondaryContainer,
+    contentColor = if (com.storiq.app.ui.theme.Vintage.on) com.storiq.app.ui.theme.Vintage.Cream else MaterialTheme.colorScheme.onSecondaryContainer,
+    tonalElevation = if (com.storiq.app.ui.theme.Vintage.on) 0.dp else 3.dp
+  ) {
     Column {
       LinearProgressIndicator(
         progress = { if (ui.duration > 0) (ui.position.toFloat() / ui.duration).coerceIn(0f, 1f) else 0f },
@@ -569,6 +584,8 @@ private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier
   val meter = anim.meter
   val voice = anim.kind == SoundKind.VOICE
   val s = anim
+  val name by LedPrefs.name.collectAsStateWithLifecycle()
+  val nameStyle by LedPrefs.style.collectAsStateWithLifecycle()
 
   if (compact) {
     Canvas(modifier) { tick; drawBars(shown, peaks, voice, segments = 6, columns = 5, showPeaks = false) }
@@ -580,6 +597,22 @@ private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier
         VisualMode.SPECTRUM -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) {
           tick
           drawBars(shown, peaks, voice, segments = 10, columns = Spectrum.BANDS, showPeaks = true)
+        }
+        VisualMode.MIRROR -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawMirror(shown, peaks, voice) }
+        VisualMode.PEAKS -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawPeakDots(shown, peaks, voice) }
+        VisualMode.SCOPE -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawScope(anim.wave, anim.scopeGain) }
+        VisualMode.EYE -> Row(Modifier.fillMaxSize().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+          listOf("L", "R").forEachIndexed { i, ch ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text(ch, fontSize = 10.sp, color = com.storiq.app.ui.theme.Vintage.PanelText)
+              Spacer(Modifier.width(6.dp))
+              Canvas(Modifier.fillMaxHeight().aspectRatio(1f)) { tick; drawMagicEye(meter[i], ch) }
+            }
+          }
+        }
+        VisualMode.NAME -> Canvas(Modifier.fillMaxSize().padding(top = 17.dp)) {
+          tick
+          drawName(name, nameStyle, shown, maxOf(meter[0], meter[1]), tick / 1e9f, playing)
         }
         VisualMode.METER -> Column(Modifier.fillMaxSize().padding(top = 16.dp), verticalArrangement = Arrangement.SpaceEvenly) {
           listOf("L", "R").forEach { ch ->
@@ -599,11 +632,11 @@ private fun LedVisualizer(mode: VisualMode, playing: Boolean, modifier: Modifier
       }
       if (mode != VisualMode.OFF) {
         Row(Modifier.align(Alignment.TopStart), verticalAlignment = Alignment.CenterVertically) {
-          Box(Modifier.size(6.dp).clip(CircleShape).background(if (!playing) Color(0xFF5A4A36) else if (voice) LED_VOICE else LED_GREEN))
+          Box(Modifier.size(6.dp).clip(CircleShape).background(if (!playing) com.storiq.app.ui.theme.Vintage.pick(Color(0xFF5A4A36), Color(0xFF55555E)) else if (voice) LED_VOICE else LED_GREEN))
           Spacer(Modifier.width(5.dp))
           Text(if (!playing) "Paused" else s.kind.label, fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelText, fontWeight = FontWeight.SemiBold)
         }
-        Text("${mode.label} · tap to change", fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim, modifier = Modifier.align(Alignment.TopEnd))
+        Text("${mode.label} · tap to change · hold for settings", fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim, modifier = Modifier.align(Alignment.TopEnd))
       }
     }
   }
@@ -617,6 +650,9 @@ private class LedMotion {
   val meter = FloatArray(2)
   val needles = floatArrayOf(VU_REST, VU_REST)
   val vuPeak = FloatArray(2)
+  /** Oscilloscope trace (eased between frames) and its auto gain. */
+  val wave = FloatArray(Spectrum.WAVE)
+  var scopeGain = 4f
   var kind by mutableStateOf(SoundKind.QUIET)
 
   /** Advances by [dt] seconds toward [s]; false once everything has settled at zero. */
@@ -641,6 +677,15 @@ private class LedMotion {
       vuPeak[i] = if (target > 2f) 0.5f else maxOf(0f, vuPeak[i] - dt)
       if (kotlin.math.abs(needles[i] - target) > 0.05f || vuPeak[i] > 0f) moving = true
     }
+    var peak = 0f
+    for (i in wave.indices) {
+      wave[i] += (s.wave[i] - wave[i]) * 0.6f
+      peak = maxOf(peak, kotlin.math.abs(wave[i]))
+      if (kotlin.math.abs(wave[i]) > 0.002f) moving = true
+    }
+    // Quiet songs still fill the screen; loud ones aren't clipped. Gain changes slowly.
+    val wanted = (0.8f / peak.coerceAtLeast(0.05f)).coerceIn(1f, 16f)
+    scopeGain += (wanted - scopeGain) * (1f - kotlin.math.exp(-dt / 0.5f))
     if (s.kind != kind) kind = s.kind
     return moving
   }
@@ -657,9 +702,9 @@ private val LED_AMBER = Color(0xFFFFB300)
 private val LED_RED = Color(0xFFFF3B30)
 private val LED_VOICE = Color(0xFF40C8F4)
 private val LED_VOICE_TOP = Color(0xFF8E7CFF)
-private val LED_OFF = Color(0xFF2A2018)
+internal val LED_OFF: Color get() = com.storiq.app.ui.theme.Vintage.pick(Color(0xFF2A2018), Color(0xFF26262C))
 
-private fun ledColor(frac: Float, voice: Boolean): Color = when {
+internal fun ledColor(frac: Float, voice: Boolean): Color = when {
   voice -> if (frac > 0.75f) LED_VOICE_TOP else LED_VOICE
   frac > 0.8f -> LED_RED
   frac > 0.55f -> LED_AMBER
@@ -1201,17 +1246,17 @@ private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
         val dir = Offset(kotlin.math.sin(rad).toFloat(), -kotlin.math.cos(rad).toFloat())
         val outer = size.minDimension / 2 - 1.dp.toPx()
         val len = if (k % 6 == 0) 5.dp.toPx() else 2.5.dp.toPx()
-        drawLine(Color(0xFF7A6446), center + dir * (outer - len), center + dir * outer, strokeWidth = 1.dp.toPx())
+        drawLine(com.storiq.app.ui.theme.Vintage.pick(Color(0xFF7A6446), Color(0xFF55555F)), center + dir * (outer - len), center + dir * outer, strokeWidth = 1.dp.toPx())
       }
       val ringInset = inset + 6.dp.toPx()
       val ringSize = androidx.compose.ui.geometry.Size(size.width - ringInset * 2, size.height - ringInset * 2)
-      drawArc(Color(0xFF3A2C1E), startAngle = 135f, sweepAngle = 270f, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
+      drawArc(com.storiq.app.ui.theme.Vintage.pick(Color(0xFF3A2C1E), Color(0xFF2E2E36)), startAngle = 135f, sweepAngle = 270f, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
       val sweep = 135f * value / ToneControl.MAX_DB
       drawArc(primary, startAngle = 270f, sweepAngle = sweep, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
       // Knob body with a pointer line.
       val body = size.minDimension / 2 - ringInset - stroke - 3.dp.toPx()
-      drawCircle(Color(0xFF0E0906), radius = body + 1.5.dp.toPx())
-      drawCircle(Brush.radialGradient(listOf(Color(0xFFC9A15A), Color(0xFF5A3F1C)), center = center - Offset(body * 0.25f, body * 0.25f), radius = body * 1.3f), radius = body)
+      drawCircle(com.storiq.app.ui.theme.Vintage.pick(Color(0xFF0E0906), Color(0xFF0A0A0D)), radius = body + 1.5.dp.toPx())
+      drawCircle(Brush.radialGradient(if (com.storiq.app.ui.theme.Vintage.on) listOf(Color(0xFFC9A15A), Color(0xFF5A3F1C)) else listOf(Color(0xFF5A5A66), Color(0xFF24242B)), center = center - Offset(body * 0.25f, body * 0.25f), radius = body * 1.3f), radius = body)
       val a = Math.toRadians(sweep.toDouble())
       val dir = Offset(kotlin.math.sin(a).toFloat(), -kotlin.math.cos(a).toFloat())
       drawLine(Color.White, center + dir * (body * 0.3f), center + dir * (body * 0.85f), strokeWidth = 2.5.dp.toPx(), cap = StrokeCap.Round)
