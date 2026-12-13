@@ -49,6 +49,14 @@ internal enum class VisualMode(val label: String) {
   ANALOG("Analog VU"),
   SCOPE("Oscilloscope"),
   EYE("Magic eye"),
+  RADIAL("Radial"),
+  WATERFALL("Waterfall"),
+  DOTWAVE("LED wave"),
+  CENTER("Centre out"),
+  FLAMES("Flames"),
+  BUBBLES("Pulse dots"),
+  CURVE("Spectrum line"),
+  ARCS("LED arcs"),
   NAME("Name"),
   OFF("Off")
 }
@@ -72,6 +80,8 @@ internal object LedPrefs {
   private val _cycle = MutableStateFlow(VisualMode.entries.toSet())
   val cycle: StateFlow<Set<VisualMode>> = _cycle.asStateFlow()
   const val MAX_NAME = 16
+  /** The displays the first version had, for phones that saved a cycle before "known" existed. */
+  private val FIRST_MODES = setOf("SPECTRUM", "MIRROR", "PEAKS", "METER", "ANALOG", "SCOPE", "EYE", "NAME", "OFF")
 
   fun init(context: Context) {
     if (prefs != null) return
@@ -83,6 +93,14 @@ internal object LedPrefs {
     _cycle.value = p.getStringSet("cycle", null)
       ?.mapNotNull { n -> VisualMode.entries.firstOrNull { it.name == n } }?.toSet()
       ?.takeIf { it.isNotEmpty() } ?: VisualMode.entries.toSet()
+    // Displays added in an update join the tap cycle once, even when it was customised before.
+    val known = p.getStringSet("known", null) ?: FIRST_MODES
+    val added = VisualMode.entries.filter { it.name !in known }
+    if (added.isNotEmpty() && p.contains("cycle")) {
+      _cycle.value = _cycle.value + added
+      p.edit().putStringSet("cycle", _cycle.value.map { it.name }.toSet()).apply()
+    }
+    p.edit().putStringSet("known", VisualMode.entries.map { it.name }.toSet()).apply()
   }
 
   fun setName(v: String) {
@@ -301,6 +319,203 @@ internal fun DrawScope.drawPeakDots(values: FloatArray, peaks: FloatArray, voice
       drawRoundRect(color, top, Size(colW, segH), CornerRadius(1.5.dp.toPx()))
     }
   }
+}
+
+// ============================================================== radial, waterfall, LED wave, centre out
+
+/**
+ * "Radial": LED spokes around a glowing hub, like a sunburst. Bass at the top, treble at the bottom,
+ * mirrored left and right; the hub brightens with the overall level.
+ */
+internal fun DrawScope.drawRadial(values: FloatArray, peaks: FloatArray, level: Float, voice: Boolean, segments: Int) {
+  // An oval that fills the panel: a wide burst on the slim panel, a round one full screen.
+  val c = Offset(size.width / 2, size.height / 2)
+  val rx = size.width / 2 * 0.98f
+  val ry = size.height / 2 * 0.98f
+  val innerFrac = 0.28f
+  val spokes = Spectrum.BANDS * 2
+  val thick = (minOf(rx, ry) * 0.09f).coerceIn(2.dp.toPx(), 5.dp.toPx())
+  for (i in 0 until spokes) {
+    val band = if (i < Spectrum.BANDS) i else spokes - 1 - i
+    val angle = -Math.PI / 2 + 2 * Math.PI * (i + 0.5) / spokes
+    val dx = kotlin.math.cos(angle).toFloat() * rx
+    val dy = kotlin.math.sin(angle).toFloat() * ry
+    val lit = (values[band] * segments).roundToInt()
+    val peakSeg = (peaks[band] * segments).roundToInt()
+    val step = (1f - innerFrac) / segments
+    for (sgm in 0 until segments) {
+      val on = sgm < lit || (sgm == peakSeg - 1 && peakSeg > lit)
+      val f0 = innerFrac + sgm * step + step * 0.2f
+      val f1 = innerFrac + (sgm + 1) * step - step * 0.2f
+      drawLine(
+        if (on) ledColor((sgm + 1f) / segments, voice) else LED_OFF,
+        Offset(c.x + dx * f0, c.y + dy * f0), Offset(c.x + dx * f1, c.y + dy * f1),
+        strokeWidth = thick, cap = StrokeCap.Round
+      )
+    }
+  }
+  // Glowing hub, an oval like the burst, brighter and bigger with the level.
+  val hub = ledColor(0.2f, voice)
+  val hw = rx * innerFrac * 0.8f
+  val hh = ry * innerFrac * 0.8f
+  drawOval(LED_OFF, Offset(c.x - hw, c.y - hh), Size(hw * 2, hh * 2))
+  val g = 0.7f + 0.3f * level.coerceIn(0f, 1f)
+  drawOval(hub.copy(alpha = 0.15f + 0.7f * level.coerceIn(0f, 1f)), Offset(c.x - hw * g, c.y - hh * g), Size(hw * 2 * g, hh * 2 * g))
+}
+
+/**
+ * "Waterfall": the spectrum's recent history scrolling down, newest at the top. Each LED's
+ * brightness is how loud that band was, so the music leaves a moving picture.
+ */
+internal fun DrawScope.drawWaterfall(history: List<FloatArray>, voice: Boolean, rows: Int) {
+  val columns = Spectrum.BANDS
+  val gap = 2.dp.toPx()
+  val colW = (size.width - gap * (columns - 1)) / columns
+  val rowH = (size.height - gap * (rows - 1)) / rows
+  for (r in 0 until rows) {
+    val line = history.getOrNull(history.size - 1 - r)
+    for (col in 0 until columns) {
+      val v = line?.get(col) ?: 0f
+      val color = if (v < 0.06f) LED_OFF else ledColor(v, voice).copy(alpha = (0.25f + v * 0.75f).coerceAtMost(1f))
+      drawRoundRect(color, Offset(col * (colW + gap), r * (rowH + gap)), Size(colW, rowH), CornerRadius(1.5.dp.toPx()))
+    }
+  }
+}
+
+/** "LED wave": the sound wave drawn on a grid of LED dots, like a dot-matrix scope. */
+internal fun DrawScope.drawDotWave(wave: FloatArray, gain: Float, voice: Boolean, columns: Int) {
+  // Square cells: as many rows as fit (odd, so there is a middle line), at least 7.
+  val cellW = size.width / columns
+  val rows = ((size.height / cellW).toInt().let { if (it % 2 == 0) it - 1 else it }).coerceAtLeast(7)
+  val cellH = size.height / rows
+  val r = minOf(cellW, cellH) * 0.36f
+  for (col in 0 until columns) {
+    val v = (wave[col * wave.size / columns] * gain).coerceIn(-1f, 1f)
+    val row = ((1f - v) / 2f * (rows - 1)).roundToInt()
+    val color = ledColor(kotlin.math.abs(v), voice)
+    for (rr in 0 until rows) {
+      val center = Offset(col * cellW + cellW / 2, rr * cellH + cellH / 2)
+      val d = kotlin.math.abs(rr - row)
+      when (d) {
+        0 -> { drawCircle(color.copy(alpha = 0.3f), r * 1.7f, center); drawCircle(color, r, center) }
+        1 -> drawCircle(color.copy(alpha = 0.35f), r, center)
+        else -> drawCircle(LED_OFF, r * 0.8f, center)
+      }
+    }
+  }
+}
+
+/** "Centre out": bass in the middle, treble towards both edges, bars rising from the floor. */
+internal fun DrawScope.drawCenterOut(values: FloatArray, peaks: FloatArray, voice: Boolean, segments: Int) {
+  val columns = Spectrum.BANDS * 2
+  val gap = 2.dp.toPx()
+  val colW = (size.width - gap * (columns - 1)) / columns
+  val segH = (size.height - gap * (segments - 1)) / segments
+  for (col in 0 until columns) {
+    val band = if (col < Spectrum.BANDS) Spectrum.BANDS - 1 - col else col - Spectrum.BANDS
+    val lit = (values[band] * segments).roundToInt()
+    val peakSeg = (peaks[band] * segments).roundToInt().coerceIn(0, segments)
+    for (sgm in 0 until segments) {
+      val on = sgm < lit || (sgm == peakSeg - 1 && peakSeg > lit)
+      drawRoundRect(
+        if (on) ledColor((sgm + 1f) / segments, voice) else LED_OFF,
+        Offset(col * (colW + gap), size.height - (sgm + 1) * segH - sgm * gap), Size(colW, segH), CornerRadius(1.5.dp.toPx())
+      )
+    }
+  }
+}
+
+private val FLAME_HOT = Color(0xFFFFE27A)
+private val FLAME_MID = Color(0xFFFF8A1F)
+private val FLAME_TOP = Color(0xFFE5321E)
+
+/** "Flames": bars that burn yellow at the base, orange in the middle and red at the tips. */
+internal fun DrawScope.drawFlames(values: FloatArray, peaks: FloatArray, segments: Int) {
+  val columns = Spectrum.BANDS
+  val gap = 2.dp.toPx()
+  val colW = (size.width - gap * (columns - 1)) / columns
+  val segH = (size.height - gap * (segments - 1)) / segments
+  for (col in 0 until columns) {
+    val lit = (values[col] * segments).roundToInt()
+    val peakSeg = (peaks[col] * segments).roundToInt().coerceIn(0, segments)
+    for (sgm in 0 until segments) {
+      val f = (sgm + 1f) / segments
+      val flame = when { f > 0.7f -> FLAME_TOP; f > 0.4f -> FLAME_MID; else -> FLAME_HOT }
+      val color = when {
+        sgm < lit -> flame.copy(alpha = if (sgm == lit - 1) 0.75f else 1f) // the tip flickers softer
+        sgm == peakSeg - 1 && peakSeg > lit -> FLAME_MID.copy(alpha = 0.45f) // a spark above
+        else -> LED_OFF
+      }
+      drawRoundRect(color, Offset(col * (colW + gap), size.height - (sgm + 1) * segH - sgm * gap), Size(colW, segH), CornerRadius(1.5.dp.toPx()))
+    }
+  }
+}
+
+/** "Pulse dots": one LED circle per band that swells with it; a thin ring marks the recent peak. */
+internal fun DrawScope.drawBubbles(values: FloatArray, peaks: FloatArray, voice: Boolean) {
+  // One row on a wide panel; a 4 × 4 grid (bass top-left) when the panel is tall.
+  val grid = size.height > size.width
+  val perRow = if (grid) 4 else Spectrum.BANDS
+  val rows = Spectrum.BANDS / perRow
+  val cellW = size.width / perRow
+  val cellH = size.height / rows
+  val maxR = minOf(cellW, cellH) / 2 * 0.9f
+  for (col in 0 until Spectrum.BANDS) {
+    val center = Offset((col % perRow) * cellW + cellW / 2, (col / perRow) * cellH + cellH / 2)
+    val v = values[col].coerceIn(0f, 1f)
+    drawCircle(LED_OFF, maxR * 0.3f, center)
+    if (v > 0.03f) {
+      val color = ledColor(v, voice)
+      drawCircle(color.copy(alpha = 0.25f), maxR * (0.3f + 0.7f * v) * 1.25f, center)
+      drawCircle(color, maxR * (0.3f + 0.7f * v), center)
+    }
+    val p = peaks[col].coerceIn(0f, 1f)
+    if (p > v + 0.05f) drawCircle(ledColor(p, voice).copy(alpha = 0.6f), maxR * (0.3f + 0.7f * p), center, style = Stroke(1.2.dp.toPx()))
+  }
+}
+
+/** "Spectrum line": a smooth glowing curve over the bands with a soft fill, like a studio analyser. */
+internal fun DrawScope.drawCurve(values: FloatArray, peaks: FloatArray, voice: Boolean) {
+  val n = Spectrum.BANDS
+  val pts = (0 until n).map { i -> Offset(size.width * i / (n - 1), size.height * (1f - values[i].coerceIn(0f, 1f) * 0.94f)) }
+  val line = Path().apply {
+    moveTo(pts[0].x, pts[0].y)
+    for (i in 1 until n) {
+      val mid = Offset((pts[i - 1].x + pts[i].x) / 2, (pts[i - 1].y + pts[i].y) / 2)
+      quadraticTo(pts[i - 1].x, pts[i - 1].y, mid.x, mid.y)
+    }
+    lineTo(pts[n - 1].x, pts[n - 1].y)
+  }
+  val fill = Path().apply { addPath(line); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
+  val colors = if (voice) listOf(LED_VOICE_TOP_C, LED_VOICE_C) else listOf(LED_RED_C, LED_AMBER_C, LED_GREEN_C)
+  // Faint grid, the fill, a glow, then the line itself.
+  for (k in 1 until 4) drawLine(LED_OFF, Offset(0f, size.height * k / 4), Offset(size.width, size.height * k / 4), strokeWidth = 1f)
+  drawPath(fill, Brush.verticalGradient(colors.map { it.copy(alpha = 0.28f) }))
+  drawPath(line, Brush.verticalGradient(colors), style = Stroke(5.dp.toPx(), cap = StrokeCap.Round), alpha = 0.25f)
+  drawPath(line, Brush.verticalGradient(colors), style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+  for (i in 0 until n) {
+    val y = size.height * (1f - peaks[i].coerceIn(0f, 1f) * 0.94f)
+    if (peaks[i] > values[i] + 0.04f) drawCircle(ledColor(peaks[i], voice), 2.dp.toPx(), Offset(pts[i].x, y))
+  }
+}
+
+/** "LED arcs": a half-circle of LEDs per channel, like the level ring on an amplifier. [level] is 0..1. */
+internal fun DrawScope.drawArc(level: Float, voice: Boolean) {
+  val segments = 18
+  val c = Offset(size.width / 2, size.height * 0.92f)
+  val r = minOf(size.width / 2, size.height * 0.92f) * 0.9f
+  val thick = r * 0.22f
+  val lit = (level.coerceIn(0f, 1f) * segments).roundToInt()
+  val sweep = 180f / segments
+  for (sgm in 0 until segments) {
+    val start = 180f + sgm * sweep + sweep * 0.12f
+    drawArc(
+      if (sgm < lit) ledColor((sgm + 1f) / segments, voice) else LED_OFF,
+      start, sweep * 0.76f, useCenter = false,
+      topLeft = Offset(c.x - r, c.y - r), size = Size(r * 2, r * 2), style = Stroke(thick)
+    )
+  }
+  drawCircle(if (lit > 0) ledColor(lit.toFloat() / segments, voice) else LED_OFF, thick * 0.35f, c)
 }
 
 // ============================================================== oscilloscope

@@ -526,12 +526,12 @@ fun rememberNoiseBoostToggle(): () -> Unit {
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun RowScope.ToolIcon(icon: ImageVector, name: String, description: String = name, selected: Boolean = false, onClick: () -> Unit) {
+private fun ToolIcon(icon: ImageVector, name: String, description: String = name, selected: Boolean = false, onClick: () -> Unit) {
   val context = LocalContext.current
   val haptic = LocalHapticFeedback.current
   val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
   Column(
-    Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+    Modifier.width(68.dp).clip(RoundedCornerShape(10.dp))
       .combinedClickable(
         onClick = onClick, onClickLabel = description,
         onLongClick = {
@@ -558,8 +558,8 @@ private fun RowScope.ToolIcon(icon: ImageVector, name: String, description: Stri
 }
 
 /**
- * The player's extra tools as a grid of icons with their names, six to a row so the columns line
- * up. The name carries the setting ("Sleep 12m"); long-press any tool for a fuller description.
+ * The player's extra tools in one row along the bottom: swipe sideways for more. Each icon has its
+ * name underneath, which carries the setting ("Sleep 12m"); long-press any tool for a fuller description.
  */
 @Composable
 private fun PlayerTools(
@@ -587,8 +587,10 @@ private fun PlayerTools(
   }
   val level = hearing.levelDb
   val dose = (hearing.dose * 100).roundToInt()
-  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Row(Modifier.fillMaxWidth()) {
+  val scroll = rememberScrollState()
+  val edge = MaterialTheme.colorScheme.background
+  Box(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 2.dp)) {
       ToolIcon(Icons.Default.Speed, "Speed $speedText", "Playback speed $speedText. Tap to change", selected = speed != 1f, onClick = onSpeed)
       ToolIcon(
         Icons.Default.Lyrics, "Lyrics",
@@ -622,8 +624,6 @@ private fun PlayerTools(
         },
         selected = ambient, onClick = toggleNoise
       )
-    }
-    Row(Modifier.fillMaxWidth()) {
       ToolIcon(
         Icons.Default.Waves, if (fade > 0) "Fade ${fade}s" else "Fade",
         if (fade > 0) "Fade between songs: $fade s. Tap to change" else "Fade between songs: off. Tap to turn on", selected = fade > 0
@@ -631,13 +631,11 @@ private fun PlayerTools(
         val c = AudioHub.FADE_CHOICES
         AudioHub.setFade(context, c[(c.indexOf(fade).coerceAtLeast(0) + 1) % c.size])
       }
-      Box(Modifier.weight(1f)) {
-        Row {
-          ToolIcon(
-            Icons.Default.Bedtime, if (sleepText != null) "Sleep $sleepText" else "Sleep",
-            if (sleepText != null) "Sleep timer: stops in $sleepText" else "Sleep timer", selected = sleepAt != 0L
-          ) { sleepMenu = true }
-        }
+      Box {
+        ToolIcon(
+          Icons.Default.Bedtime, if (sleepText != null) "Sleep $sleepText" else "Sleep",
+          if (sleepText != null) "Sleep timer: stops in $sleepText" else "Sleep timer", selected = sleepAt != 0L
+        ) { sleepMenu = true }
         DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
           Text(
             "The music fades out gently before it stops",
@@ -664,11 +662,17 @@ private fun PlayerTools(
       if (current != null) {
         ToolIcon(Icons.Default.Share, "Share", "Share this song") { shareFile(context, current) }
         ToolIcon(Icons.AutoMirrored.Filled.OpenInNew, "Open with", "Open with another app") { openWith(context, current) }
-      } else {
-        Spacer(Modifier.weight(2f))
       }
-      Spacer(Modifier.weight(1f))
     }
+    // Soft edges show there is more to swipe to on that side.
+    if (scroll.canScrollBackward) Box(
+      Modifier.matchParentSize().wrapContentWidth(Alignment.Start).width(28.dp)
+        .background(Brush.horizontalGradient(listOf(edge, Color.Transparent)))
+    )
+    if (scroll.canScrollForward) Box(
+      Modifier.matchParentSize().wrapContentWidth(Alignment.End).width(28.dp)
+        .background(Brush.horizontalGradient(listOf(Color.Transparent, edge)))
+    )
   }
 }
 
@@ -792,13 +796,29 @@ private fun LedVisualizer(
         VisualMode.MIRROR -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawMirror(shown, peaks, voice, half = if (big) 12 else 5) }
         VisualMode.PEAKS -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawPeakDots(shown, peaks, voice, segments = if (big) 24 else 10) }
         VisualMode.SCOPE -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawScope(anim.wave, anim.scopeGain) }
-        VisualMode.EYE -> Row(Modifier.fillMaxSize().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-          listOf("L", "R").forEachIndexed { i, ch ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Text(ch, fontSize = 10.sp, color = com.storiq.app.ui.theme.Vintage.PanelText)
-              Spacer(Modifier.width(6.dp))
-              Canvas(Modifier.fillMaxHeight().aspectRatio(1f)) { tick; drawMagicEye(meter[i], ch) }
-            }
+        VisualMode.EYE -> StereoPair(Modifier.fillMaxSize().padding(top = 12.dp)) { i, ch, _ ->
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(ch, fontSize = 10.sp, color = com.storiq.app.ui.theme.Vintage.PanelText)
+            Spacer(Modifier.width(6.dp))
+            Canvas(Modifier.padding(4.dp).aspectRatio(1f)) { tick; drawMagicEye(meter[i], ch) }
+          }
+        }
+        VisualMode.RADIAL -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) {
+          tick; drawRadial(shown, peaks, maxOf(meter[0], meter[1]), voice, segments = if (big) 12 else 5)
+        }
+        VisualMode.WATERFALL -> Canvas(Modifier.fillMaxSize().padding(top = 18.dp)) { tick; drawWaterfall(anim.history, voice, rows = if (big) 30 else 9) }
+        VisualMode.DOTWAVE -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) {
+          tick; drawDotWave(anim.wave, anim.scopeGain, voice, columns = if (big) 26 else 40)
+        }
+        VisualMode.CENTER -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawCenterOut(shown, peaks, voice, segments = if (big) 24 else 10) }
+        VisualMode.FLAMES -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawFlames(shown, peaks, segments = if (big) 24 else 10) }
+        VisualMode.BUBBLES -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawBubbles(shown, peaks, voice) }
+        VisualMode.CURVE -> Canvas(Modifier.fillMaxSize().padding(top = 16.dp)) { tick; drawCurve(shown, peaks, voice) }
+        VisualMode.ARCS -> StereoPair(Modifier.fillMaxSize().padding(top = 14.dp)) { i, ch, _ ->
+          Row(verticalAlignment = Alignment.Bottom) {
+            Text(ch, fontSize = 10.sp, color = com.storiq.app.ui.theme.Vintage.PanelText)
+            Spacer(Modifier.width(6.dp))
+            Canvas(Modifier.padding(4.dp).aspectRatio(2f)) { tick; drawArc(meter[i], voice) }
           }
         }
         VisualMode.NAME -> Canvas(Modifier.fillMaxSize().padding(top = 17.dp)) {
@@ -813,10 +833,11 @@ private fun LedVisualizer(
             }
           }
         }
-        VisualMode.ANALOG -> Row(Modifier.fillMaxSize().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          listOf("L", "R").forEachIndexed { i, ch ->
-            val measurer = rememberTextMeasurer()
-            Canvas(Modifier.weight(1f).fillMaxHeight()) { tick; drawVu(anim.needles[i], anim.vuPeak[i] > 0f, ch, measurer) }
+        VisualMode.ANALOG -> StereoPair(Modifier.fillMaxSize().padding(top = 14.dp)) { i, ch, tall ->
+          val measurer = rememberTextMeasurer()
+          // Meters keep their wide face; stacked on a tall screen, side by side on a wide one.
+          Canvas(if (tall) Modifier.fillMaxWidth().padding(4.dp).aspectRatio(1.7f) else Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
+            tick; drawVu(anim.needles[i], anim.vuPeak[i] > 0f, ch, measurer)
           }
         }
         VisualMode.OFF -> Text("Visualiser off · tap to turn on", fontSize = 11.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim, modifier = Modifier.align(Alignment.Center))
@@ -837,6 +858,26 @@ private fun LedVisualizer(
   }
 }
 
+/**
+ * Left and right gauges: side by side on a wide panel, one above the other on a tall one (the
+ * full-screen display held upright). [gauge] gets the channel index, its label and whether it's tall.
+ */
+@Composable
+private fun StereoPair(modifier: Modifier, gauge: @Composable (Int, String, Boolean) -> Unit) {
+  BoxWithConstraints(modifier) {
+    val tall = maxHeight > maxWidth
+    if (tall) Column(Modifier.fillMaxSize()) {
+      listOf("L", "R").forEachIndexed { i, ch ->
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { gauge(i, ch, true) }
+      }
+    } else Row(Modifier.fillMaxSize()) {
+      listOf("L", "R").forEachIndexed { i, ch ->
+        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) { gauge(i, ch, false) }
+      }
+    }
+  }
+}
+
 /** LED levels over time: instant attack, linear release, peak markers that hold then drop. */
 private class LedMotion {
   val shown = FloatArray(Spectrum.BANDS)
@@ -849,6 +890,9 @@ private class LedMotion {
   val wave = FloatArray(Spectrum.WAVE)
   var scopeGain = 4f
   var kind by mutableStateOf(SoundKind.QUIET)
+  /** Recent spectrum lines for the waterfall, oldest first; one every [ROW_SEC]. */
+  val history = ArrayList<FloatArray>()
+  private var sinceRow = 0f
 
   /** Advances by [dt] seconds toward [s]; false once everything has settled at zero. */
   fun step(s: Spectrum, dt: Float): Boolean {
@@ -882,6 +926,13 @@ private class LedMotion {
     val wanted = (0.8f / peak.coerceAtLeast(0.05f)).coerceIn(1f, 16f)
     scopeGain += (wanted - scopeGain) * (1f - kotlin.math.exp(-dt / 0.5f))
     if (s.kind != kind) kind = s.kind
+    sinceRow += dt
+    if (sinceRow >= ROW_SEC) {
+      sinceRow = 0f
+      history.add(shown.copyOf())
+      if (history.size > HISTORY) history.removeAt(0)
+    }
+    if (history.any { line -> line.any { it > 0.01f } }) moving = true
     return moving
   }
 
@@ -889,9 +940,16 @@ private class LedMotion {
     const val RELEASE_PER_SEC = 2.6f
     const val PEAK_HOLD_SEC = 0.3f
     const val PEAK_FALL_PER_SEC = 1.1f
+    const val ROW_SEC = 0.12f
+    const val HISTORY = 32
   }
 }
 
+internal val LED_GREEN_C get() = LED_GREEN
+internal val LED_AMBER_C get() = LED_AMBER
+internal val LED_RED_C get() = LED_RED
+internal val LED_VOICE_C get() = LED_VOICE
+internal val LED_VOICE_TOP_C get() = LED_VOICE_TOP
 private val LED_GREEN = Color(0xFF30D158)
 private val LED_AMBER = Color(0xFFFFB300)
 private val LED_RED = Color(0xFFFF3B30)
