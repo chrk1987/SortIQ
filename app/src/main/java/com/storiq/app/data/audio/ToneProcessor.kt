@@ -30,6 +30,9 @@ object ToneControl {
   private val _treble = MutableStateFlow(0f)
   val treble: StateFlow<Float> = _treble.asStateFlow()
 
+  /** True on the phone speaker: the knobs keep their values but aren't applied. */
+  @Volatile var bypass = false
+
   fun init(context: Context) {
     if (prefs != null) return
     val p = context.applicationContext.getSharedPreferences("storiq_audio_tone", Context.MODE_PRIVATE)
@@ -85,8 +88,9 @@ class ToneProcessor : BaseAudioProcessor() {
     val size = inputBuffer.remaining()
     if (size == 0) return
     val out = replaceOutputBuffer(size)
-    val bass = ToneControl.bass.value
-    val treble = ToneControl.treble.value
+    val off = ToneControl.bypass
+    val bass = if (off) 0f else ToneControl.bass.value
+    val treble = if (off) 0f else ToneControl.treble.value
     val input = inputBuffer.order(ByteOrder.nativeOrder())
     if (bass == 0f && treble == 0f) {
       out.put(input)

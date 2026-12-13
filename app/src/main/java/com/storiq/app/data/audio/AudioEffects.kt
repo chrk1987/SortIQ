@@ -54,10 +54,20 @@ class AudioEffects(context: Context, sessionId: Int) {
     apply()
   }
 
+  /** On the phone speaker the (headphone-tuned) equalizer, bass boost and surround are paused. */
+  private var speakerBypass = false
+
+  fun setSpeakerBypass(on: Boolean) {
+    if (on == speakerBypass) return
+    speakerBypass = on
+    apply()
+  }
+
   private fun apply() = runCatching {
-    eq?.enabled = enabled
-    bass?.enabled = enabled && bassStrength > 0
-    virt?.enabled = enabled && virtStrength > 0
+    val active = enabled && !speakerBypass
+    eq?.enabled = active
+    bass?.enabled = active && bassStrength > 0
+    virt?.enabled = active && virtStrength > 0
     if (enabled) {
       if (preset in presets.indices) {
         eq?.usePreset(preset.toShort())
@@ -86,7 +96,8 @@ class AudioEffects(context: Context, sessionId: Int) {
   }
 
   private fun applyLoud() = runCatching {
-    val total = (if (enabled) loudGain else 0) + extraGain
+    // The user's Volume boost is for headphones too; Auto volume / Noise boost still work on the speaker.
+    val total = (if (enabled && !speakerBypass) loudGain else 0) + extraGain
     if (total > 0) {
       loud?.setTargetGain(total)
       loud?.enabled = true

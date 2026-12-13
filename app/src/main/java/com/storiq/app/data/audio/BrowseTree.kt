@@ -56,6 +56,20 @@ class BrowseTree(private val context: Context) {
 
   fun toMediaItems(files: List<FileItem>): List<MediaItem> = files.map(::playable)
 
+  /**
+   * The songs behind [ids] in that order, skipping any deleted since. With nothing saved (or all
+   * gone) it falls back to every song A–Z, so play on the lock screen always starts something.
+   */
+  fun resumeList(ids: List<String>): List<FileItem> {
+    val all = songs()
+    if (ids.isNotEmpty()) {
+      val byId = all.associateBy { it.id }
+      val found = ids.mapNotNull { byId[it] }
+      if (found.isNotEmpty()) return found
+    }
+    return all.sortedBy { it.songTitle.lowercase() }
+  }
+
   private fun songsFor(parentId: String): List<FileItem> {
     val all = songs()
     return when {

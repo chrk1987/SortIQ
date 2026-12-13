@@ -3,6 +3,9 @@ package com.storiq.app.data.audio
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -207,14 +210,20 @@ object AudioHub {
     SmartVolume.init(context)
     ToneControl.init(context)
     HearingCare.init(context)
+    watchRoute(context)
     p.volume = if (_muted.value) 0f else 1f
     _fadeSec.value = context.getSharedPreferences("storiq_audio_fade", Context.MODE_PRIVATE).getInt("sec", 0)
     prefs = context.getSharedPreferences("storiq_audio_resume", Context.MODE_PRIVATE)
+    lastPrefs = context.getSharedPreferences("storiq_audio_last", Context.MODE_PRIVATE)
     p.addListener(object : Player.Listener {
+      override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+        if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) saveLastQueue()
+      }
       override fun onIsPlayingChanged(isPlaying: Boolean) {
         isPlayingNow = isPlaying
         PlayerWidget.refresh(context)
         savePosition()
+        saveLastPlace()
         val chor = Choreographer.getInstance()
         chor.removeFrameCallback(pump)
         main.removeCallbacks(ticker)
@@ -239,6 +248,7 @@ object AudioHub {
         }
         serial++
         PlayerWidget.refresh(context)
+        saveLastPlace()
         // Fade the new song in when the previous one faded out by itself.
         fadingIn = natural && _fadeSec.value > 0
         if (_fadeSec.value > 0) applyVolume(if (fadingIn) 0f else 1f)
@@ -282,6 +292,8 @@ object AudioHub {
     main.removeCallbacks(saver)
     main.removeCallbacks(sleepRunnable)
     savePosition()
+    saveLastPlace()
+    unwatchRoute()
     effects?.release()
     effects = null
     player = null
@@ -369,11 +381,87 @@ object AudioHub {
     return cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
   }
 
+  // ------------------------------------------------------------ speaker vs headphones
+
+  /**
+   * True while sound comes out of the phone's own speaker. The equalizer and tone are tuned for
+   * headphones, so they pause there and come back as soon as headphones (wired, USB, Bluetooth) connect.
+   */
+  private val _onSpeaker = MutableStateFlow(false)
+  val onSpeaker: StateFlow<Boolean> = _onSpeaker.asStateFlow()
+  private var deviceCallback: AudioDeviceCallback? = null
+
+  /** Outputs that aren't the phone's speaker (ints so they compile against every API level). */
+  private val EXTERNAL_OUTPUTS = setOf(
+    3 /* WIRED_HEADSET */, 4 /* WIRED_HEADPHONES */, 5 /* LINE_ANALOG */, 6 /* LINE_DIGITAL */,
+    8 /* BLUETOOTH_A2DP */, 9 /* HDMI */, 11 /* USB_DEVICE */, 12 /* USB_ACCESSORY */, 13 /* DOCK */,
+    19 /* AUX_LINE */, 22 /* USB_HEADSET */, 23 /* HEARING_AID */, 26 /* BLE_HEADSET */,
+    27 /* BLE_SPEAKER */, 30 /* BLE_BROADCAST */
+  )
+
+  private fun updateRoute(am: AudioManager) {
+    val speaker = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type in EXTERNAL_OUTPUTS }
+    if (speaker != _onSpeaker.value) Log.i(TAG, if (speaker) "Phone speaker: equalizer and tone paused" else "Headphones: equalizer and tone on")
+    _onSpeaker.value = speaker
+    ToneControl.bypass = speaker
+    effects?.setSpeakerBypass(speaker)
+  }
+
+  private fun watchRoute(context: Context) {
+    val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val cb = object : AudioDeviceCallback() {
+      override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = updateRoute(am)
+      override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = updateRoute(am)
+    }
+    deviceCallback = cb
+    am.registerAudioDeviceCallback(cb, main)
+    updateRoute(am)
+  }
+
+  private fun unwatchRoute() {
+    val cb = deviceCallback ?: return
+    deviceCallback = null
+    (appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.unregisterAudioDeviceCallback(cb)
+  }
+
   private val saver = object : Runnable {
     override fun run() {
-      if (player?.isPlaying == true) savePosition()
+      if (player?.isPlaying == true) {
+        savePosition()
+        saveLastPlace()
+      }
       main.postDelayed(this, 5_000)
     }
+  }
+
+  // ------------------------------------------------------------ resume after the app was closed
+
+  /** What was last playing, so play on the lock screen / status bar / headset can carry on. */
+  internal data class LastSession(val ids: List<String>, val currentId: String?, val positionMs: Long)
+
+  private var lastPrefs: SharedPreferences? = null
+
+  /** Saves the queue itself; called when it changes (not every few seconds, it can be long). */
+  private fun saveLastQueue() {
+    val p = player ?: return
+    if (p.mediaItemCount == 0) return // keep the last real queue after Stop
+    val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
+    lastPrefs?.edit()?.putString("ids", ids.joinToString("\n"))?.apply()
+    saveLastPlace()
+  }
+
+  /** Saves which song and where in it; cheap, so it runs with the 5 s saver too. */
+  private fun saveLastPlace() {
+    val p = player ?: return
+    val id = p.currentMediaItem?.mediaId ?: return
+    lastPrefs?.edit()?.putString("current", id)?.putLong("pos", p.currentPosition.coerceAtLeast(0))?.apply()
+  }
+
+  internal fun lastSession(context: Context): LastSession? {
+    val sp = context.getSharedPreferences("storiq_audio_last", Context.MODE_PRIVATE)
+    val ids = sp.getString("ids", null)?.split("\n")?.filter { it.isNotBlank() }.orEmpty()
+    if (ids.isEmpty()) return null
+    return LastSession(ids, sp.getString("current", null), sp.getLong("pos", 0L))
   }
 
   private fun savePosition() {

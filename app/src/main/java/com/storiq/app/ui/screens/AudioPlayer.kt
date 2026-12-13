@@ -28,10 +28,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -248,7 +251,6 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
             Text("NOW PLAYING", fontSize = 10.sp, letterSpacing = 1.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (ui.count > 0) Text("${ui.index + 1} of ${ui.count}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
           }
-          MuteButton(muted)
           IconButton(onClick = { showQueue = true }) { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Queue") }
         }
 
@@ -340,6 +342,9 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
             )
           }
         }
+
+        Spacer(Modifier.height(6.dp))
+        MasterVolume(muted, Modifier.fillMaxWidth().padding(horizontal = 4.dp))
 
         Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -439,6 +444,68 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
       }
+    }
+  }
+}
+
+/**
+ * The phone's media volume (the same one the side buttons change), kept in step with them.
+ * The speaker icon at the end mutes/unmutes StorIQ only.
+ */
+@Composable
+private fun MasterVolume(muted: Boolean, modifier: Modifier = Modifier) {
+  val context = LocalContext.current
+  val am = remember { context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager }
+  if (remember { am.isVolumeFixed }) return
+  val stream = android.media.AudioManager.STREAM_MUSIC
+  val max = remember { am.getStreamMaxVolume(stream).coerceAtLeast(1) }
+  var level by remember { mutableIntStateOf(am.getStreamVolume(stream)) }
+  var dragging by remember { mutableStateOf<Float?>(null) }
+  DisposableEffect(Unit) {
+    val receiver = object : android.content.BroadcastReceiver() {
+      override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+        if (dragging == null) level = am.getStreamVolume(stream)
+      }
+    }
+    androidx.core.content.ContextCompat.registerReceiver(
+      context, receiver, android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
+      androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+    )
+    onDispose { runCatching { context.unregisterReceiver(receiver) } }
+  }
+  val silent = muted || level == 0
+  Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+    Icon(
+      Icons.AutoMirrored.Filled.VolumeDown, contentDescription = null, modifier = Modifier.size(18.dp),
+      tint = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.width(6.dp))
+    CompactSlider(
+      value = dragging ?: (level.toFloat() / max),
+      onValueChange = { f ->
+        dragging = f
+        val idx = (f * max).roundToInt().coerceIn(0, max)
+        if (idx != level) {
+          runCatching { am.setStreamVolume(stream, idx, 0) }
+          level = am.getStreamVolume(stream)
+          if (idx > 0 && muted) AudioHub.setMuted(false)
+        }
+      },
+      onValueChangeFinished = { dragging = null; level = am.getStreamVolume(stream) },
+      modifier = Modifier.weight(1f).semantics { contentDescription = "Volume" }
+    )
+    Spacer(Modifier.width(6.dp))
+    Text(
+      "${level * 100 / max}%", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+      textAlign = TextAlign.End, modifier = Modifier.width(34.dp)
+    )
+    IconButton(onClick = { AudioHub.setMuted(!muted) }, modifier = Modifier.size(32.dp)) {
+      Icon(
+        if (silent) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+        contentDescription = if (muted) "Unmute" else "Mute",
+        tint = if (muted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(18.dp)
+      )
     }
   }
 }
@@ -818,6 +885,17 @@ private fun EqualizerPanel(effects: AudioEffects) {
       Spacer(Modifier.width(8.dp))
       Text("Equalizer", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
       if (effects.supported) AppSwitch(checked = effects.enabled, onCheckedChange = { on -> change { effects.setEnabled(on) } })
+    }
+    val onSpeaker by AudioHub.onSpeaker.collectAsStateWithLifecycle()
+    if (onSpeaker) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.Headphones, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(6.dp))
+        Text(
+          "Playing on the phone speaker: equalizer, tone and volume boost are paused. They switch on when headphones connect.",
+          fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+      }
     }
     if (!effects.supported) {
       Text("This phone doesn't offer an equalizer to apps. Bass and Treble below still work.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
