@@ -192,7 +192,11 @@ object AudioHub {
       last = now
       player?.let { if (it.duration > 0) itemDurationMs = it.duration }
       leveler.tick(dt)
-      player?.let { if (_fadeSec.value > 0) applyVolume(fadeLevel(it)) }
+      player?.let { p ->
+        val sleep = sleepLevel(p)
+        if (_fadeSec.value > 0 || sleep < 1f || sleepFading) applyVolume(fadeLevel(p) * sleep)
+        sleepFading = sleep < 1f
+      }
       val fx = effects
       HearingCare.tick(
         dt, player?.isPlaying == true, leveler.recentDb,
@@ -214,6 +218,10 @@ object AudioHub {
     p.volume = if (_muted.value) 0f else 1f
     _fadeSec.value = context.getSharedPreferences("storiq_audio_fade", Context.MODE_PRIVATE).getInt("sec", 0)
     prefs = context.getSharedPreferences("storiq_audio_resume", Context.MODE_PRIVATE)
+    optionPrefs = context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE)
+    _playOnConnect.value = optionPrefs?.getBoolean("play_on_connect", false) == true
+    offsetPrefs = context.getSharedPreferences("storiq_lyrics_offset", Context.MODE_PRIVATE)
+    loadLyricsOffset(p.currentMediaItem?.mediaId)
     lastPrefs = context.getSharedPreferences("storiq_audio_last", Context.MODE_PRIVATE)
     p.addListener(object : Player.Listener {
       override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
@@ -256,6 +264,7 @@ object AudioHub {
         leveler.newTrack()
         _lyrics.value = null
         _lyricsLookup.value = LyricsLookup.IDLE
+        loadLyricsOffset(mediaItem?.mediaId)
         _resumedFrom.value = 0L
         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) main.post { resumeIfSaved() }
       }
@@ -277,6 +286,7 @@ object AudioHub {
         if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
           p.pauseAtEndOfMediaItems = false
           _sleepAt.value = 0L
+          restoreAfterSleep()
         }
       }
     })
@@ -291,6 +301,8 @@ object AudioHub {
     anchors.clear()
     main.removeCallbacks(saver)
     main.removeCallbacks(sleepRunnable)
+    main.removeCallbacks(resumeOnConnect)
+    sleepFading = false
     savePosition()
     saveLastPlace()
     unwatchRoute()
@@ -362,12 +374,53 @@ object AudioHub {
     return true
   }
 
+  /** Title and artist of the current song, to start a search by name with. */
+  fun lyricsSearchStart(): Pair<String, String>? = currentSong()?.let { it.songTitle to it.songArtist }
+
+  /** Songs on LRCLIB matching a name the user typed. Blocking network call: run off the main thread. */
+  fun searchLyricsByName(title: String, artist: String): List<LyricsStore.Found>? =
+    LyricsStore.searchByName(title, artist, currentSong()?.durationMs ?: 0L)
+
+  /** Uses lyrics the user picked from a search for the current song (and keeps them). */
+  fun useFoundLyrics(found: LyricsStore.Found): Boolean {
+    val text = found.synced ?: found.plain ?: return false
+    val ctx = appContext ?: return false
+    val song = currentSong() ?: return false
+    val parsed = LyricsReader.parse(text, "online (LRCLIB)") ?: return false
+    lyricsThread.execute { LyricsStore.save(ctx, song.id, text) }
+    _lyrics.value = parsed
+    _lyricsLookup.value = LyricsLookup.IDLE
+    return true
+  }
+
+  // ---- lyrics timing: some synced lyrics run a little early or late; each song keeps its own nudge
+
+  /** Shift for the current song's lyrics, in ms; above 0 shows each line that much sooner. */
+  private val _lyricsOffset = MutableStateFlow(0L)
+  val lyricsOffset: StateFlow<Long> = _lyricsOffset.asStateFlow()
+  private var offsetPrefs: SharedPreferences? = null
+
+  private fun loadLyricsOffset(id: String?) {
+    _lyricsOffset.value = if (id == null) 0L else offsetPrefs?.getLong(id, 0L) ?: 0L
+  }
+
+  /** Moves the current song's lyrics [deltaMs] sooner (or later when negative), up to 10 s either way. */
+  fun nudgeLyrics(deltaMs: Long) = setLyricsOffset(_lyricsOffset.value + deltaMs)
+
+  fun setLyricsOffset(ms: Long) {
+    val id = player?.currentMediaItem?.mediaId ?: return
+    val v = ms.coerceIn(-10_000L, 10_000L)
+    _lyricsOffset.value = v
+    offsetPrefs?.edit()?.apply { if (v == 0L) remove(id) else putLong(id, v) }?.apply()
+  }
+
   /** Forgets added lyrics for the current song (the file's own lyrics, if any, come back). */
   fun removeSavedLyrics() {
     val ctx = appContext ?: return
     val song = currentSong() ?: return
     lyricsThread.execute {
       LyricsStore.delete(ctx, song.id)
+      main.post { setLyricsOffset(0) }
       main.post { player?.let { p -> loadLyrics(p, p.currentTracks) } }
     }
     _lyrics.value = null
@@ -399,8 +452,12 @@ object AudioHub {
     27 /* BLE_SPEAKER */, 30 /* BLE_BROADCAST */
   )
 
-  private fun updateRoute(am: AudioManager) {
+  private fun updateRoute(am: AudioManager, first: Boolean = false) {
+    val wasSpeaker = _onSpeaker.value
     val speaker = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type in EXTERNAL_OUTPUTS }
+    // Headphones just arrived: carry on with the paused song (after a moment, so the sound has moved over).
+    main.removeCallbacks(resumeOnConnect)
+    if (!first && wasSpeaker && !speaker && _playOnConnect.value) main.postDelayed(resumeOnConnect, 1_500)
     if (speaker != _onSpeaker.value) Log.i(TAG, if (speaker) "Phone speaker: speaker sound settings" else "Headphones: headphone sound settings")
     ToneControl.useSpeakerProfile(speaker)
     effects?.useSpeakerProfile(speaker)
@@ -415,7 +472,27 @@ object AudioHub {
     }
     deviceCallback = cb
     am.registerAudioDeviceCallback(cb, main)
-    updateRoute(am)
+    updateRoute(am, first = true)
+  }
+
+  private const val OPTIONS = "storiq_audio_options"
+  private var optionPrefs: SharedPreferences? = null
+
+  /** Play the paused song when wired or Bluetooth headphones (or a car / speaker) connect. Off by default. */
+  private val _playOnConnect = MutableStateFlow(false)
+  val playOnConnect: StateFlow<Boolean> = _playOnConnect.asStateFlow()
+
+  fun setPlayOnConnect(context: Context, on: Boolean) {
+    _playOnConnect.value = on
+    context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE).edit().putBoolean("play_on_connect", on).apply()
+  }
+
+  private val resumeOnConnect = Runnable {
+    val p = player ?: return@Runnable
+    if (_onSpeaker.value || p.isPlaying || p.mediaItemCount == 0 || p.playbackState == Player.STATE_ENDED) return@Runnable
+    Log.i(TAG, "Headphones connected: playing")
+    if (p.playbackState == Player.STATE_IDLE) p.prepare()
+    p.play()
   }
 
   private fun unwatchRoute() {
@@ -488,6 +565,32 @@ object AudioHub {
   private val sleepRunnable = Runnable {
     player?.pause()
     _sleepAt.value = 0L
+    restoreAfterSleep()
+  }
+
+  /** The sleep timer lowers the volume over its last minute (or the song's last seconds). */
+  private const val SLEEP_FADE_MS = 60_000L
+  private const val SLEEP_END_FADE_MS = 12_000L
+  private var sleepFading = false
+
+  /** 1 normally; falls towards 0 as the sleep timer runs out. */
+  private fun sleepLevel(p: ExoPlayer): Float {
+    val at = _sleepAt.value
+    val (left, window) = when {
+      at > 0 -> (at - System.currentTimeMillis()) to SLEEP_FADE_MS
+      at == -1L && p.duration > 0 && !p.isCurrentMediaItemLive -> (p.duration - p.currentPosition) to SLEEP_END_FADE_MS
+      else -> return 1f
+    }
+    if (left >= window) return 1f
+    val f = (left.toFloat() / window).coerceIn(0f, 1f)
+    return f * f // eases out: most of the drop comes at the end
+  }
+
+  /** Full volume again once the sleep timer has paused, ready for the next time you press play. */
+  private fun restoreAfterSleep() {
+    main.postDelayed({
+      if (player?.isPlaying != true && sleepFading) { sleepFading = false; applyVolume(1f) }
+    }, 600)
   }
 
   fun setMuted(on: Boolean) {
@@ -499,6 +602,7 @@ object AudioHub {
   fun setSleepTimer(minutes: Int) {
     main.removeCallbacks(sleepRunnable)
     player?.pauseAtEndOfMediaItems = false
+    if (sleepFading) { sleepFading = false; player?.let { applyVolume(fadeLevel(it)) } }
     _sleepAt.value = when {
       minutes > 0 -> {
         main.postDelayed(sleepRunnable, minutes * 60_000L)

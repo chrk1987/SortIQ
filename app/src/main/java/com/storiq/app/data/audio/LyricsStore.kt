@@ -78,6 +78,53 @@ object LyricsStore {
     return null
   }
 
+  /** One song from a search by name: what the list shows, and its lyrics. */
+  class Found(
+    val title: String, val artist: String, val album: String, val durationSec: Int,
+    val synced: String?, val plain: String?
+  )
+
+  /**
+   * Searches LRCLIB for a name the user typed (the song's own tags may be spelled differently).
+   * Songs as long as this one come first, then those with synced lyrics. Null when offline.
+   */
+  fun searchByName(title: String, artist: String, durationMs: Long): List<Found>? {
+    if (title.isBlank()) return emptyList()
+    val sec = durationMs / 1000
+    val query = if (artist.isBlank()) "q=${enc(title.trim())}"
+      else "track_name=${enc(title.trim())}&artist_name=${enc(artist.trim())}"
+    var body = get("$API/search?$query") ?: return null
+    // Nothing yet: the words together (matches film names), then the first word of the title within
+    // that film (other spellings: "Ragale" / "Raagale"), then the title alone.
+    val more = buildList {
+      if (artist.isNotBlank()) {
+        add("q=${enc("${title.trim()} ${artist.trim()}")}")
+        LyricsQuery.keyWord(title)?.let { add("track_name=${enc(it)}&album_name=${enc(artist.trim())}") }
+      }
+      add("q=${enc(title.trim())}")
+    }
+    for (q in more) {
+      if (body.trim() != "[]") break
+      body = get("$API/search?$q") ?: body
+    }
+    val results = runCatching { JSONArray(body) }.getOrNull() ?: return emptyList()
+    fun text(o: JSONObject, key: String) = if (o.isNull(key)) null else o.optString(key).takeIf { it.isNotBlank() }
+    return (0 until results.length()).map { results.getJSONObject(it) }
+      .filter { !it.optBoolean("instrumental", false) }
+      .map {
+        Found(
+          it.optString("trackName"), it.optString("artistName"), text(it, "albumName").orEmpty(),
+          it.optDouble("duration", 0.0).toInt(), text(it, "syncedLyrics"), text(it, "plainLyrics")
+        )
+      }
+      .filter { it.synced != null || it.plain != null }
+      .sortedWith(
+        compareBy<Found> { if (sec > 0 && abs(it.durationSec - sec) <= 6) 0 else 1 }
+          .thenBy { if (it.synced != null) 0 else 1 }
+      )
+      .take(30)
+  }
+
   /**
    * Song names written in another script (Hindi in Devanagari, Telugu, Tamil…) as plain Latin letters,
    * since most online lyrics are listed that way. Hindi drops the unspoken final "a" (तुम → "tum").

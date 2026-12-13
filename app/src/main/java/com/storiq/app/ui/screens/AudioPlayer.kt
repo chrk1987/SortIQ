@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -372,10 +373,24 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
               Icons.Default.Bedtime, selected = sleepAt != 0L
             ) { sleepMenu = true }
             DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
+              Text(
+                "The music fades out gently before it stops",
+                fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).widthIn(max = 180.dp)
+              )
               SleepOption.entries.forEach { o ->
                 DropdownMenuItem(text = { Text(o.label, fontSize = 13.sp) }, onClick = { AudioHub.setSleepTimer(o.minutes); sleepMenu = false })
               }
             }
+          }
+          val onConnect by AudioHub.playOnConnect.collectAsStateWithLifecycle()
+          SmallChip("Play on connect", Icons.Default.Headphones, selected = onConnect) {
+            AudioHub.setPlayOnConnect(context, !onConnect)
+            Toast.makeText(
+              context,
+              if (!onConnect) "The paused song plays when headphones or Bluetooth connect" else "Won't play by itself when headphones connect",
+              Toast.LENGTH_SHORT
+            ).show()
           }
           SmallChip("Equalizer", Icons.Default.Equalizer, selected = AudioHub.effects?.enabled == true) { showEq = true }
           current?.let { f ->
@@ -1053,7 +1068,11 @@ private fun LyricsView(
 ) {
   val context = LocalContext.current
   val lookup by AudioHub.lyricsLookup.collectAsStateWithLifecycle()
+  val offset by AudioHub.lyricsOffset.collectAsStateWithLifecycle()
   var pasting by remember { mutableStateOf(false) }
+  var searching by remember { mutableStateOf(false) }
+  var syncing by remember { mutableStateOf(false) }
+  var timing by remember { mutableStateOf(false) }
   val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     if (uri == null) return@rememberLauncherForActivityResult
     val text = runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
@@ -1062,6 +1081,8 @@ private fun LyricsView(
   // Nothing on the phone: look online once, automatically, when the lyrics view opens.
   LaunchedEffect(lyrics == null) { if (lyrics == null && lookup == AudioHub.LyricsLookup.IDLE) AudioHub.findLyricsOnline() }
   if (pasting) PasteLyricsDialog(onDismiss = { pasting = false })
+  if (searching) SearchLyricsDialog(onDismiss = { searching = false })
+  if (syncing && lyrics != null) TapToSyncDialog(lyrics, onDismiss = { syncing = false })
   Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(18.dp), modifier = modifier) {
     if (lyrics == null) {
       Column(
@@ -1085,10 +1106,15 @@ private fun LyricsView(
           fontWeight = FontWeight.SemiBold, fontSize = 13.sp, textAlign = TextAlign.Center
         )
         Text(
-          "Search Google, copy the lyrics, and paste them here. StorIQ keeps them for this song.",
+          "Search by another spelling or the film name, or copy them from Google and paste them here. StorIQ keeps them for this song.",
           fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          SmallChip("Search by name", Icons.Default.ManageSearch) { searching = true }
+          SmallChip("Try again", Icons.Default.Refresh) { AudioHub.findLyricsOnline() }
+        }
+        Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           SmallChip("Search Google", Icons.Default.Search) {
             AudioHub.lyricsSearchQuery()?.let { q ->
@@ -1103,14 +1129,12 @@ private fun LyricsView(
           SmallChip("Paste", Icons.Default.ContentPaste) { pasting = true }
         }
         Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          SmallChip("Try online again", Icons.Default.Refresh) { AudioHub.findLyricsOnline() }
-          SmallChip("Import .lrc", Icons.Default.FileOpen) { import.launch(arrayOf("*/*")) }
-        }
+        SmallChip("Import .lrc", Icons.Default.FileOpen) { import.launch(arrayOf("*/*")) }
       }
       return@Surface
     }
-    val current = lyrics.indexAt(positionMs)
+    // A timing nudge shows each line sooner (or later) without changing the saved lyrics.
+    val current = lyrics.indexAt(positionMs + offset)
     val listState = rememberLazyListState()
     // Keep the sung line a little above the middle (further down on the big screen).
     LaunchedEffect(current) { if (current >= 0) listState.animateScrollToItem((current - if (large) 4 else 2).coerceAtLeast(0)) }
@@ -1135,13 +1159,15 @@ private fun LyricsView(
           },
           textAlign = TextAlign.Center,
           modifier = Modifier.fillMaxWidth()
-            .then(if (lyrics.synced) Modifier.clickable { onSeek(line.timeMs) } else Modifier)
+            .then(if (lyrics.synced) Modifier.clickable { onSeek((line.timeMs - offset).coerceAtLeast(0)) } else Modifier)
             .padding(vertical = if (large) 8.dp else 4.dp)
         )
       }
       item {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
+          if (!lyrics.synced) TextButton(onClick = { syncing = true }) { Text("Tap to sync", fontSize = 11.sp) }
           TextButton(onClick = { pasting = true }) { Text("Edit", fontSize = 11.sp) }
+          TextButton(onClick = { searching = true }) { Text("Wrong lyrics?", fontSize = 11.sp) }
           if (lyrics.source == "saved lyrics" || lyrics.source.startsWith("online")) {
             TextButton(onClick = { AudioHub.removeSavedLyrics() }) { Text("Remove", fontSize = 11.sp) }
           }
@@ -1155,6 +1181,16 @@ private fun LyricsView(
       FilledTonalIconButton(onClick = onExpand, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(34.dp)) {
         Icon(Icons.Default.Fullscreen, contentDescription = "Full-screen lyrics", modifier = Modifier.size(20.dp))
       }
+    }
+    if (lyrics.synced) {
+      FilledTonalIconButton(
+        onClick = { timing = !timing },
+        modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(34.dp),
+        colors = if (offset != 0L) IconButtonDefaults.filledTonalIconButtonColors(containerColor = MaterialTheme.colorScheme.primaryContainer) else IconButtonDefaults.filledTonalIconButtonColors()
+      ) {
+        Icon(Icons.Default.AvTimer, contentDescription = "Lyrics timing", modifier = Modifier.size(20.dp))
+      }
+      if (timing) LyricsTiming(offset, Modifier.align(Alignment.BottomCenter).padding(8.dp)) { timing = false }
     }
     }
   }
@@ -1527,6 +1563,239 @@ fun HearingPanel() {
         Text("A gentle notification after an hour of headphone listening", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
       AppSwitch(checked = s.breakReminder, onCheckedChange = { HearingCare.setBreakReminder(it) })
+    }
+  }
+}
+
+/** "0.25 s sooner" style text for a lyrics timing nudge. */
+private fun offsetLabel(ms: Long): String {
+  if (ms == 0L) return "On time"
+  val s = String.format(java.util.Locale.US, "%.2f", kotlin.math.abs(ms) / 1000.0).trimEnd('0').trimEnd('.')
+  return if (ms > 0) "$s s sooner" else "$s s later"
+}
+
+/** Nudges this song's synced lyrics when they run ahead of or behind the singing. Kept per song. */
+@Composable
+private fun LyricsTiming(offset: Long, modifier: Modifier, onDone: () -> Unit) {
+  Surface(
+    shape = RoundedCornerShape(16.dp), tonalElevation = 6.dp, shadowElevation = 4.dp,
+    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), modifier = modifier
+  ) {
+    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      Text("Lyrics too early or too late?", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        SmallChip("Later", Icons.Default.Remove) { AudioHub.nudgeLyrics(-250) }
+        Text(
+          offsetLabel(offset), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+          color = if (offset != 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.widthIn(min = 84.dp)
+        )
+        SmallChip("Sooner", Icons.Default.Add) { AudioHub.nudgeLyrics(250) }
+      }
+      Row {
+        if (offset != 0L) TextButton(onClick = { AudioHub.setLyricsOffset(0) }) { Text("Reset", fontSize = 11.sp) }
+        TextButton(onClick = onDone) { Text("Done", fontSize = 11.sp) }
+      }
+    }
+  }
+}
+
+/**
+ * Finds lyrics online by a name the user types: the song's own name may be spelled differently,
+ * or the film name finds it. Tap a result to use it for this song.
+ */
+@Composable
+private fun SearchLyricsDialog(onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val start = remember { AudioHub.lyricsSearchStart() }
+  var title by remember { mutableStateOf(start?.first.orEmpty()) }
+  var artist by remember { mutableStateOf(start?.second.orEmpty()) }
+  var results by remember { mutableStateOf<List<com.storiq.app.data.audio.LyricsStore.Found>?>(null) }
+  var busy by remember { mutableStateOf(false) }
+  var offline by remember { mutableStateOf(false) }
+  fun search() {
+    if (title.isBlank() || busy) return
+    busy = true
+    scope.launch {
+      val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { AudioHub.searchLyricsByName(title, artist) }.getOrNull()
+      }
+      busy = false
+      offline = found == null
+      results = found.orEmpty()
+    }
+  }
+  LaunchedEffect(Unit) { search() }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Find lyrics by name", fontSize = 16.sp) },
+    text = {
+      Column {
+        OutlinedTextField(
+          value = title, onValueChange = { title = it }, singleLine = true,
+          label = { Text("Song name", fontSize = 11.sp) }, textStyle = MaterialTheme.typography.bodySmall,
+          modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(4.dp))
+        OutlinedTextField(
+          value = artist, onValueChange = { artist = it }, singleLine = true,
+          label = { Text("Singer or film (optional)", fontSize = 11.sp) }, textStyle = MaterialTheme.typography.bodySmall,
+          modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          SmallChip("Search", Icons.Default.Search) { search() }
+          Spacer(Modifier.width(8.dp))
+          if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        }
+        Spacer(Modifier.height(6.dp))
+        val list = results
+        when {
+          busy -> {}
+          offline -> Text("You're offline. Connect to the internet and search again.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          list != null && list.isEmpty() -> Text(
+            "Nothing found. Try fewer words, another spelling (Raagale / Ragale), or the film name as the singer.",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          list != null -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+            itemsIndexed(list) { _, f ->
+              Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable {
+                  if (AudioHub.useFoundLyrics(f)) {
+                    AudioHub.setLyricsOffset(0)
+                    onDismiss()
+                  } else Toast.makeText(context, "Couldn't use those lyrics", Toast.LENGTH_SHORT).show()
+                }.padding(horizontal = 6.dp, vertical = 6.dp)
+              ) {
+                Text(f.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                  listOf(f.artist, f.album).filter { it.isNotBlank() }.joinToString(" · "),
+                  fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                  (if (f.durationSec > 0) Formatters.duration(f.durationSec * 1000L) + " · " else "") +
+                    if (f.synced != null) "scrolls with the song" else "words only",
+                  fontSize = 10.sp, color = if (f.synced != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+  )
+}
+
+/**
+ * Turns plain lyrics into synced ones: play the song and tap as each line starts. Saved as LRC
+ * for this song, so the lines highlight and scroll from then on.
+ */
+@Composable
+private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  val haptic = LocalHapticFeedback.current
+  val player by AudioHub.controller.collectAsStateWithLifecycle()
+  val lines = remember(lyrics) { lyrics.lines.map { it.text.trim() }.filter { it.isNotBlank() } }
+  val stamps = remember { mutableStateListOf<Long>() }
+  var position by remember { mutableLongStateOf(0L) }
+  var playing by remember { mutableStateOf(false) }
+  LaunchedEffect(player) {
+    while (true) {
+      position = player?.currentPosition ?: 0L
+      playing = player?.isPlaying == true
+      delay(100)
+    }
+  }
+  val listState = rememberLazyListState()
+  LaunchedEffect(stamps.size) { listState.animateScrollToItem((stamps.size - 2).coerceAtLeast(0)) }
+  fun stamp(ms: Long) = String.format(java.util.Locale.US, "%02d:%05.2f", ms / 60_000, (ms % 60_000) / 1000f)
+  val done = stamps.size >= lines.size
+  Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+      Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
+          Text("Tap to sync lyrics", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+          Text(Formatters.duration(position).ifBlank { "0:00" }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(
+          "Play the song from the start and tap the big button the moment each line begins. Missed one? Undo goes back a few seconds.",
+          fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          SmallChip("Start over", Icons.Default.Replay) {
+            stamps.clear()
+            player?.seekTo(0)
+            player?.play()
+          }
+          SmallChip(if (playing) "Pause" else "Play", if (playing) Icons.Default.Pause else Icons.Default.PlayArrow) {
+            player?.let { if (it.isPlaying) it.pause() else it.play() }
+          }
+          SmallChip("Undo", Icons.AutoMirrored.Filled.Undo) {
+            if (stamps.isNotEmpty()) {
+              val last = stamps.removeAt(stamps.lastIndex)
+              player?.seekTo((last - 3_000).coerceAtLeast(0))
+            }
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
+          itemsIndexed(lines) { i, text ->
+            val next = i == stamps.size
+            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+              Text(
+                if (i < stamps.size) stamp(stamps[i]) else "",
+                fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(58.dp)
+              )
+              Text(
+                text,
+                fontSize = if (next) 16.sp else 13.sp,
+                fontWeight = if (next) FontWeight.Bold else FontWeight.Normal,
+                color = when {
+                  next -> MaterialTheme.colorScheme.primary
+                  i < stamps.size -> MaterialTheme.colorScheme.onSurfaceVariant
+                  else -> MaterialTheme.colorScheme.onSurface
+                }
+              )
+            }
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (!done) {
+          Button(
+            onClick = {
+              val now = player?.currentPosition ?: return@Button
+              // Always after the line before, so the order never changes.
+              stamps.add(maxOf(now, (stamps.lastOrNull() ?: -10L) + 10))
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              if (player?.isPlaying != true) player?.play()
+            },
+            modifier = Modifier.fillMaxWidth().height(64.dp),
+            shape = RoundedCornerShape(16.dp)
+          ) {
+            Text(
+              if (stamps.isEmpty()) "Tap when the first line starts" else "Tap when this line starts  (${stamps.size + 1} of ${lines.size})",
+              fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+            )
+          }
+        } else {
+          Button(
+            onClick = {
+              val lrc = lines.indices.joinToString("\n") { "[${stamp(stamps[it])}]${lines[it]}" }
+              if (AudioHub.saveLyrics(lrc)) {
+                AudioHub.setLyricsOffset(0)
+                Toast.makeText(context, "Lyrics synced. They'll scroll along with the song.", Toast.LENGTH_SHORT).show()
+                onDismiss()
+              } else Toast.makeText(context, "Couldn't save the lyrics", Toast.LENGTH_SHORT).show()
+            },
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(16.dp)
+          ) { Text("Save synced lyrics", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+        }
+      }
     }
   }
 }
