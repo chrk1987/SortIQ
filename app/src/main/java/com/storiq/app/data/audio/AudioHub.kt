@@ -746,6 +746,11 @@ object AudioHub {
   fun currentId(): String? = player?.currentMediaItem?.mediaId
 
   /** A car screen (Android Auto) started a list: show the same queue in the app. */
+  /** Songs the player added at the end of the queue (Next on the last song), for the queue list and art. */
+  internal fun appendFromLibrary(files: List<FileItem>) {
+    _queue.value = _queue.value + files
+  }
+
   internal fun setQueueFromBrowser(files: List<FileItem>) {
     _queue.value = files
   }

@@ -327,7 +327,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
             Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (ui.isPlaying) "Pause" else "Play", modifier = Modifier.size(32.dp))
           }
           IconButton(onClick = { p?.seekForward() }) { Icon(Icons.Default.Forward10, contentDescription = "Forward 10 seconds") }
-          IconButton(onClick = { p?.seekToNext() }, enabled = ui.hasNext || ui.repeat != Player.REPEAT_MODE_OFF) {
+          IconButton(onClick = { p?.seekToNext() }, enabled = p != null) {
             Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(30.dp))
           }
           IconButton(onClick = {
@@ -730,7 +730,7 @@ private fun MiniPlayerContent(onOpen: () -> Unit) {
         IconButton(onClick = { controller?.let { if (it.isPlaying) it.pause() else it.play() } }) {
           Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (ui.isPlaying) "Pause" else "Play")
         }
-        IconButton(onClick = { controller?.seekToNext() }, enabled = ui.hasNext) { Icon(Icons.Default.SkipNext, contentDescription = "Next") }
+        IconButton(onClick = { controller?.seekToNext() }, enabled = controller != null) { Icon(Icons.Default.SkipNext, contentDescription = "Next") }
         IconButton(onClick = { AudioHub.stop() }) { Icon(Icons.Default.Close, contentDescription = "Stop and close", modifier = Modifier.size(20.dp)) }
       }
     }
@@ -1368,7 +1368,7 @@ private fun FullScreenControls(ui: PlayerUiState, player: Player?) {
       FilledIconButton(onClick = { player?.let { if (it.isPlaying) it.pause() else it.play() } }, modifier = Modifier.size(56.dp)) {
         Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (ui.isPlaying) "Pause" else "Play", modifier = Modifier.size(32.dp))
       }
-      IconButton(onClick = { player?.seekToNext() }, enabled = ui.hasNext) { Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(30.dp)) }
+      IconButton(onClick = { player?.seekToNext() }, enabled = player != null) { Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(30.dp)) }
     }
     val muted by AudioHub.muted.collectAsStateWithLifecycle()
     MasterVolume(muted, Modifier.fillMaxWidth().padding(horizontal = 4.dp))

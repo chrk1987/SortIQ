@@ -69,7 +69,7 @@ class PlaybackService : MediaLibraryService() {
     )
     tree = BrowseTree(this)
     MusicLibrary.init(this)
-    session = MediaLibrarySession.Builder(this, player, object : MediaLibrarySession.Callback {
+    session = MediaLibrarySession.Builder(this, AlwaysNext(player), object : MediaLibrarySession.Callback {
         // Lock screen, notification, watch and car get two extra buttons: favourite and shuffle.
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
           val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
@@ -182,6 +182,44 @@ class PlaybackService : MediaLibraryService() {
   }
 
   private val scope = MainScope()
+
+  /**
+   * Next is always offered (lock screen, notification, headset, car), even on the last song of the
+   * queue or a single song played from a search: there it carries on with the songs after it in
+   * the library (A–Z), instead of the button vanishing.
+   */
+  private inner class AlwaysNext(private val exo: ExoPlayer) : androidx.media3.common.ForwardingPlayer(exo) {
+    private fun nextCommand(c: Int) = c == Player.COMMAND_SEEK_TO_NEXT || c == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+
+    override fun getAvailableCommands(): Player.Commands {
+      val c = super.getAvailableCommands()
+      return if (exo.mediaItemCount > 0) c.buildUpon().addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).build() else c
+    }
+
+    override fun isCommandAvailable(command: Int): Boolean =
+      super.isCommandAvailable(command) || (nextCommand(command) && exo.mediaItemCount > 0)
+
+    override fun seekToNext() {
+      if (!exo.hasNextMediaItem() && continueWithLibrary()) exo.seekToNextMediaItem() else super.seekToNext()
+    }
+
+    override fun seekToNextMediaItem() {
+      if (!exo.hasNextMediaItem() && continueWithLibrary()) exo.seekToNextMediaItem() else super.seekToNextMediaItem()
+    }
+
+    /** Adds the library's songs after the current one (A–Z, wrapping round), skipping any already queued. */
+    private fun continueWithLibrary(): Boolean {
+      val id = exo.currentMediaItem?.mediaId ?: return false
+      val all = tree.resumeList(emptyList())
+      val at = all.indexOfFirst { it.id == id }
+      val queued = (0 until exo.mediaItemCount).map { exo.getMediaItemAt(it).mediaId }.toSet()
+      val rest = (if (at >= 0) all.drop(at + 1) + all.take(at) else all).filter { it.id !in queued }
+      if (rest.isEmpty()) return false
+      exo.addMediaItems(tree.toMediaItems(rest))
+      AudioHub.appendFromLibrary(rest)
+      return true
+    }
+  }
 
   private fun extraButtons(): ImmutableList<CommandButton> {
     val p = session?.player
