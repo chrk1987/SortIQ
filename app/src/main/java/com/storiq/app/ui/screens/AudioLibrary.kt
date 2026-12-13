@@ -58,6 +58,8 @@ enum class LibraryView(val label: String, val icon: ImageVector, val key: ((File
   ARTISTS("Artists", Icons.Default.Person, { it.songArtist.ifBlank { "Unknown artist" } }),
   FOLDERS("Folders", Icons.Default.Folder, { it.folder.ifBlank { "Other" } }),
   FAVOURITES("Favourites", Icons.Default.Favorite),
+  RECENT("Recently played", Icons.Default.History),
+  MOST("Most played", Icons.Default.Whatshot),
   PLAYLISTS("Playlists", Icons.AutoMirrored.Filled.QueueMusic),
   DUPLICATES("Duplicates", Icons.Default.ContentCopy),
   LOW_QUALITY("Low quality", Icons.Default.GraphicEq)
@@ -87,6 +89,7 @@ fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): Audi
   LaunchedEffect(Unit) { MusicLibrary.init(context) }
   val favs by MusicLibrary.favourites.collectAsStateWithLifecycle()
   val lists by MusicLibrary.playlists.collectAsStateWithLifecycle()
+  val plays by MusicLibrary.plays.collectAsStateWithLifecycle()
   val q = lib.query.trim()
   fun matches(f: FileItem) = q.isEmpty() || listOf(f.title, f.songTitle, f.artist, f.album, f.folder).any { it.contains(q, ignoreCase = true) }
   val base = allAudio.filter { (lib.kind == null || it.groupTag == lib.kind) && matches(it) }
@@ -98,6 +101,11 @@ fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): Audi
   return when (val v = lib.view) {
     LibraryView.SONGS -> AudioContent(sorted(base))
     LibraryView.FAVOURITES -> AudioContent(sorted(base.filter { it.id in favs }))
+    // Kept in their own order (newest play first / most plays first), so no sorting here.
+    LibraryView.RECENT, LibraryView.MOST -> {
+      val byId = base.associateBy { it.id }
+      AudioContent((if (v == LibraryView.RECENT) MusicLibrary.recentIds(plays) else MusicLibrary.mostPlayedIds(plays)).mapNotNull { byId[it] })
+    }
     LibraryView.ALBUMS, LibraryView.ARTISTS, LibraryView.FOLDERS -> {
       val key = v.key!!
       val open = lib.open
@@ -176,7 +184,7 @@ fun LazyListScope.audioLibraryItems(
       Row(verticalAlignment = Alignment.CenterVertically) {
         PlayAllButton(enabled = content.songs.isNotEmpty()) { onPlayAudio(content.songs, 0) }
         Spacer(Modifier.weight(1f))
-        SortButton(lib)
+        if (lib.view != LibraryView.RECENT && lib.view != LibraryView.MOST) SortButton(lib)
       }
     }
   }
@@ -224,6 +232,8 @@ fun LazyListScope.audioLibraryItems(
       EmptyNote(
         when (lib.view) {
           LibraryView.FAVOURITES -> "No favourites yet. Tap the heart on any song to add it here."
+          LibraryView.RECENT -> "Songs you play show up here, newest first."
+          LibraryView.MOST -> "Songs you play again and again show up here, most played first."
           LibraryView.PLAYLISTS -> "This playlist is empty. Use ⋮ → Add to playlist on any song."
           LibraryView.LOW_QUALITY -> "No low-quality songs. Every song is saved at ${MusicLibrary.LOW_KBPS} kbps or better."
           else -> "Nothing matches."
@@ -241,6 +251,8 @@ fun LazyListScope.audioLibraryItems(
   }
   val playlist = if (lib.view == LibraryView.PLAYLISTS) open else null
   val lowQuality = lib.view == LibraryView.LOW_QUALITY
+  val history = lib.view == LibraryView.RECENT || lib.view == LibraryView.MOST
+  val stats = if (history) MusicLibrary.plays.value else emptyMap()
   if (lowQuality) item(key = "lq_note") {
     Text(
       "${content.songs.size} songs are saved below ${MusicLibrary.LOW_KBPS} kbps (${Formatters.size(content.songs.sumOf { it.fileSizeBytes })}). " +
@@ -251,7 +263,14 @@ fun LazyListScope.audioLibraryItems(
   itemsIndexed(content.songs, key = { _, f -> f.id }) { i, f ->
     AudioFileCard(
       file = f, onToggle = { onToggleSelection(f.id) }, onPlay = { onPlayAudio(content.songs, i) }, playlist = playlist,
-      badge = if (lowQuality) "≈ ${MusicLibrary.kbps(f)} kbps · low quality" else null
+      badge = when {
+        lowQuality -> "≈ ${MusicLibrary.kbps(f)} kbps · low quality"
+        history -> stats[f.id]?.let { st ->
+          val times = if (st.count == 1) "Played once" else "Played ${st.count} times"
+          "$times · " + android.text.format.DateUtils.getRelativeTimeSpanString(st.lastMillis, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)
+        }
+        else -> null
+      }
     )
   }
 }
@@ -448,6 +467,20 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
   var menu by remember { mutableStateOf(false) }
   var addTo by remember { mutableStateOf(false) }
   var confirmDelete by remember { mutableStateOf(false) }
+  // Album art lookups started from this menu report back here (not from every song row).
+  var askedCover by remember { mutableStateOf(false) }
+  val coverSearch by AudioHub.coverSearch.collectAsStateWithLifecycle()
+  LaunchedEffect(coverSearch, askedCover) {
+    if (!askedCover) return@LaunchedEffect
+    val msg = when (coverSearch) {
+      AudioHub.CoverSearch.FOUND -> "Found the album art. Your song file isn't changed."
+      AudioHub.CoverSearch.NOT_FOUND -> "Couldn't find album art for \"${file.songTitle}\" online"
+      AudioHub.CoverSearch.OFFLINE -> "You're offline. Connect to the internet and try again."
+      else -> return@LaunchedEffect
+    }
+    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    askedCover = false
+  }
   val deleter = LocalSongDeleter.current
   val btn = if (compact) Modifier.size(36.dp) else Modifier
   val iconSize = if (compact) 20.dp else 24.dp
@@ -483,6 +516,24 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
           text = { Text("Add to queue", fontSize = 13.sp) },
           leadingIcon = { Icon(Icons.Default.AddToQueue, null) },
           onClick = { menu = false; queued(AudioHub.addToQueue(context, file)) }
+        )
+        HorizontalDivider()
+      } else if (file.uri != null) {
+        // The playing song: fetch its real album cover (for no picture or a site's banner).
+        DropdownMenuItem(
+          text = { Text("Find album art online", fontSize = 13.sp) },
+          leadingIcon = { Icon(Icons.Default.ImageSearch, null) },
+          onClick = {
+            menu = false
+            askedCover = true
+            Toast.makeText(context, "Looking for album art…", Toast.LENGTH_SHORT).show()
+            AudioHub.findCoverOnline()
+          }
+        )
+        DropdownMenuItem(
+          text = { Text("Use the song's own picture", fontSize = 13.sp) },
+          leadingIcon = { Icon(Icons.Default.Image, null) },
+          onClick = { menu = false; AudioHub.useOwnCover() }
         )
         HorizontalDivider()
       }

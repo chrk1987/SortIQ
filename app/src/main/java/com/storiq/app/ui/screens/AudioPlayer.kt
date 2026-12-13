@@ -120,7 +120,9 @@ class PlayerUiState {
     repeat = p.repeatMode
     speed = p.playbackParameters.speed
     title = p.mediaMetadata.title?.toString().orEmpty()
-    artist = p.mediaMetadata.artist?.toString().orEmpty()
+    // While the lock screen shows the line being sung, the real artist rides along in the extras.
+    artist = p.mediaMetadata.extras?.getString(com.storiq.app.data.audio.AudioHub.BASE_ARTIST)
+      ?: p.mediaMetadata.artist?.toString().orEmpty()
     hasNext = p.hasNextMediaItem()
   }
 }
@@ -1005,8 +1007,15 @@ private fun DrawScope.drawMeter(value: Float, voice: Boolean) {
 @Composable
 private fun AlbumArt(file: FileItem?, modifier: Modifier) {
   val context = LocalContext.current
-  val art by produceState<Bitmap?>(initialValue = null, file?.id) {
+  // A cover found online (for songs with no picture or a download site's banner) wins.
+  val found by com.storiq.app.data.audio.AudioHub.cover.collectAsState()
+  val cover = found?.takeIf { it.id == file?.id }
+  val art by produceState<Bitmap?>(initialValue = null, file?.id, cover) {
     value = null
+    if (cover != null) {
+      value = withContext(Dispatchers.Default) { runCatching { android.graphics.BitmapFactory.decodeByteArray(cover.bytes, 0, cover.bytes.size) }.getOrNull() }
+      if (value != null) return@produceState
+    }
     val uri = file?.uri ?: return@produceState
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       value = withContext(Dispatchers.IO) { runCatching { context.contentResolver.loadThumbnail(uri, Size(720, 720), null) }.getOrNull() }
@@ -1216,6 +1225,16 @@ private fun LyricsView(
   var searching by remember { mutableStateOf(false) }
   var syncing by remember { mutableStateOf(false) }
   var timing by remember { mutableStateOf(false) }
+  var scriptMenu by remember { mutableStateOf(false) }
+  val script by AudioHub.lyricsScript.collectAsStateWithLifecycle()
+  val onLock by AudioHub.lyricsOnLock.collectAsStateWithLifecycle()
+  // Each line in English letters (null for lines already in them), worked out off the main thread.
+  val latin by produceState<List<String?>?>(null, lyrics) {
+    value = null
+    val l = lyrics ?: return@produceState
+    value = withContext(Dispatchers.Default) { l.lines.map { com.storiq.app.data.audio.Transliteration.toLatin(it.text) } }
+  }
+  val hasOtherScript = latin?.any { it != null } == true
   val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     if (uri == null) return@rememberLauncherForActivityResult
     val text = runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
@@ -1285,8 +1304,15 @@ private fun LyricsView(
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (large) 24.dp else 16.dp, vertical = if (large) 40.dp else 14.dp)) {
       itemsIndexed(lyrics.lines) { i, line ->
         val active = i == current
+        val english = latin?.getOrNull(i)
+        Column(
+          Modifier.fillMaxWidth()
+            .then(if (lyrics.synced) Modifier.clickable { onSeek((line.timeMs - offset).coerceAtLeast(0)) } else Modifier)
+            .padding(vertical = if (large) 8.dp else 4.dp),
+          horizontalAlignment = Alignment.CenterHorizontally
+        ) {
         Text(
-          line.text.ifBlank { "♪" },
+          (if (script == AudioHub.SCRIPT_LATIN && english != null) english else line.text).ifBlank { "♪" },
           fontSize = when {
             large && active -> 26.sp
             large -> 20.sp
@@ -1302,9 +1328,23 @@ private fun LyricsView(
           },
           textAlign = TextAlign.Center,
           modifier = Modifier.fillMaxWidth()
-            .then(if (lyrics.synced) Modifier.clickable { onSeek((line.timeMs - offset).coerceAtLeast(0)) } else Modifier)
-            .padding(vertical = if (large) 8.dp else 4.dp)
         )
+        // Both: the English-letters line under the original, a little smaller.
+        if (script == AudioHub.SCRIPT_BOTH && english != null && english.isNotBlank()) Text(
+          english,
+          fontSize = when {
+            large && active -> 18.sp
+            large -> 15.sp
+            active -> 12.sp
+            else -> 11.sp
+          },
+          lineHeight = if (large) 22.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+          fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+          color = (if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.8f),
+          textAlign = TextAlign.Center,
+          modifier = Modifier.fillMaxWidth()
+        )
+        }
       }
       if (tools) item {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
@@ -1323,6 +1363,47 @@ private fun LyricsView(
     if (onExpand != null) {
       FilledTonalIconButton(onClick = onExpand, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(34.dp)) {
         Icon(Icons.Default.Fullscreen, contentDescription = "Full-screen lyrics", modifier = Modifier.size(20.dp))
+      }
+    }
+    // Lyrics in another script (Telugu, Hindi…): show them in English letters, or both.
+    if (tools && (hasOtherScript || lyrics.synced)) Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = if (onExpand != null) 46.dp else 6.dp)) {
+      FilledTonalIconButton(
+        onClick = { scriptMenu = true },
+        modifier = Modifier.size(34.dp),
+        colors = if (script != AudioHub.SCRIPT_ORIGINAL) IconButtonDefaults.filledTonalIconButtonColors(containerColor = MaterialTheme.colorScheme.primaryContainer) else IconButtonDefaults.filledTonalIconButtonColors()
+      ) {
+        Icon(Icons.Default.Translate, contentDescription = "Lyrics options", modifier = Modifier.size(20.dp))
+      }
+      DropdownMenu(expanded = scriptMenu, onDismissRequest = { scriptMenu = false }) {
+        if (hasOtherScript) {
+          Text(
+            "Show the lyrics",
+            fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+          )
+          listOf(
+            AudioHub.SCRIPT_ORIGINAL to "As written",
+            AudioHub.SCRIPT_LATIN to "In English letters",
+            AudioHub.SCRIPT_BOTH to "Both"
+          ).forEach { (mode, label) ->
+            DropdownMenuItem(
+              text = { Text(label, fontSize = 13.sp, fontWeight = if (script == mode) FontWeight.Bold else FontWeight.Normal) },
+              leadingIcon = { Icon(if (script == mode) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked, null, Modifier.size(18.dp)) },
+              onClick = { AudioHub.setLyricsScript(mode); scriptMenu = false }
+            )
+          }
+          HorizontalDivider()
+        }
+        if (lyrics.synced) Row(
+          Modifier.clickable { AudioHub.setLyricsOnLock(!onLock) }.padding(horizontal = 12.dp, vertical = 6.dp).widthIn(max = 230.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(Modifier.weight(1f, fill = false).padding(end = 8.dp)) {
+            Text("Line on the lock screen", fontSize = 13.sp)
+            Text("Shows the line being sung on the lock screen and notification", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          com.storiq.app.ui.components.AppSwitch(checked = onLock, onCheckedChange = { AudioHub.setLyricsOnLock(it) })
+        }
       }
     }
     if (lyrics.synced && tools) {

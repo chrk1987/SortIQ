@@ -28,6 +28,8 @@ class BrowseTree(private val context: Context) {
     return when {
       parentId == ROOT -> listOf(
         folder(SONGS, "Songs"),
+        folder(PLAYED, "Recently played"),
+        folder(MOST, "Most played"),
         folder(RECENT, "Recently added"),
         folder(FAVOURITES, "Favourites"),
         folder(PLAYLISTS, "Playlists")
@@ -39,7 +41,7 @@ class BrowseTree(private val context: Context) {
 
   fun item(mediaId: String): MediaItem? = when (mediaId) {
     ROOT -> root()
-    SONGS, RECENT, FAVOURITES, PLAYLISTS -> folder(mediaId, mediaId)
+    SONGS, RECENT, PLAYED, MOST, FAVOURITES, PLAYLISTS -> folder(mediaId, mediaId)
     else -> songs().firstOrNull { it.id == mediaId }?.let(::playable)
   }
 
@@ -75,6 +77,8 @@ class BrowseTree(private val context: Context) {
     return when {
       parentId == SONGS -> all.sortedBy { it.songTitle.lowercase() }
       parentId == RECENT -> all.sortedByDescending { it.dateMillis }.take(100)
+      parentId == PLAYED -> all.associateBy { it.id }.let { byId -> MusicLibrary.recentIds().mapNotNull { byId[it] } }
+      parentId == MOST -> all.associateBy { it.id }.let { byId -> MusicLibrary.mostPlayedIds().mapNotNull { byId[it] } }
       parentId == FAVOURITES -> MusicLibrary.favourites.value.let { favs -> all.filter { it.id in favs } }
       parentId.startsWith(PLAYLIST_PREFIX) -> {
         val byId = all.associateBy { it.id }
@@ -85,7 +89,7 @@ class BrowseTree(private val context: Context) {
   }
 
   /** Music on the phone (30 s or longer), read straight from the media library. */
-  private fun songs(): List<FileItem> {
+  internal fun songs(): List<FileItem> {
     val collection = MediaStore.Audio.Media.getContentUri("external")
     val projection = arrayOf(
       MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.TITLE,
@@ -150,6 +154,8 @@ class BrowseTree(private val context: Context) {
     const val ROOT = "root"
     const val SONGS = "songs"
     const val RECENT = "recent"
+    const val PLAYED = "played"
+    const val MOST = "most"
     const val FAVOURITES = "favourites"
     const val PLAYLISTS = "playlists"
     const val PLAYLIST_PREFIX = "playlist:"

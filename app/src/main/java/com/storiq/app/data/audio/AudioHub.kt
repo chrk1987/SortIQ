@@ -203,6 +203,10 @@ object AudioHub {
         leveler.appliedDb + (if (fx?.enabled == true) fx.loudGain / 100f else 0f) + maxOf(0f, ToneControl.bass.value, ToneControl.treble.value) * 0.4f,
         _muted.value
       )
+      player?.let { p ->
+        countPlay(p)
+        refreshLook()
+      }
       if (player?.isPlaying == true) main.postDelayed(this, 100) else last = 0L
     }
   }
@@ -220,6 +224,11 @@ object AudioHub {
     prefs = context.getSharedPreferences("storiq_audio_resume", Context.MODE_PRIVATE)
     optionPrefs = context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE)
     _playOnConnect.value = optionPrefs?.getBoolean("play_on_connect", false) == true
+    _lyricsScript.value = optionPrefs?.getInt("lyrics_script", 0) ?: 0
+    _lyricsOnLock.value = optionPrefs?.getBoolean("lyrics_on_lock", true) != false
+    MusicLibrary.init(context)
+    lookId = null
+    p.currentMediaItem?.mediaId?.let { loadCover(it) }
     offsetPrefs = context.getSharedPreferences("storiq_lyrics_offset", Context.MODE_PRIVATE)
     loadLyricsOffset(p.currentMediaItem?.mediaId)
     lastPrefs = context.getSharedPreferences("storiq_audio_last", Context.MODE_PRIVATE)
@@ -247,6 +256,12 @@ object AudioHub {
         }
       }
       override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        // Only the song's details changed (lyric line / cover on the lock screen): not a new song.
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem?.mediaId != null && mediaItem.mediaId == shownId) return
+        shownId = mediaItem?.mediaId
+        countedPlay = false
+        _cover.value = null
+        mediaItem?.mediaId?.let { loadCover(it) }
         val natural = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
         if (natural && anchors.values.none { it.serial == serial + 1 }) {
           // Same audio stream carried on into the next song without a flush: shift its anchor.
@@ -267,6 +282,7 @@ object AudioHub {
         loadLyricsOffset(mediaItem?.mediaId)
         _resumedFrom.value = 0L
         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) main.post { resumeIfSaved() }
+        main.post { refreshLook() }
       }
       override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
         // The song's file is gone (deleted elsewhere): drop it and carry on with the next one.
@@ -305,6 +321,10 @@ object AudioHub {
     sleepFading = false
     savePosition()
     saveLastPlace()
+    player?.let { restoreLook(it) }
+    lookId = null
+    shownId = null
+    _cover.value = null
     unwatchRoute()
     effects?.release()
     effects = null
@@ -332,7 +352,7 @@ object AudioHub {
         ?: LyricsReader.parse(lrc, ".lrc file")?.takeIf { it.synced }
         ?: LyricsReader.parse(embedded, "song file")
         ?: LyricsReader.parse(lrc, ".lrc file")
-      main.post { if (player?.currentMediaItem?.mediaId == id) _lyrics.value = found }
+      main.post { if (player?.currentMediaItem?.mediaId == id) { _lyrics.value = found; refreshLook() } }
     }
   }
 
@@ -804,6 +824,166 @@ object AudioHub {
     _queue.value = emptyList()
     setSleepTimer(0)
   }
+
+  // ------------------------------------------------------------ play history
+
+  private var countedPlay = false
+
+  /** Counts a play once the song has played half a minute (or half of a short song). */
+  private fun countPlay(p: ExoPlayer) {
+    if (countedPlay || !p.isPlaying) return
+    val dur = p.duration.takeIf { it > 0 } ?: return
+    if (p.currentPosition < minOf(30_000L, dur / 2)) return
+    countedPlay = true
+    p.currentMediaItem?.mediaId?.let { MusicLibrary.recordPlay(it) }
+  }
+
+  // ------------------------------------------------------------ lyrics in English letters
+
+  /** How lyrics are shown: [SCRIPT_ORIGINAL], [SCRIPT_LATIN] or [SCRIPT_BOTH]. */
+  private val _lyricsScript = MutableStateFlow(SCRIPT_ORIGINAL)
+  val lyricsScript: StateFlow<Int> = _lyricsScript.asStateFlow()
+
+  fun setLyricsScript(mode: Int) {
+    _lyricsScript.value = mode
+    optionPrefs?.edit()?.putInt("lyrics_script", mode)?.apply()
+    refreshLook()
+  }
+
+  /** Whether the line being sung replaces the artist on the lock screen and notification. */
+  private val _lyricsOnLock = MutableStateFlow(true)
+  val lyricsOnLock: StateFlow<Boolean> = _lyricsOnLock.asStateFlow()
+
+  fun setLyricsOnLock(on: Boolean) {
+    _lyricsOnLock.value = on
+    optionPrefs?.edit()?.putBoolean("lyrics_on_lock", on)?.apply()
+    refreshLook()
+  }
+
+  // ------------------------------------------------------------ album covers
+
+  /** A cover found online for song [id] (the song file is not changed). */
+  class Cover(val id: String, val file: java.io.File, val bytes: ByteArray)
+
+  private val _cover = MutableStateFlow<Cover?>(null)
+  val cover: StateFlow<Cover?> = _cover.asStateFlow()
+
+  private val artThread = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+  /** Uses a cover found before, or looks one up when the song has no picture or a site's banner. */
+  private fun loadCover(id: String, force: Boolean = false) {
+    val ctx = appContext ?: return
+    val song = _queue.value.firstOrNull { it.id == id }
+    artThread.execute {
+      val file = runCatching {
+        if (AlbumArtStore.keepsOwn(ctx, id) && !force) return@runCatching null
+        AlbumArtStore.cached(ctx, id)?.takeUnless { force } ?: run {
+          if (song == null || !isOnline(ctx)) null
+          else if (force || (AlbumArtStore.shouldLook(ctx, id) && AlbumArtStore.needsCover(ctx, song))) AlbumArtStore.find(ctx, song)
+          else null
+        }
+      }.onFailure { Log.w(TAG, "Cover lookup failed", it) }.getOrNull()
+      val bytes = file?.let { runCatching { it.readBytes() }.getOrNull() }
+      main.post {
+        if (player?.currentMediaItem?.mediaId != id && _controller.value?.currentMediaItem?.mediaId != id) return@post
+        _cover.value = if (file != null && bytes != null) Cover(id, file, bytes) else null
+        if (force) _coverSearch.value = if (file != null) CoverSearch.FOUND else CoverSearch.NOT_FOUND
+        refreshLook()
+      }
+    }
+  }
+
+  enum class CoverSearch { IDLE, SEARCHING, FOUND, NOT_FOUND, OFFLINE }
+  private val _coverSearch = MutableStateFlow(CoverSearch.IDLE)
+  val coverSearch: StateFlow<CoverSearch> = _coverSearch.asStateFlow()
+
+  /** Looks the playing song's cover up online now (from the song's menu). */
+  fun findCoverOnline() {
+    val ctx = appContext ?: return
+    val id = currentId() ?: return
+    if (!isOnline(ctx)) { _coverSearch.value = CoverSearch.OFFLINE; return }
+    _coverSearch.value = CoverSearch.SEARCHING
+    loadCover(id, force = true)
+  }
+
+  /** Goes back to the picture inside the song file for the playing song. */
+  fun useOwnCover() {
+    val ctx = appContext ?: return
+    val id = currentId() ?: return
+    AlbumArtStore.useOwn(ctx, id)
+    _cover.value = null
+    _coverSearch.value = CoverSearch.IDLE
+    refreshLook()
+  }
+
+  // ------------------------------------------------------------ lock screen / notification look
+
+  /** Song whose details we may have changed, and its details as they were. */
+  private var lookId: String? = null
+  private var lookBase: MediaMetadata? = null
+  /** The song the app last treated as "now playing" (to tell detail updates from new songs). */
+  private var shownId: String? = null
+  private var lineKey = ""
+  private var lineText = ""
+
+  /**
+   * Shows the line being sung in place of the artist, and the found cover, on the lock screen,
+   * notification and car screen. The song is swapped for itself with new details, which doesn't
+   * interrupt playback; the old details go back when the next song starts.
+   */
+  private fun refreshLook() {
+    val p = player ?: return
+    val index = p.currentMediaItemIndex
+    val item = p.currentMediaItem ?: return
+    val id = item.mediaId
+    if (lookId != id) {
+      restoreLook(p)
+      lookId = id
+      lookBase = item.mediaMetadata
+    }
+    val base = lookBase ?: return
+    val ly = _lyrics.value
+    val idx = if (_lyricsOnLock.value && ly != null && ly.synced) ly.indexAt(p.currentPosition + _lyricsOffset.value) else -1
+    val key = "$id/$idx/${_lyricsScript.value}"
+    if (key != lineKey) {
+      lineKey = key
+      val raw = ly?.lines?.getOrNull(idx)?.text?.trim().orEmpty()
+      lineText = if (raw.isNotEmpty() && _lyricsScript.value != SCRIPT_ORIGINAL) Transliteration.toLatin(raw) ?: raw else raw
+    }
+    val cover = _cover.value?.takeIf { it.id == id }
+    val artist = if (lineText.isNotEmpty()) "\u266A $lineText" else base.artist?.toString()
+    val artUri = cover?.let { android.net.Uri.fromFile(it.file) } ?: base.artworkUri
+    val now = item.mediaMetadata
+    if (now.artist?.toString() == artist && now.artworkUri == artUri) return
+    val b = base.buildUpon()
+      .setArtist(artist)
+      .setExtras(android.os.Bundle().apply { putString(BASE_ARTIST, base.artist?.toString().orEmpty()) })
+    if (cover != null) b.setArtworkData(cover.bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER).setArtworkUri(artUri)
+    runCatching { p.replaceMediaItem(index, item.buildUpon().setMediaMetadata(b.build()).build()) }
+      .onFailure { Log.w(TAG, "Couldn't update the song details", it) }
+  }
+
+  /** Puts the song's own details back on the song we changed (it may have moved or gone). */
+  private fun restoreLook(p: ExoPlayer) {
+    val id = lookId ?: return
+    val base = lookBase ?: return
+    lookId = null
+    lookBase = null
+    lineKey = ""
+    for (i in 0 until p.mediaItemCount) {
+      val it = p.getMediaItemAt(i)
+      if (it.mediaId == id && it.mediaMetadata != base) {
+        runCatching { p.replaceMediaItem(i, it.buildUpon().setMediaMetadata(base).build()) }
+        return
+      }
+    }
+  }
+
+  const val SCRIPT_ORIGINAL = 0
+  const val SCRIPT_LATIN = 1
+  const val SCRIPT_BOTH = 2
+  /** Metadata extra holding the real artist while the lock screen shows a lyric line instead. */
+  const val BASE_ARTIST = "storiq_artist"
 
   private fun FileItem.toMediaItem(): MediaItem = MediaItem.Builder()
     .setMediaId(id)

@@ -44,7 +44,45 @@ object MusicLibrary {
         }
       }
     }.getOrDefault(emptyMap())
+    _plays.value = runCatching {
+      val o = JSONObject(p.getString("plays", "{}")!!)
+      buildMap {
+        o.keys().forEach { id ->
+          val a = o.getJSONArray(id)
+          put(id, PlayStat(a.getInt(0), a.getLong(1)))
+        }
+      }
+    }.getOrDefault(emptyMap())
   }
+
+  // ------------------------------------------------------------ play history
+
+  /** How often a song was played (past the first half minute) and when it was last played. */
+  data class PlayStat(val count: Int, val lastMillis: Long)
+
+  private val _plays = MutableStateFlow<Map<String, PlayStat>>(emptyMap())
+  val plays: StateFlow<Map<String, PlayStat>> = _plays.asStateFlow()
+
+  fun recordPlay(id: String) {
+    val old = _plays.value[id]
+    var map = _plays.value + (id to PlayStat((old?.count ?: 0) + 1, System.currentTimeMillis()))
+    // Keep the history small: the 500 most recently played songs.
+    if (map.size > 500) map = map.entries.sortedByDescending { it.value.lastMillis }.take(500).associate { it.key to it.value }
+    _plays.value = map
+    val o = JSONObject()
+    map.forEach { (k, s) -> o.put(k, JSONArray().put(s.count).put(s.lastMillis)) }
+    prefs?.edit()?.putString("plays", o.toString())?.apply()
+  }
+
+  /** Ids of recently played songs, newest first. */
+  fun recentIds(stats: Map<String, PlayStat> = _plays.value, limit: Int = 100): List<String> =
+    stats.entries.sortedByDescending { it.value.lastMillis }.take(limit).map { it.key }
+
+  /** Ids of the most played songs (played at least twice), most first. */
+  fun mostPlayedIds(stats: Map<String, PlayStat> = _plays.value, limit: Int = 100): List<String> =
+    stats.entries.filter { it.value.count >= 2 }
+      .sortedWith(compareByDescending<Map.Entry<String, PlayStat>> { it.value.count }.thenByDescending { it.value.lastMillis })
+      .take(limit).map { it.key }
 
   // ------------------------------------------------------------ favourites
 

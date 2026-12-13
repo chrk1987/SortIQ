@@ -125,26 +125,8 @@ object LyricsStore {
       .take(30)
   }
 
-  /**
-   * Song names written in another script (Hindi in Devanagari, Telugu, Tamil…) as plain Latin letters,
-   * since most online lyrics are listed that way. Hindi drops the unspoken final "a" (तुम → "tum").
-   * Null when the title is already Latin or the phone can't transliterate (before Android 10).
-   */
-  private fun latin(title: String): String? {
-    if (title.none { it.isLetter() && it.code > 0x24F }) return null
-    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return null
-    return runCatching {
-      val tr = android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII")
-      title.split(Regex("\\s+")).joinToString(" ") { word ->
-        var w = tr.transliterate(word).lowercase()
-        // Last Devanagari mark: a bare consonant (no vowel sign, no virama) carries the unspoken "a".
-        val last = word.lastOrNull { it.isLetter() || it.code in 0x0900..0x097F }?.code
-        val bareConsonant = last != null && (last in 0x0915..0x0939 || last in 0x0958..0x095F)
-        if (bareConsonant && w.endsWith("a") && w.length > 2) w = w.dropLast(1)
-        w
-      }.trim().ifBlank { null }
-    }.getOrNull()
-  }
+  /** Song names in another script (Devanagari, Telugu…) in Latin letters, as most online lyrics are listed. */
+  private fun latin(title: String): String? = Transliteration.toLatin(title)?.lowercase()
 
   /** Best result from a search: same length (±6 s), synced first; [sameName] also requires a sound-alike title. */
   private fun pickFromSearch(body: String, sec: Long, sameName: String? = null): String? {
