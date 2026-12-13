@@ -42,26 +42,69 @@ object LyricsStore {
   fun fetchOnline(title: String, artist: String, album: String, durationMs: Long): String? {
     if (title.isBlank()) return null
     val sec = durationMs / 1000
-    // 1. Exact match (needs artist and length).
-    if (artist.isNotBlank() && sec > 0) {
-      val q = "track_name=${enc(title)}&artist_name=${enc(artist)}" +
-        (if (album.isNotBlank()) "&album_name=${enc(album)}" else "") + "&duration=$sec"
-      get("$API/get?$q")?.let { body ->
-        pick(JSONObject(body))?.let { return it }
-      }
+    val titles = LyricsQuery.titleVariants(title, latin(title))
+    val artists = LyricsQuery.artistVariants(artist)
+    val movie = LyricsQuery.cleanAlbum(album)
+    // Most likely first; stops at the first hit. A cap keeps a song with no lyrics from taking long.
+    var budget = 10
+    val tried = HashSet<String>()
+    fun attempt(url: String, read: (String) -> String?): String? {
+      if (budget <= 0 || !tried.add(url)) return null
+      budget--
+      return get(url)?.let { runCatching { read(it) }.getOrNull() }
     }
-    // 2. Search with the artist, then by title alone (file tags are often wrong); closest length, synced first.
-    val queries = listOfNotNull(
-      if (artist.isNotBlank()) "track_name=${enc(title)}&artist_name=${enc(artist)}" else null,
-      "q=${enc(title)}"
-    )
-    return queries.firstNotNullOfOrNull { q -> search(q, sec) }
+    fun exact(t: String, a: String) = if (a.isBlank() || sec <= 0) null else attempt(
+      "$API/get?track_name=${enc(t)}&artist_name=${enc(a)}" +
+        (if (movie.isNotBlank()) "&album_name=${enc(movie)}" else "") + "&duration=$sec"
+    ) { pick(JSONObject(it)) }
+    fun search(query: String, sameName: String? = null) = attempt("$API/search?$query") { pickFromSearch(it, sec, sameName) }
+
+    val t0 = titles.first()
+    // 1. Exact match: full artist list, then just the main artist ("Arijit Singh, Pritam" → "Arijit Singh").
+    artists.forEach { a -> exact(t0, a)?.let { return it } }
+    // 2. Same film, title spelled another way ("Priya Ragale" / "Priya Raagale"): search the film for
+    //    the title's first word and keep only a song that sounds the same and is as long.
+    val latinTitle = titles.firstOrNull { t -> t.none { it.isLetter() && it.code > 0x24F } }
+    val word = latinTitle?.let { LyricsQuery.keyWord(it) }
+    if (movie.isNotBlank() && word != null) {
+      search("track_name=${enc(word)}&album_name=${enc(movie)}", sameName = latinTitle)?.let { return it }
+    }
+    // 3. Each title form with each artist form, then free text with the film / album, then the title alone.
+    titles.forEach { t ->
+      artists.filter { it.isNotBlank() }.forEach { a -> search("track_name=${enc(t)}&artist_name=${enc(a)}")?.let { return it } }
+      if (movie.isNotBlank()) search("q=${enc("$t $movie")}")?.let { return it }
+      search("q=${enc(t)}")?.let { return it }
+    }
+    return null
   }
 
-  private fun search(query: String, sec: Long): String? {
-    val results = get("$API/search?$query")?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return null
+  /**
+   * Song names written in another script (Hindi in Devanagari, Telugu, Tamil…) as plain Latin letters,
+   * since most online lyrics are listed that way. Hindi drops the unspoken final "a" (तुम → "tum").
+   * Null when the title is already Latin or the phone can't transliterate (before Android 10).
+   */
+  private fun latin(title: String): String? {
+    if (title.none { it.isLetter() && it.code > 0x24F }) return null
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return null
+    return runCatching {
+      val tr = android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII")
+      title.split(Regex("\\s+")).joinToString(" ") { word ->
+        var w = tr.transliterate(word).lowercase()
+        // Last Devanagari mark: a bare consonant (no vowel sign, no virama) carries the unspoken "a".
+        val last = word.lastOrNull { it.isLetter() || it.code in 0x0900..0x097F }?.code
+        val bareConsonant = last != null && (last in 0x0915..0x0939 || last in 0x0958..0x095F)
+        if (bareConsonant && w.endsWith("a") && w.length > 2) w = w.dropLast(1)
+        w
+      }.trim().ifBlank { null }
+    }.getOrNull()
+  }
+
+  /** Best result from a search: same length (±6 s), synced first; [sameName] also requires a sound-alike title. */
+  private fun pickFromSearch(body: String, sec: Long, sameName: String? = null): String? {
+    val results = runCatching { JSONArray(body) }.getOrNull() ?: return null
     val candidates = (0 until results.length()).map { results.getJSONObject(it) }
       .filter { !it.optBoolean("instrumental", false) }
+      .filter { sameName == null || LyricsQuery.soundsAlike(it.optString("trackName"), sameName) }
       .filter { sec <= 0 || abs(it.optDouble("duration", 0.0) - sec) <= 6 }
       .sortedWith(
         compareBy<JSONObject> { if (it.optString("syncedLyrics").isNullOrBlank() || it.isNull("syncedLyrics")) 1 else 0 }

@@ -390,7 +390,10 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
     if (showEq) {
       ModalBottomSheet(onDismissRequest = { showEq = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         val fx = AudioHub.effects
-        if (fx != null) EqualizerPanel(fx) else Text("Start playing to use the equalizer.", fontSize = 12.sp, modifier = Modifier.padding(20.dp))
+        // Rebuilt when headphones come or go, so it shows that output's own settings.
+        val onSpeakerNow by AudioHub.onSpeaker.collectAsStateWithLifecycle()
+        if (fx != null) key(onSpeakerNow) { EqualizerPanel(fx) }
+        else Text("Start playing to use the equalizer.", fontSize = 12.sp, modifier = Modifier.padding(20.dp))
       }
     }
     if (showDisplaySettings) {
@@ -887,15 +890,17 @@ private fun EqualizerPanel(effects: AudioEffects) {
       if (effects.supported) AppSwitch(checked = effects.enabled, onCheckedChange = { on -> change { effects.setEnabled(on) } })
     }
     val onSpeaker by AudioHub.onSpeaker.collectAsStateWithLifecycle()
-    if (onSpeaker) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Default.Headphones, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(6.dp))
-        Text(
-          "Playing on the phone speaker: equalizer, tone and volume boost are paused. They switch on when headphones connect.",
-          fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-      }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Icon(
+        if (onSpeaker) Icons.Default.Speaker else Icons.Default.Headphones, null, Modifier.size(14.dp),
+        tint = MaterialTheme.colorScheme.primary
+      )
+      Spacer(Modifier.width(6.dp))
+      Text(
+        if (onSpeaker) "Settings for the phone speaker. Headphones keep their own and switch back by themselves."
+        else "Settings for headphones. The phone speaker keeps its own.",
+        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+      )
     }
     if (!effects.supported) {
       Text("This phone doesn't offer an equalizer to apps. Bass and Treble below still work.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

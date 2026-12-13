@@ -42,7 +42,8 @@ fun SettingsScreen(
   onNavigateToOptimize: () -> Unit = {},
   onNavigateToDrive: () -> Unit = {},
   onNavigateToPremium: () -> Unit,
-  onNavigateToHistory: () -> Unit
+  onNavigateToHistory: () -> Unit,
+  onNavigateToCrashes: () -> Unit = {}
 ) {
   var showThemeDialog by remember { mutableStateOf(false) }
   var showColorThemeDialog by remember { mutableStateOf(false) }
@@ -283,6 +284,13 @@ fun SettingsScreen(
               subtitle = "View past cleanup logs",
               onClick = onNavigateToHistory,
               modifier = Modifier.testTag("history_setting_item")
+            )
+
+            SettingsItem(
+              icon = Icons.Default.BugReport,
+              title = "Crash history",
+              subtitle = "Recent crashes or freezes, to check or share",
+              onClick = onNavigateToCrashes
             )
 
             SettingsItem(

@@ -20,6 +20,11 @@ class StorIQApp : Application(), ImageLoaderFactory {
   val deleter: MediaDeleter by lazy { MediaDeleter(this) }
   val optimizer: MediaOptimizer by lazy { MediaOptimizer(this) }
 
+  override fun onCreate() {
+    super.onCreate()
+    com.storiq.app.data.CrashLog.install(this)
+  }
+
   override fun newImageLoader(): ImageLoader =
     ImageLoader.Builder(this)
       .components { add(VideoFrameDecoder.Factory()) }

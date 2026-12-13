@@ -30,19 +30,31 @@ object ToneControl {
   private val _treble = MutableStateFlow(0f)
   val treble: StateFlow<Float> = _treble.asStateFlow()
 
-  /** True on the phone speaker: the knobs keep their values but aren't applied. */
-  @Volatile var bypass = false
+  /** "" = headphones (and other outputs), "spk_" = the phone's own speaker; each keeps its own knobs. */
+  private var prefix = ""
 
   fun init(context: Context) {
     if (prefs != null) return
-    val p = context.applicationContext.getSharedPreferences("storiq_audio_tone", Context.MODE_PRIVATE)
-    prefs = p
-    _bass.value = p.getFloat("bass", 0f)
-    _treble.value = p.getFloat("treble", 0f)
+    prefs = context.applicationContext.getSharedPreferences("storiq_audio_tone", Context.MODE_PRIVATE)
+    load()
   }
 
-  fun setBass(db: Float) { _bass.value = snap(db); prefs?.edit()?.putFloat("bass", _bass.value)?.apply() }
-  fun setTreble(db: Float) { _treble.value = snap(db); prefs?.edit()?.putFloat("treble", _treble.value)?.apply() }
+  private fun load() {
+    val p = prefs ?: return
+    _bass.value = p.getFloat(prefix + "bass", 0f)
+    _treble.value = p.getFloat(prefix + "treble", 0f)
+  }
+
+  /** Switches to the phone speaker's own knobs (true) or the headphones' (false). */
+  fun useSpeakerProfile(on: Boolean) {
+    val p = if (on) "spk_" else ""
+    if (p == prefix) return
+    prefix = p
+    load()
+  }
+
+  fun setBass(db: Float) { _bass.value = snap(db); prefs?.edit()?.putFloat(prefix + "bass", _bass.value)?.apply() }
+  fun setTreble(db: Float) { _treble.value = snap(db); prefs?.edit()?.putFloat(prefix + "treble", _treble.value)?.apply() }
 
   /** Half-dB steps within ±[MAX_DB]. */
   private fun snap(db: Float) = (Math.round(db.coerceIn(-MAX_DB, MAX_DB) * 2f) / 2f)
@@ -88,9 +100,8 @@ class ToneProcessor : BaseAudioProcessor() {
     val size = inputBuffer.remaining()
     if (size == 0) return
     val out = replaceOutputBuffer(size)
-    val off = ToneControl.bypass
-    val bass = if (off) 0f else ToneControl.bass.value
-    val treble = if (off) 0f else ToneControl.treble.value
+    val bass = ToneControl.bass.value
+    val treble = ToneControl.treble.value
     val input = inputBuffer.order(ByteOrder.nativeOrder())
     if (bass == 0f && treble == 0f) {
       out.put(input)

@@ -384,8 +384,8 @@ object AudioHub {
   // ------------------------------------------------------------ speaker vs headphones
 
   /**
-   * True while sound comes out of the phone's own speaker. The equalizer and tone are tuned for
-   * headphones, so they pause there and come back as soon as headphones (wired, USB, Bluetooth) connect.
+   * True while sound comes out of the phone's own speaker. The speaker and headphones (wired, USB,
+   * Bluetooth…) each keep their own equalizer, tone and boost; the right set loads automatically.
    */
   private val _onSpeaker = MutableStateFlow(false)
   val onSpeaker: StateFlow<Boolean> = _onSpeaker.asStateFlow()
@@ -401,10 +401,10 @@ object AudioHub {
 
   private fun updateRoute(am: AudioManager) {
     val speaker = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type in EXTERNAL_OUTPUTS }
-    if (speaker != _onSpeaker.value) Log.i(TAG, if (speaker) "Phone speaker: equalizer and tone paused" else "Headphones: equalizer and tone on")
+    if (speaker != _onSpeaker.value) Log.i(TAG, if (speaker) "Phone speaker: speaker sound settings" else "Headphones: headphone sound settings")
+    ToneControl.useSpeakerProfile(speaker)
+    effects?.useSpeakerProfile(speaker)
     _onSpeaker.value = speaker
-    ToneControl.bypass = speaker
-    effects?.setSpeakerBypass(speaker)
   }
 
   private fun watchRoute(context: Context) {
@@ -577,6 +577,65 @@ object AudioHub {
     _queue.value = _queue.value.filter { it.id !in ids }
     if (_queue.value.isEmpty()) stop()
   }
+
+  enum class Enqueued { PLAYING_NOW, NEXT, LAST, ALREADY_PLAYING }
+
+  /** Puts [file] right after the current song (moving it there if it's already queued). */
+  fun playNext(context: Context, file: FileItem): Enqueued = enqueue(context, file, next = true)
+
+  /** Puts [file] at the end of the queue (moving it there if it's already queued). */
+  fun addToQueue(context: Context, file: FileItem): Enqueued = enqueue(context, file, next = false)
+
+  private fun enqueue(context: Context, file: FileItem, next: Boolean): Enqueued {
+    val p = player
+    if (p == null || p.mediaItemCount == 0 || _queue.value.size != p.mediaItemCount) {
+      // Nothing queued yet: just play it.
+      playQueue(context, listOf(file), 0)
+      return Enqueued.PLAYING_NOW
+    }
+    val q = _queue.value.toMutableList()
+    val cur = p.currentMediaItemIndex
+    val existing = q.indexOfFirst { it.id == file.id }
+    if (existing == cur) return Enqueued.ALREADY_PLAYING
+    // Each song appears once in the queue, so a queued one is moved rather than added again.
+    val target: Int
+    if (existing >= 0) {
+      target = when {
+        !next -> q.size - 1
+        existing < cur -> cur // the current song shifts left once this one is taken out
+        else -> cur + 1
+      }
+      p.moveMediaItem(existing, target)
+      q.add(target, q.removeAt(existing))
+    } else {
+      target = if (next) cur + 1 else q.size
+      p.addMediaItem(target, file.toMediaItem())
+      q.add(target, file)
+    }
+    _queue.value = q
+    if (p.shuffleModeEnabled) placeInShuffle(p, target, next)
+    return if (next) Enqueued.NEXT else Enqueued.LAST
+  }
+
+  /** With shuffle on, the song still plays next (or last) rather than at a random spot. */
+  @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+  private fun placeInShuffle(p: ExoPlayer, index: Int, next: Boolean) {
+    val tl = p.currentTimeline
+    val order = ArrayList<Int>(tl.windowCount)
+    var i = tl.getFirstWindowIndex(true)
+    while (i != androidx.media3.common.C.INDEX_UNSET && order.size < tl.windowCount) {
+      order += i
+      i = tl.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, true)
+    }
+    if (order.size != tl.windowCount) return
+    order.remove(index)
+    val at = if (next) order.indexOf(p.currentMediaItemIndex) + 1 else order.size
+    order.add(at.coerceIn(0, order.size), index)
+    p.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), SystemClock.elapsedRealtime()))
+  }
+
+  /** Id of the song playing now (null when nothing is). */
+  fun currentId(): String? = player?.currentMediaItem?.mediaId
 
   /** A car screen (Android Auto) started a list: show the same queue in the app. */
   internal fun setQueueFromBrowser(files: List<FileItem>) {

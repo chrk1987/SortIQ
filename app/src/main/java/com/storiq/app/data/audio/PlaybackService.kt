@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -21,6 +22,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.CommandButton
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -60,7 +68,31 @@ class PlaybackService : MediaLibraryService() {
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
     tree = BrowseTree(this)
+    MusicLibrary.init(this)
     session = MediaLibrarySession.Builder(this, player, object : MediaLibrarySession.Callback {
+        // Lock screen, notification, watch and car get two extra buttons: favourite and shuffle.
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+          val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+            .add(CMD_FAVOURITE).add(CMD_SHUFFLE).build()
+          return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+            .setAvailableSessionCommands(commands)
+            .setCustomLayout(extraButtons())
+            .build()
+        }
+
+        override fun onCustomCommand(
+          session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle
+        ): ListenableFuture<SessionResult> {
+          val p = session.player
+          when (customCommand.customAction) {
+            ACTION_FAVOURITE -> p.currentMediaItem?.mediaId?.let { MusicLibrary.toggleFavourite(it) }
+            ACTION_SHUFFLE -> p.shuffleModeEnabled = !p.shuffleModeEnabled
+            else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+          }
+          refreshButtons()
+          return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
         override fun onGetLibraryRoot(
           session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?
         ): ListenableFuture<LibraryResult<MediaItem>> = Futures.immediateFuture(LibraryResult.ofItem(tree.root(), params))
@@ -140,6 +172,39 @@ class PlaybackService : MediaLibraryService() {
       })
       .setSessionActivity(open)
       .build()
+
+    // Keep the heart and shuffle buttons in step with the song, the shuffle switch and the app.
+    player.addListener(object : Player.Listener {
+      override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = refreshButtons()
+      override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = refreshButtons()
+    })
+    scope.launch { MusicLibrary.favourites.collect { refreshButtons() } }
+  }
+
+  private val scope = MainScope()
+
+  private fun extraButtons(): ImmutableList<CommandButton> {
+    val p = session?.player
+    val id = p?.currentMediaItem?.mediaId
+    val fav = id != null && MusicLibrary.isFavourite(id)
+    val shuffle = p?.shuffleModeEnabled == true
+    @Suppress("DEPRECATION")
+    return ImmutableList.of(
+      CommandButton.Builder()
+        .setDisplayName(if (fav) "Remove from favourites" else "Add to favourites")
+        .setIconResId(if (fav) R.drawable.ic_notif_favorite else R.drawable.ic_notif_favorite_border)
+        .setSessionCommand(CMD_FAVOURITE)
+        .build(),
+      CommandButton.Builder()
+        .setDisplayName(if (shuffle) "Turn shuffle off" else "Turn shuffle on")
+        .setIconResId(if (shuffle) R.drawable.ic_notif_shuffle_on else R.drawable.ic_notif_shuffle_off)
+        .setSessionCommand(CMD_SHUFFLE)
+        .build()
+    )
+  }
+
+  private fun refreshButtons() {
+    session?.setCustomLayout(extraButtons())
   }
 
   private companion object {
@@ -147,6 +212,10 @@ class PlaybackService : MediaLibraryService() {
     /** Same id Media3 uses for its player notification, so it simply replaces ours. */
     const val NOTIFICATION_ID = 1001
     const val START_CHANNEL = "storiq_playback_start"
+    const val ACTION_FAVOURITE = "storiq.favourite"
+    const val ACTION_SHUFFLE = "storiq.shuffle"
+    val CMD_FAVOURITE = SessionCommand(ACTION_FAVOURITE, Bundle.EMPTY)
+    val CMD_SHUFFLE = SessionCommand(ACTION_SHUFFLE, Bundle.EMPTY)
   }
 
   // ------------------------------------------------------------ "keeps stopping" guard
@@ -223,6 +292,7 @@ class PlaybackService : MediaLibraryService() {
   }
 
   override fun onDestroy() {
+    scope.cancel()
     main.removeCallbacksAndMessages(null)
     AudioHub.detach()
     session?.run {

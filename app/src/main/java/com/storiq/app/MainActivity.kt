@@ -173,6 +173,7 @@ class MainActivity : FragmentActivity() {
         ) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
       }
       var showHistoryScreen by rememberSaveable { mutableStateOf(false) }
+      var showCrashScreen by rememberSaveable { mutableStateOf(false) }
       var showPremiumScreen by rememberSaveable { mutableStateOf(false) }
       var showCloudScreen by rememberSaveable { mutableStateOf(false) }
       var aiPromptQuery by remember { mutableStateOf<String?>(null) }
@@ -280,7 +281,7 @@ class MainActivity : FragmentActivity() {
           return@StorIQTheme
         }
 
-        BackHandler(enabled = currentScreen != "home" && !showHistoryScreen && !showPremiumScreen && !showCloudScreen && !showDriveScreen && !showAppCacheScreen) {
+        BackHandler(enabled = currentScreen != "home" && !showHistoryScreen && !showCrashScreen && !showPremiumScreen && !showCloudScreen && !showDriveScreen && !showAppCacheScreen) {
           // AI is opened from Settings (or Home); back returns there.
           currentScreen = if (currentScreen == "ai_curator" && aiFromSettings) "settings" else "home"
         }
@@ -307,6 +308,8 @@ class MainActivity : FragmentActivity() {
             phoneVideos = files.filter { it.category == FileCategory.LARGE_VIDEO && it.source == com.storiq.app.data.FileSource.MEDIA_STORE },
             onFreePhoneFiles = { ids -> viewModel.deleteBackedUp(ids) }
           )
+        } else if (showCrashScreen) {
+          com.storiq.app.ui.screens.CrashHistoryScreen(onBack = { showCrashScreen = false })
         } else if (showHistoryScreen) {
           CleanupHistoryScreen(
             history = cleanupHistory,
@@ -471,7 +474,8 @@ class MainActivity : FragmentActivity() {
                     aiFromSettings = true
                     currentScreen = "ai_curator"
                   },
-                  onNavigateToHistory = { showHistoryScreen = true }
+                  onNavigateToHistory = { showHistoryScreen = true },
+                  onNavigateToCrashes = { showCrashScreen = true }
                 )
               }
             }

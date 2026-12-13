@@ -33,41 +33,56 @@ class AudioEffects(context: Context, sessionId: Int) {
     return if (hz >= 1000) "${"%.1f".format(hz / 1000f).removeSuffix(".0")}k" else "$hz"
   }
 
-  var enabled: Boolean = prefs.getBoolean("enabled", false)
+  /**
+   * Which saved set is in use: "" = headphones (and other outputs), "spk_" = the phone's own
+   * speaker. Each output keeps its own equalizer, bass, surround and boost.
+   */
+  private var prefix = ""
+  val forSpeaker: Boolean get() = prefix == SPEAKER
+
+  var enabled: Boolean = false
     private set
   /** Index into [presets], or -1 for custom band levels. */
-  var preset: Int = prefs.getInt("preset", -1)
+  var preset: Int = -1
     private set
   var levels: List<Int> = List(bandCount) { 0 }
     private set
-  var bassStrength: Int = prefs.getInt("bass", 0)
+  var bassStrength: Int = 0
     private set
-  var virtStrength: Int = prefs.getInt("virt", 0)
+  var virtStrength: Int = 0
     private set
   /** Extra loudness in millibels (0–1500). */
-  var loudGain: Int = prefs.getInt("loud", 0)
+  var loudGain: Int = 0
     private set
 
   init {
-    val saved = prefs.getString("bands", null)?.split(',')?.mapNotNull { it.toIntOrNull() }
-    levels = if (saved != null && saved.size == bandCount) saved else List(bandCount) { 0 }
+    load()
     apply()
   }
 
-  /** On the phone speaker the (headphone-tuned) equalizer, bass boost and surround are paused. */
-  private var speakerBypass = false
+  private fun load() {
+    enabled = prefs.getBoolean(prefix + "enabled", false)
+    preset = prefs.getInt(prefix + "preset", -1)
+    bassStrength = prefs.getInt(prefix + "bass", 0)
+    virtStrength = prefs.getInt(prefix + "virt", 0)
+    loudGain = prefs.getInt(prefix + "loud", 0)
+    val saved = prefs.getString(prefix + "bands", null)?.split(',')?.mapNotNull { it.toIntOrNull() }
+    levels = if (saved != null && saved.size == bandCount) saved else List(bandCount) { 0 }
+  }
 
-  fun setSpeakerBypass(on: Boolean) {
-    if (on == speakerBypass) return
-    speakerBypass = on
+  /** Switches to the phone speaker's own settings (true) or the headphones' (false). */
+  fun useSpeakerProfile(on: Boolean) {
+    val p = if (on) SPEAKER else ""
+    if (p == prefix) return
+    prefix = p
+    load()
     apply()
   }
 
   private fun apply() = runCatching {
-    val active = enabled && !speakerBypass
-    eq?.enabled = active
-    bass?.enabled = active && bassStrength > 0
-    virt?.enabled = active && virtStrength > 0
+    eq?.enabled = enabled
+    bass?.enabled = enabled && bassStrength > 0
+    virt?.enabled = enabled && virtStrength > 0
     if (enabled) {
       if (preset in presets.indices) {
         eq?.usePreset(preset.toShort())
@@ -83,8 +98,8 @@ class AudioEffects(context: Context, sessionId: Int) {
   }.onFailure { Log.w(TAG, "Applying effects failed", it) }
 
   private fun save() = prefs.edit()
-    .putBoolean("enabled", enabled).putInt("preset", preset).putString("bands", levels.joinToString(","))
-    .putInt("bass", bassStrength).putInt("virt", virtStrength).putInt("loud", loudGain).apply()
+    .putBoolean(prefix + "enabled", enabled).putInt(prefix + "preset", preset).putString(prefix + "bands", levels.joinToString(","))
+    .putInt(prefix + "bass", bassStrength).putInt(prefix + "virt", virtStrength).putInt(prefix + "loud", loudGain).apply()
 
   /** Automatic gain (Auto volume + Noise boost), in millibels, added on top of the user's boost. */
   private var extraGain = 0
@@ -96,8 +111,7 @@ class AudioEffects(context: Context, sessionId: Int) {
   }
 
   private fun applyLoud() = runCatching {
-    // The user's Volume boost is for headphones too; Auto volume / Noise boost still work on the speaker.
-    val total = (if (enabled && !speakerBypass) loudGain else 0) + extraGain
+    val total = (if (enabled) loudGain else 0) + extraGain
     if (total > 0) {
       loud?.setTargetGain(total)
       loud?.enabled = true
@@ -122,5 +136,8 @@ class AudioEffects(context: Context, sessionId: Int) {
     runCatching { virt?.release() }; runCatching { loud?.release() }
   }
 
-  private companion object { const val TAG = "StorIQAudioFx" }
+  private companion object {
+    const val TAG = "StorIQAudioFx"
+    const val SPEAKER = "spk_"
+  }
 }

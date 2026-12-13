@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.storiq.app.data.FileItem
 import com.storiq.app.data.Formatters
 import com.storiq.app.data.StorageScanner
+import com.storiq.app.data.audio.AudioHub
 import com.storiq.app.data.audio.MusicLibrary
 import com.storiq.app.data.audio.SongNames
 import com.storiq.app.data.audio.songArtist
@@ -463,6 +464,28 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
       Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(iconSize))
     }
     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+      if (file.uri != null && file.id != AudioHub.currentId()) {
+        fun queued(r: AudioHub.Enqueued) {
+          val msg = when (r) {
+            AudioHub.Enqueued.NEXT -> "\"${file.songTitle}\" plays next"
+            AudioHub.Enqueued.LAST -> "\"${file.songTitle}\" added to the end of the queue"
+            AudioHub.Enqueued.PLAYING_NOW -> "Playing \"${file.songTitle}\""
+            AudioHub.Enqueued.ALREADY_PLAYING -> "\"${file.songTitle}\" is playing now"
+          }
+          Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+        DropdownMenuItem(
+          text = { Text("Play next", fontSize = 13.sp) },
+          leadingIcon = { Icon(Icons.Default.QueuePlayNext, null) },
+          onClick = { menu = false; queued(AudioHub.playNext(context, file)) }
+        )
+        DropdownMenuItem(
+          text = { Text("Add to queue", fontSize = 13.sp) },
+          leadingIcon = { Icon(Icons.Default.AddToQueue, null) },
+          onClick = { menu = false; queued(AudioHub.addToQueue(context, file)) }
+        )
+        HorizontalDivider()
+      }
       DropdownMenuItem(
         text = { Text("Add to playlist", fontSize = 13.sp) },
         leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
