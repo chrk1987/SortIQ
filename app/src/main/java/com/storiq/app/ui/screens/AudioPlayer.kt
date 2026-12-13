@@ -348,56 +348,11 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
         MasterVolume(muted, Modifier.fillMaxWidth().padding(horizontal = 4.dp))
 
         Spacer(Modifier.weight(1f))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          SmallChip("${ui.speed.toString().removeSuffix(".0")}×", Icons.Default.Speed) {
-            p?.playbackParameters = PlaybackParameters(SPEEDS[(SPEEDS.indexOf(ui.speed).coerceAtLeast(0) + 1) % SPEEDS.size])
-          }
-          SmallChip(if (lyrics?.synced == true) "Lyrics · synced" else "Lyrics", Icons.Default.Lyrics, selected = showLyrics) {
-            showLyrics = !showLyrics
-          }
-          HearingChip { showHearing = true }
-          SmartVolumeChips(AudioHub.leveler)
-          val fade by AudioHub.fadeSec.collectAsStateWithLifecycle()
-          SmallChip(if (fade > 0) "Fade $fade s" else "Fade", Icons.Default.Gradient, selected = fade > 0) {
-            val c = AudioHub.FADE_CHOICES
-            AudioHub.setFade(context, c[(c.indexOf(fade).coerceAtLeast(0) + 1) % c.size])
-          }
-          var sleepMenu by remember { mutableStateOf(false) }
-          Box {
-            SmallChip(
-              when {
-                sleepAt == -1L -> "End of song"
-                sleepAt > 0 -> "${((sleepAt - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)} min"
-                else -> "Sleep"
-              },
-              Icons.Default.Bedtime, selected = sleepAt != 0L
-            ) { sleepMenu = true }
-            DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
-              Text(
-                "The music fades out gently before it stops",
-                fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).widthIn(max = 180.dp)
-              )
-              SleepOption.entries.forEach { o ->
-                DropdownMenuItem(text = { Text(o.label, fontSize = 13.sp) }, onClick = { AudioHub.setSleepTimer(o.minutes); sleepMenu = false })
-              }
-            }
-          }
-          val onConnect by AudioHub.playOnConnect.collectAsStateWithLifecycle()
-          SmallChip("Play on connect", Icons.Default.Headphones, selected = onConnect) {
-            AudioHub.setPlayOnConnect(context, !onConnect)
-            Toast.makeText(
-              context,
-              if (!onConnect) "The paused song plays when headphones or Bluetooth connect" else "Won't play by itself when headphones connect",
-              Toast.LENGTH_SHORT
-            ).show()
-          }
-          SmallChip("Equalizer", Icons.Default.Equalizer, selected = AudioHub.effects?.enabled == true) { showEq = true }
-          current?.let { f ->
-            SmallChip("Share", Icons.Default.Share) { shareFile(context, f) }
-            SmallChip("Open with", Icons.AutoMirrored.Filled.OpenInNew) { openWith(context, f) }
-          }
-        }
+        PlayerTools(
+          speed = ui.speed, onSpeed = { p?.playbackParameters = PlaybackParameters(SPEEDS[(SPEEDS.indexOf(ui.speed).coerceAtLeast(0) + 1) % SPEEDS.size]) },
+          lyricsSynced = lyrics?.synced == true, showLyrics = showLyrics, onLyrics = { showLyrics = !showLyrics },
+          onHearing = { showHearing = true }, onEq = { showEq = true }, sleepAt = sleepAt, current = current
+        )
         Spacer(Modifier.height(6.dp))
       }
     }
@@ -565,29 +520,127 @@ fun rememberNoiseBoostToggle(): () -> Unit {
 }
 
 /** "Auto volume" and "Noise boost" chips, showing how many dB each is adding right now. */
+/** One tool in the player's icon row: tinted gold when on, a tiny value under it, long-press says what it is. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun SmartVolumeChips(leveler: SmartVolume.Leveler) {
+private fun ToolIcon(icon: ImageVector, label: String, selected: Boolean = false, badge: String? = null, onClick: () -> Unit) {
+  val context = LocalContext.current
+  val haptic = LocalHapticFeedback.current
+  val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+  Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(52.dp)) {
+    Box(
+      Modifier.size(42.dp).clip(CircleShape)
+        .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent)
+        .combinedClickable(
+          onClick = onClick, onClickLabel = label,
+          onLongClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
+          }
+        )
+        .semantics { contentDescription = label },
+      contentAlignment = Alignment.Center
+    ) { Icon(icon, null, Modifier.size(24.dp), tint = tint) }
+    Text(
+      badge.orEmpty(), fontSize = 9.sp, maxLines = 1, color = tint, fontWeight = FontWeight.SemiBold,
+      modifier = Modifier.height(13.dp)
+    )
+  }
+}
+
+/**
+ * The player's extra tools as icons (like the play controls), in two rows. The small text under an
+ * icon shows its setting; long-press any icon to see its name.
+ */
+@Composable
+private fun PlayerTools(
+  speed: Float, onSpeed: () -> Unit,
+  lyricsSynced: Boolean, showLyrics: Boolean, onLyrics: () -> Unit,
+  onHearing: () -> Unit, onEq: () -> Unit, sleepAt: Long, current: FileItem?
+) {
   val context = LocalContext.current
   val auto by SmartVolume.autoLevel.collectAsStateWithLifecycle()
   val ambient by SmartVolume.ambient.collectAsStateWithLifecycle()
   val headphones by SmartVolume.headphones.collectAsStateWithLifecycle()
   val noise by SmartVolume.noiseDb.collectAsStateWithLifecycle()
-  val gain by leveler.gain.collectAsStateWithLifecycle()
+  val gain by AudioHub.leveler.gain.collectAsStateWithLifecycle()
   val toggleNoise = rememberNoiseBoostToggle()
-  SmallChip(
-    if (auto && gain.autoDb > 0) "Auto vol +${gain.autoDb} dB" else "Auto volume",
-    Icons.Default.AutoFixHigh, selected = auto
-  ) { SmartVolume.setAutoLevel(context, !auto) }
-  SmallChip(
-    when {
-      !ambient -> "Noise boost"
-      !headphones -> "Noise · headphones only"
-      noise == null -> "Noise · listening"
-      gain.noiseDb > 0 -> "${SmartVolume.noiseWord(noise!!)} +${gain.noiseDb} dB"
-      else -> SmartVolume.noiseWord(noise!!)
-    },
-    Icons.Default.Hearing, selected = ambient, onClick = toggleNoise
-  )
+  val hearing by HearingCare.state.collectAsStateWithLifecycle()
+  val fade by AudioHub.fadeSec.collectAsStateWithLifecycle()
+  val onConnect by AudioHub.playOnConnect.collectAsStateWithLifecycle()
+  val fxOn = AudioHub.effects?.enabled == true
+  var sleepMenu by remember { mutableStateOf(false) }
+  val speedText = "${speed.toString().removeSuffix(".0")}×"
+  val sleepText = when {
+    sleepAt == -1L -> "end"
+    sleepAt > 0 -> "${((sleepAt - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)}m"
+    else -> null
+  }
+  val level = hearing.levelDb
+  Column(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+      ToolIcon(Icons.Default.Speed, "Speed $speedText (tap to change)", selected = speed != 1f, badge = speedText.takeIf { speed != 1f }, onClick = onSpeed)
+      ToolIcon(Icons.Default.Lyrics, if (lyricsSynced) "Lyrics (synced)" else "Lyrics", selected = showLyrics, badge = if (lyricsSynced) "synced" else null, onClick = onLyrics)
+      ToolIcon(Icons.Default.Equalizer, "Equalizer and tone", selected = fxOn, onClick = onEq)
+      ToolIcon(
+        Icons.Default.HealthAndSafety,
+        when {
+          hearing.lowered -> "Hearing care: volume lowered"
+          level != null && level >= 85 -> "Hearing care: ${HearingCare.levelWord(level)} $level dB"
+          else -> "Hearing care: ${(hearing.dose * 100).roundToInt()}% of this week's safe listening"
+        },
+        selected = hearing.limitOn || (level ?: 0) >= 85,
+        badge = if (hearing.lowered) "lowered" else "${(hearing.dose * 100).roundToInt()}%",
+        onClick = onHearing
+      )
+      ToolIcon(
+        Icons.Default.AutoFixHigh,
+        if (auto) "Auto volume on: evens out loud and quiet songs" else "Auto volume off",
+        selected = auto, badge = if (auto && gain.autoDb > 0) "+${gain.autoDb}dB" else null
+      ) { SmartVolume.setAutoLevel(context, !auto) }
+      ToolIcon(
+        Icons.Default.Hearing,
+        when {
+          !ambient -> "Noise boost off: louder in noisy places"
+          !headphones -> "Noise boost: works with headphones only"
+          noise == null -> "Noise boost: listening"
+          else -> "Noise boost: ${SmartVolume.noiseWord(noise!!)}" + if (gain.noiseDb > 0) " +${gain.noiseDb} dB" else ""
+        },
+        selected = ambient, badge = if (ambient && gain.noiseDb > 0) "+${gain.noiseDb}dB" else null, onClick = toggleNoise
+      )
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+      ToolIcon(Icons.Default.Gradient, if (fade > 0) "Fade between songs: $fade s" else "Fade between songs: off", selected = fade > 0, badge = if (fade > 0) "${fade}s" else null) {
+        val c = AudioHub.FADE_CHOICES
+        AudioHub.setFade(context, c[(c.indexOf(fade).coerceAtLeast(0) + 1) % c.size])
+      }
+      Box {
+        ToolIcon(Icons.Default.Bedtime, if (sleepText != null) "Sleep timer: $sleepText" else "Sleep timer", selected = sleepAt != 0L, badge = sleepText) { sleepMenu = true }
+        DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
+          Text(
+            "The music fades out gently before it stops",
+            fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).widthIn(max = 180.dp)
+          )
+          SleepOption.entries.forEach { o ->
+            DropdownMenuItem(text = { Text(o.label, fontSize = 13.sp) }, onClick = { AudioHub.setSleepTimer(o.minutes); sleepMenu = false })
+          }
+        }
+      }
+      ToolIcon(Icons.Default.Headphones, if (onConnect) "Play on connect: on" else "Play on connect: off", selected = onConnect, badge = if (onConnect) "auto" else null) {
+        AudioHub.setPlayOnConnect(context, !onConnect)
+        Toast.makeText(
+          context,
+          if (!onConnect) "The paused song plays when headphones or Bluetooth connect" else "Won't play by itself when headphones connect",
+          Toast.LENGTH_SHORT
+        ).show()
+      }
+      if (current != null) {
+        ToolIcon(Icons.Default.Share, "Share song") { shareFile(context, current) }
+        ToolIcon(Icons.AutoMirrored.Filled.OpenInNew, "Open with another app") { openWith(context, current) }
+      }
+    }
+  }
 }
 
 @Composable
@@ -1227,6 +1280,8 @@ private fun FullScreenControls(ui: PlayerUiState, player: Player?) {
       }
       IconButton(onClick = { player?.seekToNext() }, enabled = ui.hasNext) { Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(30.dp)) }
     }
+    val muted by AudioHub.muted.collectAsStateWithLifecycle()
+    MasterVolume(muted, Modifier.fillMaxWidth().padding(horizontal = 4.dp))
   }
 }
 

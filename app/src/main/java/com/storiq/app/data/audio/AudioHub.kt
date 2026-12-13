@@ -456,8 +456,12 @@ object AudioHub {
     val wasSpeaker = _onSpeaker.value
     val speaker = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type in EXTERNAL_OUTPUTS }
     // Headphones just arrived: carry on with the paused song (after a moment, so the sound has moved over).
-    main.removeCallbacks(resumeOnConnect)
-    if (!first && wasSpeaker && !speaker && _playOnConnect.value) main.postDelayed(resumeOnConnect, 1_500)
+    // A headset arrives in several callbacks (its mic is announced too): only its leaving cancels this.
+    if (speaker) main.removeCallbacks(resumeOnConnect)
+    else if (!first && wasSpeaker && _playOnConnect.value) {
+      main.removeCallbacks(resumeOnConnect)
+      main.postDelayed(resumeOnConnect, 1_500)
+    }
     if (speaker != _onSpeaker.value) Log.i(TAG, if (speaker) "Phone speaker: speaker sound settings" else "Headphones: headphone sound settings")
     ToneControl.useSpeakerProfile(speaker)
     effects?.useSpeakerProfile(speaker)
