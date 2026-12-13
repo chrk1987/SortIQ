@@ -421,6 +421,7 @@ class MainActivity : FragmentActivity() {
                   onRenameAudio = { viewModel.applyRenames(it) },
                   onNavigateToCleanup = { showCleanupModal = true },
                   refreshing = audioRefreshing,
+                  scanning = isScanning,
                   onRefresh = { announce -> viewModel.refreshAudio(announce) }
                 )
                 "insights" -> InsightsScreen(summary = summary, files = files)

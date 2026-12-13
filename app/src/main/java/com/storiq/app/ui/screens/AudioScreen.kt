@@ -31,6 +31,8 @@ fun AudioScreen(
   onRenameAudio: (Map<String, String>) -> Unit,
   onNavigateToCleanup: () -> Unit,
   refreshing: Boolean = false,
+  /** The first full scan of the phone is still running. */
+  scanning: Boolean = false,
   /** Re-reads the songs on the phone; announce = show what changed. */
   onRefresh: (announce: Boolean) -> Unit = {}
 ) {
@@ -40,6 +42,12 @@ fun AudioScreen(
   val allAudio = files.filter { it.category == FileCategory.AUDIO }
   val audio = rememberAudioContent(lib, allAudio)
   val selected = allAudio.filter { it.isSelected }
+  // "No audio files" only once a scan has finished: right after the app starts the list is still
+  // empty while it looks, which isn't the same as having no music.
+  val busy = refreshing || scanning
+  var sawBusy by remember { mutableStateOf(false) }
+  LaunchedEffect(busy) { if (busy) sawBusy = true }
+  val looking = allAudio.isEmpty() && (busy || !sawBusy)
 
   Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
@@ -79,10 +87,12 @@ fun AudioScreen(
             modifier = Modifier.fillMaxWidth()
           ) {
             Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-              Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
+              if (looking) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.tertiary)
+              else Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(8.dp))
               Text(
-                if (allAudio.isEmpty()) "No audio files found on this phone."
+                if (looking) "Looking for music on this phone…"
+                else if (allAudio.isEmpty()) "No audio files found on this phone."
                 else "${allAudio.size} audio files use ${Formatters.size(allAudio.sumOf { it.fileSizeBytes })}. Tap one to play with the equalizer; select any you no longer need.",
                 style = MaterialTheme.typography.bodySmall,
                 fontSize = 10.sp,

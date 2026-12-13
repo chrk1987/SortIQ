@@ -90,6 +90,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 
@@ -1204,6 +1205,8 @@ private fun LyricsView(
   large: Boolean = false,
   /** Shows a "full screen" button when set. */
   onExpand: (() -> Unit)? = null,
+  /** False hides the timing button and the edit links under the lyrics (lyrics-only view). */
+  tools: Boolean = true,
   onSeek: (Long) -> Unit
 ) {
   val context = LocalContext.current
@@ -1303,7 +1306,7 @@ private fun LyricsView(
             .padding(vertical = if (large) 8.dp else 4.dp)
         )
       }
-      item {
+      if (tools) item {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
           if (!lyrics.synced) TextButton(onClick = { syncing = true }) { Text("Tap to sync", fontSize = 11.sp) }
           TextButton(onClick = { pasting = true }) { Text("Edit", fontSize = 11.sp) }
@@ -1322,7 +1325,7 @@ private fun LyricsView(
         Icon(Icons.Default.Fullscreen, contentDescription = "Full-screen lyrics", modifier = Modifier.size(20.dp))
       }
     }
-    if (lyrics.synced) {
+    if (lyrics.synced && tools) {
       FilledTonalIconButton(
         onClick = { timing = !timing },
         modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(34.dp),
@@ -1338,14 +1341,14 @@ private fun LyricsView(
 
 /** Close button with the song title and artist, for the full-screen views. */
 @Composable
-private fun FullScreenHeader(title: String, artist: String, onClose: () -> Unit) {
+private fun FullScreenHeader(title: String, artist: String, onClose: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
   Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
     IconButton(onClick = onClose) { Icon(Icons.Default.FullscreenExit, contentDescription = "Close full screen") }
     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
       Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
       if (artist.isNotBlank()) Text(artist, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    Spacer(Modifier.width(48.dp))
+    if (trailing != null) trailing() else Spacer(Modifier.width(48.dp))
   }
 }
 
@@ -1414,16 +1417,58 @@ private fun FullScreenLyrics(lyrics: Lyrics?, title: String, artist: String, ui:
     view.keepScreenOn = true
     onDispose { view.keepScreenOn = false }
   }
-  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+  // Lyrics only: hides the title, timing, seek bar, play controls and volume, leaving just the
+  // words. The eye in the corner brings everything back.
+  var lyricsOnly by rememberSaveable { mutableStateOf(false) }
+  val context = LocalContext.current
+  // Drawn edge to edge (behind the status and navigation bars) so nothing of the app shows
+  // through when the bars hide; the content keeps clear of them while they're shown.
+  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    val dialogView = androidx.compose.ui.platform.LocalView.current
+    val window = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+    val edge = MaterialTheme.colorScheme.background.toArgb()
+    LaunchedEffect(window) {
+      val w = window ?: return@LaunchedEffect
+      w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+      w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(edge))
+      androidx.core.view.WindowCompat.setDecorFitsSystemWindows(w, false)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        // Android 11+: dialog windows fit inside the bars unless told not to.
+        w.attributes = w.attributes.apply { fitInsetsTypes = 0 }
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        w.attributes = w.attributes.apply { layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+      }
+    }
     Surface(Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
-    Column(
-      Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
-      horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-      FullScreenHeader(title, artist, onClose)
-      LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().weight(1f), large = true) { ms -> player?.seekTo(ms) }
-      Spacer(Modifier.height(8.dp))
-      FullScreenControls(ui, player)
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)) {
+      Column(
+        Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+      ) {
+        androidx.compose.animation.AnimatedVisibility(!lyricsOnly) {
+          FullScreenHeader(title, artist, onClose) {
+            IconButton(onClick = {
+              lyricsOnly = true
+              Toast.makeText(context, "Lyrics only. Tap the eye in the corner to show the controls.", Toast.LENGTH_SHORT).show()
+            }) { Icon(Icons.Default.VisibilityOff, contentDescription = "Lyrics only: hide the controls") }
+          }
+        }
+        LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().weight(1f), large = true, tools = !lyricsOnly) { ms -> player?.seekTo(ms) }
+        androidx.compose.animation.AnimatedVisibility(!lyricsOnly) {
+          Column {
+            Spacer(Modifier.height(8.dp))
+            FullScreenControls(ui, player)
+          }
+        }
+      }
+      if (lyricsOnly) {
+        // Kept faint so it doesn't distract from the words.
+        FilledTonalIconButton(
+          onClick = { lyricsOnly = false },
+          modifier = Modifier.align(Alignment.TopEnd).padding(10.dp).size(38.dp).graphicsLayer { alpha = 0.55f }
+        ) { Icon(Icons.Default.Visibility, contentDescription = "Show the controls", modifier = Modifier.size(20.dp)) }
+      }
     }
     }
   }
