@@ -47,7 +47,9 @@ fun CleanupHistoryScreen(
 
   Scaffold(
     topBar = {
-      TopAppBar(
+      if (LocalCleanUi.current) CleanBackBar("Cleanup history", onBack) {
+        if (history.isNotEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear") }
+      } else TopAppBar(
         title = { Text("Cleanup History", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }

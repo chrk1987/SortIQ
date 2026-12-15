@@ -45,7 +45,7 @@ fun CloudStorageScreen(
 
   Scaffold(
     topBar = {
-      TopAppBar(
+      if (LocalCleanUi.current) CleanBackBar("Storage & Drives", onBack) else TopAppBar(
         title = {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))

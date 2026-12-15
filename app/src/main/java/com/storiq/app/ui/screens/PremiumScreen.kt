@@ -37,7 +37,7 @@ fun PremiumScreen(
 
   Scaffold(
     topBar = {
-      TopAppBar(
+      if (LocalCleanUi.current) CleanBackBar("StorIQ Premium", onBack) else TopAppBar(
         title = { Text("StorIQ Premium & Activation", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           IconButton(onClick = onBack) {

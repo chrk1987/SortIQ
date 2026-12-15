@@ -52,7 +52,9 @@ fun CrashHistoryScreen(onBack: () -> Unit) {
 
   Scaffold(
     topBar = {
-      TopAppBar(
+      if (LocalCleanUi.current) CleanBackBar("Crash history", onBack) {
+        if (!entries.isNullOrEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear") }
+      } else TopAppBar(
         title = { Text("Crash history", fontWeight = FontWeight.Bold) },
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
         actions = { if (!entries.isNullOrEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear") } }

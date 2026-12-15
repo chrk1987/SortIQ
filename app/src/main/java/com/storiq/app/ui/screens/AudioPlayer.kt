@@ -258,6 +258,9 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
   var bedside by rememberSaveable { mutableStateOf(false) }
   var showLab by remember { mutableStateOf(false) }
   var hearingTest by remember { mutableStateOf(false) }
+  val clean = LocalCleanUi.current
+  // Clean layout: no empty black panel while the lights are off (the Lights tool turns them on).
+  val showLed = !clean || visual != VisualMode.OFF
   val current = queue.getOrNull(ui.index)
   val p = controller
   remember { com.storiq.app.data.audio.ScreenCare.init(context) }
@@ -293,8 +296,12 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
           IconButton(onClick = onDismiss) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Minimise player") }
           Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("NOW PLAYING", fontSize = 10.sp, letterSpacing = 1.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (ui.count > 0) Text("${ui.index + 1} of ${ui.count}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            if (!clean) Text("NOW PLAYING", fontSize = 10.sp, letterSpacing = 1.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (ui.count > 0) Text(
+              "${ui.index + 1} of ${ui.count}", fontSize = 12.sp,
+              fontWeight = if (clean) FontWeight.Medium else FontWeight.SemiBold,
+              color = if (clean) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified
+            )
           }
           IconButton(onClick = { showQueue = true }) { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Queue") }
         }
@@ -306,21 +313,22 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
         if (showLyrics) {
           LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().aspectRatio(1.5f), onExpand = { fullLyrics = true }) { ms -> p?.seekTo(ms) }
         } else {
-          AlbumArt(current, Modifier.fillMaxWidth(0.66f).aspectRatio(1f))
+          AlbumArt(current, Modifier.fillMaxWidth(if (clean) (if (showLed) 0.72f else 0.86f) else 0.66f).aspectRatio(1f), playing = ui.isPlaying, tonearm = true)
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(if (clean) 18.dp else 14.dp))
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          // Balances the heart + menu on the right so the title stays centred.
-          Spacer(Modifier.width(if (current != null) 72.dp else 0.dp))
-          Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+          // Classic: balances the heart + menu on the right so the title stays centred. Clean: title on the left.
+          Spacer(Modifier.width(if (clean) 4.dp else if (current != null) 72.dp else 0.dp))
+          Column(Modifier.weight(1f), horizontalAlignment = if (clean) Alignment.Start else Alignment.CenterHorizontally) {
             Text(
               (current?.songTitle ?: ui.title),
-              fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
+              fontSize = if (clean) 19.sp else 16.sp, fontWeight = FontWeight.Bold, maxLines = if (clean) 1 else 2,
+              overflow = TextOverflow.Ellipsis, textAlign = if (clean) TextAlign.Start else TextAlign.Center
             )
             Text(
               listOf(current?.songArtist.orEmpty(), current?.songAlbum.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { current?.groupTag.orEmpty() },
-              fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
+              fontSize = if (clean) 13.sp else 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
           }
           current?.let { SongActions(it) }
@@ -330,11 +338,11 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
 
         Spacer(Modifier.height(10.dp))
         // Live LED visualiser (tap to switch style).
-        LedVisualizer(
+        if (showLed) LedVisualizer(
           mode = visual,
           playing = ui.isPlaying,
           onFullScreen = { fullLed = true },
-          modifier = Modifier.fillMaxWidth().height(74.dp).combinedClickable(
+          modifier = Modifier.fillMaxWidth().height(if (clean) 60.dp else 74.dp).combinedClickable(
             onClick = { visual = LedPrefs.next(visual) },
             onLongClick = { showDisplaySettings = true },
             onLongClickLabel = "Display settings"
@@ -357,7 +365,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
           Text(Formatters.duration(ui.duration).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        if (clean) CleanControls(ui, p) else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           IconButton(onClick = { p?.shuffleModeEnabled = !ui.shuffle }) {
             Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (ui.shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
           }
@@ -389,7 +397,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
         }
 
         Spacer(Modifier.height(6.dp))
-        MasterVolume(muted, Modifier.fillMaxWidth().padding(horizontal = 4.dp))
+        MasterVolume(muted, Modifier.fillMaxWidth().padding(horizontal = 4.dp), showPercent = !clean)
 
         Spacer(Modifier.weight(1f))
         VoiceStatus(Modifier.fillMaxWidth().padding(bottom = 6.dp))
@@ -397,7 +405,12 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
           onVoice = voice, onHandsFree = { showHandsFree = true }, onDrive = { driving = true }, onBedside = { bedside = true }, onSoundLab = { showLab = true },
           speed = ui.speed, onSpeed = { p?.let { it.playbackParameters = PlaybackParameters(SPEEDS[(SPEEDS.indexOf(ui.speed).coerceAtLeast(0) + 1) % SPEEDS.size], it.playbackParameters.pitch) } },
           lyricsSynced = lyrics?.synced == true, showLyrics = showLyrics, onLyrics = { showLyrics = !showLyrics },
-          onHearing = { showHearing = true }, onEq = { showEq = true }, sleepAt = sleepAt, current = current
+          onHearing = { showHearing = true }, onEq = { showEq = true }, sleepAt = sleepAt, current = current,
+          lights = if (clean) ({
+            visual = if (visual == VisualMode.OFF) LedPrefs.defaultMode.value.takeIf { it != VisualMode.OFF } ?: VisualMode.SPECTRUM else VisualMode.OFF
+            LedPrefs.setDefault(visual) // remembered next time the player opens
+          }) else null,
+          lightsOn = visual != VisualMode.OFF
         )
         Spacer(Modifier.height(6.dp))
       }
@@ -485,7 +498,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
  * The speaker icon at the end mutes/unmutes StorIQ only.
  */
 @Composable
-private fun MasterVolume(muted: Boolean, modifier: Modifier = Modifier) {
+private fun MasterVolume(muted: Boolean, modifier: Modifier = Modifier, showPercent: Boolean = true) {
   val context = LocalContext.current
   val am = remember { context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager }
   if (remember { am.isVolumeFixed }) return
@@ -527,7 +540,7 @@ private fun MasterVolume(muted: Boolean, modifier: Modifier = Modifier) {
       modifier = Modifier.weight(1f).semantics { contentDescription = "Volume" }
     )
     Spacer(Modifier.width(6.dp))
-    Text(
+    if (showPercent) Text(
       "${level * 100 / max}%", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
       textAlign = TextAlign.End, modifier = Modifier.width(34.dp)
     )
@@ -625,7 +638,9 @@ private fun PlayerTools(
   onVoice: () -> Unit, onHandsFree: () -> Unit, onDrive: () -> Unit, onBedside: () -> Unit, onSoundLab: () -> Unit,
   speed: Float, onSpeed: () -> Unit,
   lyricsSynced: Boolean, showLyrics: Boolean, onLyrics: () -> Unit,
-  onHearing: () -> Unit, onEq: () -> Unit, sleepAt: Long, current: FileItem?
+  onHearing: () -> Unit, onEq: () -> Unit, sleepAt: Long, current: FileItem?,
+  /** Clean layout: turns the LED lights on or off (they're hidden while off). */
+  lights: (() -> Unit)? = null, lightsOn: Boolean = false
 ) {
   val context = LocalContext.current
   val auto by SmartVolume.autoLevel.collectAsStateWithLifecycle()
@@ -658,6 +673,10 @@ private fun PlayerTools(
   val edge = MaterialTheme.colorScheme.background
   Box(Modifier.fillMaxWidth()) {
     Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 2.dp)) {
+      if (lights != null) ToolIcon(
+        Icons.Default.GraphicEq, "Lights", if (lightsOn) "LED lights on. Tap to hide them" else "LED lights off. Tap to show them",
+        selected = lightsOn, onClick = lights
+      )
       ToolIcon(Icons.Default.Speed, "Speed $speedText", "Playback speed $speedText. Tap to change", selected = speed != 1f, onClick = onSpeed)
       val labOn = rememberSoundLabActive()
       val key by com.storiq.app.data.audio.SoundLab.key.collectAsStateWithLifecycle()
@@ -770,6 +789,50 @@ private fun PlayerTools(
   }
 }
 
+/**
+ * The clean layout's five controls: shuffle, previous, play, next, repeat. Hold previous / next
+ * to jump back / forward 10 seconds.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun CleanControls(ui: PlayerUiState, p: Player?) {
+  val haptic = LocalHapticFeedback.current
+  val dim = MaterialTheme.colorScheme.onSurfaceVariant
+  @Composable
+  fun skip(icon: ImageVector, name: String, onTap: () -> Unit, onHold: () -> Unit) = Box(
+    Modifier.size(52.dp).clip(CircleShape)
+      .combinedClickable(onClick = onTap, onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onHold() }, onLongClickLabel = name)
+      .semantics { contentDescription = name },
+    contentAlignment = Alignment.Center
+  ) { Icon(icon, null, Modifier.size(34.dp)) }
+  Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+    IconButton(onClick = { p?.shuffleModeEnabled = !ui.shuffle }) {
+      Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (ui.shuffle) MaterialTheme.colorScheme.primary else dim)
+    }
+    skip(Icons.Default.SkipPrevious, "Previous (hold: back 10 seconds)", { p?.seekToPrevious() }, { p?.seekBack() })
+    FilledIconButton(
+      onClick = { p?.let { if (it.isPlaying) it.pause() else { if (it.playbackState == Player.STATE_ENDED) it.seekTo(0); it.play() } } },
+      modifier = Modifier.size(66.dp)
+    ) {
+      Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (ui.isPlaying) "Pause" else "Play", modifier = Modifier.size(36.dp))
+    }
+    skip(Icons.Default.SkipNext, "Next (hold: forward 10 seconds)", { p?.seekToNext() }, { p?.seekForward() })
+    IconButton(onClick = {
+      p?.repeatMode = when (ui.repeat) {
+        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+        else -> Player.REPEAT_MODE_OFF
+      }
+    }) {
+      Icon(
+        if (ui.repeat == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+        contentDescription = "Repeat",
+        tint = if (ui.repeat != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else dim
+      )
+    }
+  }
+}
+
 @Composable
 private fun SmallChip(label: String, icon: ImageVector, selected: Boolean = false, onClick: () -> Unit) {
   FilterChip(
@@ -814,8 +877,8 @@ private fun MiniPlayerContent(onOpen: () -> Unit) {
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        // The playing song's cover (a note tile when it has none).
-        AlbumArt(current, Modifier.size(36.dp), corner = 6.dp)
+        // The playing song's cover (a turning record when it has none).
+        AlbumArt(current, Modifier.size(36.dp), corner = 6.dp, playing = ui.isPlaying)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
           Text(current?.songTitle ?: ui.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1108,9 +1171,15 @@ private fun DrawScope.drawMeter(value: Float, voice: Boolean) {
   }
 }
 
-/** Embedded album art (Android 10+), or a gradient tile with a note. */
+/**
+ * Embedded album art (Android 10+), or a vinyl record on a gradient tile: it turns while [playing],
+ * and with [tonearm] (the full player) an arm swings onto it.
+ */
 @Composable
-internal fun AlbumArt(file: FileItem?, modifier: Modifier, corner: androidx.compose.ui.unit.Dp = 18.dp) {
+internal fun AlbumArt(
+  file: FileItem?, modifier: Modifier, corner: androidx.compose.ui.unit.Dp = 18.dp,
+  playing: Boolean = false, tonearm: Boolean = false
+) {
   val context = LocalContext.current
   // A cover found online (for songs with no picture or a download site's banner) wins.
   val found by com.storiq.app.data.audio.AudioHub.cover.collectAsState()
@@ -1135,7 +1204,7 @@ internal fun AlbumArt(file: FileItem?, modifier: Modifier, corner: androidx.comp
     if (bmp != null) {
       Image(bmp.asImageBitmap(), contentDescription = "Album art", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
     } else {
-      Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.fillMaxSize(0.4f))
+      RecordArt(Modifier.fillMaxSize(), playing = playing, tonearm = tonearm)
     }
   }
 }

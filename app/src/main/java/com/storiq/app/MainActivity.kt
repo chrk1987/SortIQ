@@ -289,10 +289,10 @@ class MainActivity : FragmentActivity() {
         AppThemeMode.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
       }
 
-      StorIQTheme(darkTheme = darkTheme, colorTheme = settings.colorTheme) {
+      StorIQTheme(darkTheme = darkTheme, colorTheme = settings.colorTheme) { CompositionLocalProvider(com.storiq.app.ui.screens.LocalCleanUi provides !classicUi) {
         if (locked) {
           LockScreen(error = lockError, onUnlock = { unlock() })
-          return@StorIQTheme
+          return@CompositionLocalProvider
         }
 
         BackHandler(enabled = currentScreen != "home" && !showHistoryScreen && !showCrashScreen && !showPremiumScreen && !showCloudScreen && !showDriveScreen && !showAppCacheScreen) {
@@ -306,7 +306,7 @@ class MainActivity : FragmentActivity() {
             onGrant = { permissionLauncher.launch(mediaPermissions) },
             onOpenSettings = openAppSettings
           )
-          return@StorIQTheme
+          return@CompositionLocalProvider
         }
 
         if (showAppCacheScreen) {
@@ -349,8 +349,7 @@ class MainActivity : FragmentActivity() {
             onBack = { showCloudScreen = false }
           )
         } else CompositionLocalProvider(
-          com.storiq.app.ui.screens.LocalSongDeleter provides songDeleter,
-          com.storiq.app.ui.screens.LocalCleanUi provides !classicUi
+          com.storiq.app.ui.screens.LocalSongDeleter provides songDeleter
         ) {
           Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -547,6 +546,7 @@ class MainActivity : FragmentActivity() {
             onDismiss = { showCleanupModal = false }
           )
         }
+      }
       }
     }
   }

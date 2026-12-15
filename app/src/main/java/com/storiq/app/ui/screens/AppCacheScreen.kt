@@ -72,7 +72,9 @@ fun AppCacheScreen(
   Scaffold(
     snackbarHost = { SnackbarHost(snackbar) },
     topBar = {
-      TopAppBar(
+      if (LocalCleanUi.current) CleanBackBar("App cache", onBack) {
+        if (hasAccess) IconButton(onClick = { refreshKey++ }, enabled = !loading) { Icon(Icons.Default.Refresh, contentDescription = "Measure again") }
+      } else TopAppBar(
         title = { Text("App cache", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
@@ -85,14 +87,15 @@ fun AppCacheScreen(
       )
     }
   ) { padding ->
+    val clean = LocalCleanUi.current
     LazyColumn(
-      modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = if (clean) 0.dp else 12.dp),
+      verticalArrangement = Arrangement.spacedBy(if (clean) 0.dp else 8.dp),
       contentPadding = PaddingValues(bottom = 16.dp)
     ) {
       if (!hasAccess) {
         item {
-          Card(shape = RoundedCornerShape(14.dp)) {
+          Padded { Card(shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
               Text("Find the apps using the most cache", fontWeight = FontWeight.Bold, fontSize = 15.sp)
               Text(
@@ -107,13 +110,37 @@ fun AppCacheScreen(
                 OutlinedButton(onClick = onClearAll, modifier = Modifier.fillMaxWidth()) { Text("Clear all apps' cache instead") }
               }
             }
-          }
+          } }
         }
         return@LazyColumn
       }
 
       val r = report
-      item {
+      if (clean) item {
+        // Clean layout: the total as a headline, no card.
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Row(verticalAlignment = Alignment.Bottom) {
+            Text(if (r == null) "Measuring…" else Formatters.size(r.totalBytes), fontWeight = FontWeight.Bold, fontSize = 24.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+              if (r == null) "checking every app" else "in ${r.apps.count { it.cacheBytes > 0 }} apps",
+              fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 3.dp).weight(1f)
+            )
+            if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+          }
+          Text(
+            "Temporary data apps rebuild when needed. Clearing it never deletes chats, photos or logins.",
+            fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          if (onClearAll != null) {
+            TextButton(onClick = onClearAll, contentPadding = PaddingValues(horizontal = 0.dp)) {
+              Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Clear all apps at once", fontWeight = FontWeight.SemiBold)
+            }
+          }
+        }
+      } else item {
         Card(
           shape = RoundedCornerShape(14.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
@@ -150,7 +177,9 @@ fun AppCacheScreen(
         val withCache = r.apps.filter { it.cacheBytes >= 1_048_576 }
         val shown = if (showAll) withCache else withCache.take(TOP_N)
         val max = withCache.firstOrNull()?.cacheBytes?.coerceAtLeast(1L) ?: 1L
-        item {
+        if (clean) item {
+          SectionLabel("Biggest caches · tap an app → Storage → Clear cache")
+        } else item {
           Text(
             "Biggest caches · tap an app → Storage → Clear cache",
             fontWeight = FontWeight.Bold, fontSize = 13.sp,
@@ -158,7 +187,7 @@ fun AppCacheScreen(
           )
         }
         if (withCache.isEmpty()) {
-          item { Text("No app is holding more than 1 MB of cache. Nothing to clear.", fontSize = 12.sp, modifier = Modifier.padding(4.dp)) }
+          item { Text("No app is holding more than 1 MB of cache. Nothing to clear.", fontSize = 12.sp, modifier = Modifier.padding(horizontal = if (clean) 16.dp else 4.dp, vertical = 4.dp)) }
         }
         items(shown, key = { it.packageName }) { app ->
           AppCacheRow(app, fraction = app.cacheBytes.toFloat() / max, isSelf = app.packageName == context.packageName) {
@@ -192,13 +221,9 @@ private fun AppCacheRow(app: AppCaches.AppCache, fraction: Float, isSelf: Boolea
   val icon = remember(app.packageName) {
     runCatching { context.packageManager.getApplicationIcon(app.packageName).toBitmap(96, 96).asImageBitmap() }.getOrNull()
   }
-  Card(
-    shape = RoundedCornerShape(12.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-    modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
-  ) {
-    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+  val clean = LocalCleanUi.current
+  val body: @Composable () -> Unit = {
+    Row(Modifier.padding(horizontal = if (clean) 16.dp else 12.dp, vertical = if (clean) 10.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
       if (icon != null) {
         Image(icon, contentDescription = null, modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)))
       } else {
@@ -225,6 +250,15 @@ private fun AppCacheRow(app: AppCaches.AppCache, fraction: Float, isSelf: Boolea
       Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
   }
+  if (clean) {
+    // Clean layout: a flat row with a hairline under it.
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) { body(); RowDivider(start = 60.dp) }
+  } else Card(
+    shape = RoundedCornerShape(12.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+  ) { body() }
 }
 
 private const val TOP_N = 15

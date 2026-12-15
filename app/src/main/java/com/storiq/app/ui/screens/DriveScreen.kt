@@ -87,7 +87,9 @@ fun DriveScreen(
     Scaffold(
       snackbarHost = { SnackbarHost(snackbar) },
       topBar = {
-        TopAppBar(
+        if (LocalCleanUi.current) CleanBackBar("Google Drive", onBack) {
+          if (state.linked) IconButton(onClick = { vm.scan() }, enabled = !state.busy) { Icon(Icons.Default.Refresh, "Rescan") }
+        } else TopAppBar(
           title = { Text("Google Drive Cleanup", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
           navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
           actions = {

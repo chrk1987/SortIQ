@@ -439,7 +439,9 @@ private fun CleanSongRow(
     Box(Modifier.size(46.dp)) {
       val tile = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
       SongPicture(file, tile.background(scheme.primaryContainer)) {
-        Icon(
+        if (file.groupTag !in setOf(StorageScanner.AUDIO_CALL, StorageScanner.AUDIO_RECORDING, StorageScanner.AUDIO_TONE)) {
+          RecordArt(Modifier.fillMaxSize())
+        } else Icon(
           when (file.groupTag) {
             StorageScanner.AUDIO_CALL -> Icons.Default.Call
             StorageScanner.AUDIO_RECORDING -> Icons.Default.Mic

@@ -193,7 +193,30 @@ fun PhotosScreen(
             )
           } }
         }
-        if (storages.size > 1) {
+        // Clean layout: storage, WhatsApp groups and topics are small dropdowns in one row.
+        if (clean && (storages.size > 1 || activeCategory == FileCategory.WHATSAPP_MEDIA || topicsShown)) {
+          if (activeCategory == FileCategory.WHATSAPP_MEDIA && waSorting != null) item { Padded { SortingNote(waSorting) } }
+          item {
+            FilterRow {
+              if (storages.size > 1) {
+                val inTab = files.filter { it.category == activeCategory }
+                MenuDropdown(storageFilter ?: "All storage", storageFilter != null, "Choose storage") { close ->
+                  ChoiceItem("All storage (${inTab.size})", storageFilter == null) { close(); storageFilter = null }
+                  storages.forEach { st -> ChoiceItem("$st (${inTab.count { it.storage == st }})", storageFilter == st) { close(); storageFilter = st } }
+                }
+              }
+              if (activeCategory == FileCategory.WHATSAPP_MEDIA) WhatsAppBucketDropdown(files, waBucket) { waBucket = it }
+              if (topicsShown) {
+                val inScope = inSource.filter { originFilter == null || it.origin == originFilter }
+                TopicDropdown(inScope, topicFilter, keptTopics, clearedTopics, onKeep = { t, keep ->
+                  onKeepTopic(t, keep)
+                  if (keep) topicFilter = null
+                }) { topicFilter = it }
+              }
+            }
+          }
+        }
+        if (storages.size > 1 && !clean) {
           item { Padded {
             val inTab = files.filter { it.category == activeCategory }
             Row(
@@ -225,10 +248,10 @@ fun PhotosScreen(
         if (originShown && !clean) {
           item { OriginChips(inSource, originFilter) { originFilter = it } }
         }
-        if (activeCategory == FileCategory.WHATSAPP_MEDIA) {
+        if (activeCategory == FileCategory.WHATSAPP_MEDIA && !clean) {
           item { Padded { WhatsAppBucketChips(files = files, selected = waBucket, sorting = waSorting, onSelect = { waBucket = it }) } }
         }
-        if (topicsShown) {
+        if (topicsShown && !clean) {
           item { Padded {
             val inScope = inSource.filter { originFilter == null || it.origin == originFilter }
             TopicChips(inScope, topicFilter, keptTopics, clearedTopics, onKeep = { t, keep ->
@@ -267,7 +290,14 @@ fun PhotosScreen(
               else -> onSelectAll(activeCategory, on)
             }
           }
-          val hint = if (bucketActive) waBucket!!.hint else activeCategory.selectAllHint
+          val hint = when {
+            bucketActive -> waBucket!!.hint
+            clean && activeCategory == FileCategory.WHATSAPP_MEDIA -> files.filter { it.category == FileCategory.WHATSAPP_MEDIA && it.bucket != null }
+              .takeIf { it.isNotEmpty() }
+              ?.let { "${it.size} likely-junk files · ${Formatters.size(it.sumOf { f -> f.fileSizeBytes })}. Photos with people and documents are never included." }
+              ?: activeCategory.selectAllHint
+            else -> activeCategory.selectAllHint
+          }
           item {
             if (clean) ListCountRow(
               text = "${"%,d".format(filteredFiles.size)} ${if (filteredFiles.all { it.isImage }) "photos" else "files"} · ${Formatters.size(filteredFiles.sumOf { it.fileSizeBytes })}",
@@ -706,6 +736,88 @@ private fun WhatsAppBucketChips(
             label = { Text("${b.title} (${list.size} · ${Formatters.size(list.sumOf { it.fileSizeBytes })})", fontSize = 11.sp) }
           )
         }
+      }
+    }
+  }
+}
+
+/** "Sorting photos on your phone… 120 / 400" with a thin progress bar. */
+@Composable
+private fun SortingNote(sorting: Pair<Int, Int>) {
+  val (d, t) = sorting
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Text("Sorting photos on your phone… $d / $t. Groups appear when done.", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+    LinearProgressIndicator(
+      progress = { if (t > 0) d.toFloat() / t else 0f },
+      modifier = Modifier.fillMaxWidth().height(3.dp), drawStopIndicator = {}, gapSize = 0.dp
+    )
+  }
+}
+
+/** Clean layout: WhatsApp's junk groups as one dropdown ("All WhatsApp ▾"). */
+@Composable
+private fun WhatsAppBucketDropdown(
+  files: List<FileItem>,
+  selected: com.storiq.app.data.WhatsAppBucket?,
+  onSelect: (com.storiq.app.data.WhatsAppBucket?) -> Unit
+) {
+  val wa = files.filter { it.category == FileCategory.WHATSAPP_MEDIA }
+  val byBucket = wa.filter { it.bucket != null }.groupBy { it.bucket!! }
+  MenuDropdown(selected?.title ?: "All WhatsApp", selected != null, "Choose a WhatsApp group") { close ->
+    ChoiceItem("All WhatsApp (${wa.size})", selected == null) { close(); onSelect(null) }
+    com.storiq.app.data.WhatsAppBucket.entries.forEach { b ->
+      val list = byBucket[b].orEmpty()
+      if (list.isNotEmpty()) ChoiceItem("${b.title} · ${list.size} · ${Formatters.size(list.sumOf { it.fileSizeBytes })}", selected == b) { close(); onSelect(b) }
+    }
+  }
+}
+
+/** Clean layout: forwards' topics as one dropdown, with "always keep" in the same menu. */
+@Composable
+private fun TopicDropdown(
+  files: List<FileItem>,
+  selected: String?,
+  kept: Set<String>,
+  cleared: Map<String, Int>,
+  onKeep: (String, Boolean) -> Unit,
+  onSelect: (String?) -> Unit
+) {
+  val byTopic = files.filter { it.topic.isNotEmpty() }.groupBy { it.topic }
+  val labels = com.storiq.app.data.PhotoTopics.Topic.entries.map { it.label }
+  val order = labels.filter { it in byTopic }
+    .sortedWith(compareByDescending<String> { cleared[it] ?: 0 }.thenByDescending { byTopic.getValue(it).size })
+  val sellers = files.filter { it.seller.isNotEmpty() }
+  val repeats = files.filter { it.repeats > 0 }
+  val keptShown = labels.filter { it in kept }
+  if (files.isEmpty() || (byTopic.isEmpty() && sellers.isEmpty() && repeats.isEmpty() && keptShown.isEmpty())) return
+  fun size(l: List<FileItem>) = Formatters.size(l.sumOf { it.fileSizeBytes })
+  val label = when (selected) {
+    null -> "All topics"
+    SELLER_CHIP -> "Sellers' catalogues"
+    REPEAT_CHIP -> "Came more than once"
+    else -> selected
+  }
+  MenuDropdown(label, selected != null, "Choose a topic") { close ->
+    ChoiceItem("All topics (${files.size})", selected == null) { close(); onSelect(null) }
+    order.forEach { t -> val l = byTopic.getValue(t); ChoiceItem("$t · ${l.size} · ${size(l)}", selected == t) { close(); onSelect(t) } }
+    if (sellers.isNotEmpty()) ChoiceItem("Sellers' catalogues · ${sellers.size}", selected == SELLER_CHIP) { close(); onSelect(SELLER_CHIP) }
+    if (repeats.isNotEmpty()) ChoiceItem("Came more than once · ${repeats.size} · ${size(repeats)}", selected == REPEAT_CHIP) { close(); onSelect(REPEAT_CHIP) }
+    if (selected != null && selected in labels) {
+      HorizontalDivider()
+      DropdownMenuItem(
+        text = { Text("Always keep $selected · stop suggesting these", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) },
+        leadingIcon = { Icon(Icons.Default.Lock, null, Modifier.size(18.dp)) },
+        onClick = { close(); onKeep(selected, true) }
+      )
+    }
+    if (keptShown.isNotEmpty()) {
+      HorizontalDivider()
+      keptShown.forEach { t ->
+        DropdownMenuItem(
+          text = { Text("$t · always kept (tap to suggest again)", fontSize = 13.sp) },
+          leadingIcon = { Icon(Icons.Default.LockOpen, null, Modifier.size(18.dp)) },
+          onClick = { close(); onKeep(t, false) }
+        )
       }
     }
   }

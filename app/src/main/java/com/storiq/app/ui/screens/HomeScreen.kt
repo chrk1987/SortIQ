@@ -84,7 +84,17 @@ fun HomeScreen(
     ) {
       if (clean) item {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-          Text("StorIQ", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+          Text("StorIQ", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+          // Scan sits in the title bar; while scanning it shows how far it has got.
+          if (isScanning) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 12.dp)) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(6.dp))
+            Text("${(scanProgress.fraction * 100).toInt()}%", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          } else TextButton(onClick = onStartScan, modifier = Modifier.height(36.dp).testTag("scan_storage_btn")) {
+            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(if (summary.hasScanned) "Scan" else "Scan now", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+          }
         }
       } else item {
         Spacer(modifier = Modifier.height(6.dp))
@@ -126,7 +136,9 @@ fun HomeScreen(
       }
 
       // Storage overview: headline + one stacked bar + compact scan action (no ring, no repeated numbers).
-      item { Padded {
+      if (clean) item {
+        CleanStorageSummary(summary, isScanning, scanProgress, onNavigateToInsights)
+      } else item { Padded {
         Card(
           shape = RoundedCornerShape(14.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
@@ -559,12 +571,15 @@ fun CategoryCard(
   sizeText: String,
   icon: androidx.compose.ui.graphics.vector.ImageVector,
   accentColor: Color,
-  onClick: () -> Unit
+  onClick: () -> Unit,
+  /** Clean layout: false for an information-only row (no arrow, not tappable). */
+  chevron: Boolean = true,
+  modifier: Modifier = Modifier
 ) {
   if (LocalCleanUi.current) {
-    Column {
+    Column(modifier) {
       Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().clickable(enabled = chevron, onClick = onClick).padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
         Surface(shape = RoundedCornerShape(8.dp), color = accentColor.copy(alpha = 0.15f), modifier = Modifier.size(36.dp)) {
@@ -576,7 +591,8 @@ fun CategoryCard(
           Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(sizeText, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accentColor)
-        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
+        if (chevron) Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
+        else Spacer(Modifier.width(18.dp))
       }
       RowDivider(start = 66.dp)
     }
@@ -666,6 +682,43 @@ fun AccessBanner(title: String, body: String, action: String, onClick: () -> Uni
   }
 }
 
+/** Clean layout: "43.6 GB free" in large type, the storage bar and one line about what can be cleaned. */
+@Composable
+private fun CleanStorageSummary(summary: StorageSummary, isScanning: Boolean, scanProgress: ScanProgress, onDetails: () -> Unit) {
+  Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp)) {
+    Row(verticalAlignment = Alignment.Bottom) {
+      Text("${Formatters.gb(summary.freeBytes)} free", fontSize = 24.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
+      Spacer(Modifier.width(8.dp))
+      Text(
+        "of ${Formatters.gb(summary.totalBytes)} · ${(summary.usedFraction * 100).toInt()}% used",
+        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 3.dp)
+      )
+    }
+    Spacer(Modifier.height(10.dp))
+    if (summary.hasScanned) StorageBreakdownBar(summary = summary, onClick = onDetails)
+    else LinearProgressIndicator(
+      progress = { summary.usedFraction },
+      modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+      trackColor = MaterialTheme.colorScheme.surfaceVariant, drawStopIndicator = {}, gapSize = 0.dp
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Icon(Icons.Default.AutoAwesome, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(14.dp))
+      Spacer(Modifier.width(6.dp))
+      Text(
+        when {
+          isScanning -> scanProgress.stage.ifBlank { "Analysing…" }
+          !summary.hasScanned -> "Scan to find duplicates, blurry shots & junk"
+          else -> "${Formatters.size(summary.potentialCleanupBytes)} can be cleaned safely"
+        },
+        fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        color = if (summary.hasScanned && !isScanning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = if (summary.hasScanned && !isScanning) FontWeight.SemiBold else FontWeight.Normal
+      )
+    }
+  }
+}
+
 private data class Segment(val label: String, val bytes: Long, val color: Color)
 
 /** One stacked bar of what fills the phone, with a compact legend. Tap for the full Insights page. */
@@ -744,12 +797,37 @@ private fun PhoneHealthCard(onClearCache: () -> Unit) {
     else -> MaterialTheme.colorScheme.primary
   }
 
-  val clean = LocalCleanUi.current
-  val frame: @Composable (@Composable ColumnScope.() -> Unit) -> Unit = { body ->
-    if (clean) Column {
+  // Clean layout: memory and app cache as two plain rows, like the clean-up list.
+  if (LocalCleanUi.current) {
+    var cacheTotal by remember { mutableStateOf<Long?>(null) }
+    var cacheRefresh by remember { mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { cacheRefresh++ }
+    LaunchedEffect(cacheRefresh) {
+      cacheTotal = if (com.storiq.app.data.AppCaches.hasUsageAccess(context))
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.storiq.app.data.AppCaches.measure(context).totalBytes }
+      else null
+    }
+    Column {
       SectionLabel("Phone health")
-      Column(Modifier.padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = body)
-    } else Card(
+      CategoryCard(
+        title = "Memory (RAM)",
+        subtitle = if (ram.isLow) "Running low. Close apps you aren't using from Recents."
+        else "${Formatters.gb(ram.availableBytes)} free",
+        sizeText = "${Formatters.gb(ram.usedBytes)} / ${Formatters.gb(ram.totalBytes)}",
+        icon = Icons.Default.Memory, accentColor = ramColor, onClick = {}, chevron = false
+      )
+      CategoryCard(
+        title = "App cache",
+        subtitle = "Temporary files apps rebuild when needed",
+        sizeText = cacheTotal?.let { Formatters.size(it) } ?: "Review",
+        icon = Icons.Default.CleaningServices, accentColor = categoryAccent(), onClick = onClearCache,
+        modifier = Modifier.testTag("clear_cache_btn")
+      )
+    }
+    return
+  }
+  val frame: @Composable (@Composable ColumnScope.() -> Unit) -> Unit = { body ->
+    Card(
       shape = RoundedCornerShape(12.dp),
       colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
       elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),

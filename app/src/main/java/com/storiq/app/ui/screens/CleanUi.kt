@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
@@ -153,37 +154,54 @@ fun ListCountRow(
   }
 }
 
+/** A small "Label ▾" button that opens a menu; tinted while a filter is on ([active]). */
+@Composable
+fun MenuDropdown(label: String, active: Boolean, description: String, items: @Composable (close: () -> Unit) -> Unit) {
+  var open by remember { mutableStateOf(false) }
+  Box {
+    Surface(
+      shape = RoundedCornerShape(8.dp),
+      color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+      modifier = Modifier.height(32.dp).clip(RoundedCornerShape(8.dp)).clickable { open = true }
+    ) {
+      Row(Modifier.padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
+        Icon(Icons.Default.ArrowDropDown, description, Modifier.size(18.dp))
+      }
+    }
+    DropdownMenu(expanded = open, onDismissRequest = { open = false }) { items { open = false } }
+  }
+}
+
+/** One choice in a [MenuDropdown]: ticked when [on]. */
+@Composable
+fun ChoiceItem(label: String, on: Boolean, onClick: () -> Unit) = DropdownMenuItem(
+  text = { Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal) },
+  leadingIcon = { if (on) Icon(Icons.Default.Check, null, Modifier.size(18.dp)) else Spacer(Modifier.size(18.dp)) },
+  onClick = onClick,
+  modifier = Modifier.heightIn(min = 40.dp)
+)
+
 /** "All sources ▾": the "Came from" filter as one small dropdown instead of a row of chips. */
 @Composable
 fun SourceDropdown(files: List<FileItem>, selected: String?, onSelect: (String?) -> Unit) {
   val byOrigin = files.filter { it.origin.isNotBlank() }.groupBy { it.origin }
   if (byOrigin.size < 2) return
-  var open by remember { mutableStateOf(false) }
-  Box {
-    Surface(
-      shape = RoundedCornerShape(8.dp),
-      color = if (selected != null) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-      modifier = Modifier.height(32.dp).clip(RoundedCornerShape(8.dp)).clickable { open = true }
-    ) {
-      Row(Modifier.padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(selected ?: "All sources", fontSize = 11.sp, maxLines = 1)
-        Icon(Icons.Default.ArrowDropDown, "Choose where files came from", Modifier.size(18.dp))
-      }
-    }
-    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-      @Composable
-      fun choice(label: String, on: Boolean, pick: String?) = DropdownMenuItem(
-        text = { Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal) },
-        leadingIcon = { if (on) Icon(Icons.Default.Check, null, Modifier.size(18.dp)) else Spacer(Modifier.size(18.dp)) },
-        onClick = { open = false; onSelect(pick) },
-        modifier = Modifier.height(40.dp)
-      )
-      choice("All sources (${files.size})", selected == null, null)
-      byOrigin.entries.sortedByDescending { it.value.size }.forEach { (origin, list) ->
-        choice("$origin · ${list.size} · ${Formatters.size(list.sumOf { it.fileSizeBytes })}", selected == origin, origin)
-      }
+  MenuDropdown(selected ?: "All sources", selected != null, "Choose where files came from") { close ->
+    ChoiceItem("All sources (${files.size})", selected == null) { close(); onSelect(null) }
+    byOrigin.entries.sortedByDescending { it.value.size }.forEach { (origin, list) ->
+      ChoiceItem("$origin · ${list.size} · ${Formatters.size(list.sumOf { it.fileSizeBytes })}", selected == origin) { close(); onSelect(origin) }
     }
   }
+}
+
+/** A row of [MenuDropdown]s above a list (WhatsApp groups, topics, storage). */
+@Composable
+fun FilterRow(content: @Composable RowScope.() -> Unit) {
+  Row(
+    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = content
+  )
 }
 
 /** One-line title bar: title on the left, actions on the right. */
@@ -232,5 +250,18 @@ fun CleanFileRow(
       SmallCheckbox(file.isSelected, onToggle, checkColor, Modifier.testTag("checkbox_${file.id}"))
     }
     RowDivider(start = 80.dp)
+  }
+}
+
+/** Clean layout's bar for screens opened from a tab: ← and the title on one slim line, then [actions]. */
+@Composable
+fun CleanBackBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+  Row(
+    Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 52.dp).padding(start = 4.dp, end = 4.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+    Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    actions()
   }
 }
