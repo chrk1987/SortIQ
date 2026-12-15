@@ -54,7 +54,7 @@ object AlbumArtStore {
   fun keepsOwn(context: Context, songId: String): Boolean { init(context); return prefs?.getString(songId, null) == "own" }
 
   /** Use the song's own picture from now on (and don't look online for it again). */
-  fun useOwn(context: Context, songId: String) { init(context); prefs?.edit()?.putString(songId, "own")?.apply() }
+  fun useOwn(context: Context, songId: String) { init(context); prefs?.edit()?.putString(songId, "own")?.apply(); changed() }
 
   /** Whether to look online for this song now: no answer yet, or "none" long enough ago. */
   fun shouldLook(context: Context, songId: String): Boolean {
@@ -65,20 +65,125 @@ object AlbumArtStore {
 
   // ------------------------------------------------------------ banners
 
+  /** Hashes of pictures that are site banners (worked out once per run, then kept up to date). */
+  @Volatile private var banners: Set<String>? = null
+  private val bannerLock = Any()
+
   /**
-   * Whether the song's own picture is missing or is a banner shared by songs of different albums.
-   * The first call looks at every song's picture once (small thumbnails, in the background).
+   * Pictures shared by songs of [BANNER_ALBUMS] or more different films are a download site's
+   * banner, not a cover. The first call looks at every song's picture once (small thumbnails).
    */
+  private fun bannerSet(context: Context): Set<String> {
+    banners?.let { return it }
+    synchronized(bannerLock) {
+      banners?.let { return it }
+      val all = library ?: BrowseTree(context.applicationContext).songs().also { library = it }
+      val albumsByHash = HashMap<String, HashSet<String>>()
+      for (f in all) {
+        val h = hashOf(context, f) ?: continue
+        albumsByHash.getOrPut(h) { HashSet() } += LyricsQuery.cleanAlbum(f.songAlbum).lowercase().ifBlank { f.id }
+      }
+      return albumsByHash.filterValues { it.size >= BANNER_ALBUMS }.keys.also { banners = it }
+    }
+  }
+
+  private fun isMusic(f: FileItem) = f.groupTag == com.storiq.app.data.StorageScanner.AUDIO_MUSIC || f.groupTag.isBlank()
+
+  /** Whether the song's own picture is missing or is a site banner. */
   fun needsCover(context: Context, song: FileItem): Boolean {
     init(context)
-    val all = library ?: BrowseTree(context.applicationContext).songs().also { library = it }
     val own = hashOf(context, song) ?: return true // no picture at all
-    val albumsWithIt = HashSet<String>()
-    for (f in all) {
-      if (hashOf(context, f) == own) albumsWithIt += LyricsQuery.cleanAlbum(f.album).lowercase().ifBlank { f.id }
-      if (albumsWithIt.size >= BANNER_ALBUMS) return true
+    return own in bannerSet(context)
+  }
+
+  /** Music that shows no real cover yet and hasn't been looked up lately (for "Find covers"). */
+  fun needingCovers(context: Context, songs: List<FileItem>): List<FileItem> {
+    init(context)
+    return songs.filter { isMusic(it) && it.uri != null }.filter { f ->
+      !keepsOwn(context, f.id) && cached(context, f.id) == null && shouldLook(context, f.id) && needsCover(context, f)
     }
-    return false
+  }
+
+  // ------------------------------------------------------------ pictures for lists and the player
+
+  private val thumbs = object : android.util.LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+  }
+
+  /** Bumped whenever a cover is found or changed, so pictures on screen reload. */
+  private val _changes = kotlinx.coroutines.flow.MutableStateFlow(0)
+  val changes: kotlinx.coroutines.flow.StateFlow<Int> = _changes
+  private fun changed() { thumbs.evictAll(); _changes.value++ }
+
+  /**
+   * The picture to show for a song, about [px] wide: the cover found online, else the song's own
+   * picture unless it's a site banner; null for none (show the note icon). Blocking: call off the
+   * main thread.
+   */
+  fun picture(context: Context, song: FileItem, px: Int): Bitmap? {
+    init(context)
+    if (!isMusic(song)) return null
+    val key = "${song.id}#$px"
+    thumbs.get(key)?.let { return it }
+    val bmp = runCatching {
+      cached(context, song.id)?.let { f ->
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, o)
+        var sample = 1
+        while (o.outWidth / (sample * 2) >= px) sample *= 2
+        return@runCatching BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
+      }
+      val uri = song.uri ?: return@runCatching null
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@runCatching null
+      if (!keepsOwn(context, song.id)) {
+        val own = hashOf(context, song) ?: return@runCatching null
+        if (own in bannerSet(context)) return@runCatching null
+      }
+      context.contentResolver.loadThumbnail(uri, Size(px, px), null)
+    }.getOrNull()
+    if (bmp != null) thumbs.put(key, bmp)
+    return bmp
+  }
+
+  // ------------------------------------------------------------ fix all
+
+  class FixProgress(val done: Int, val total: Int, val found: Int, val running: Boolean)
+
+  private val _fix = kotlinx.coroutines.flow.MutableStateFlow<FixProgress?>(null)
+  val fix: kotlinx.coroutines.flow.StateFlow<FixProgress?> = _fix
+  private val fixThread = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+  /**
+   * Looks up covers for [songs] in the background, once per film: the cover found for one song
+   * is used for every song of that film. Progress in [fix].
+   */
+  fun fixAll(context: Context, songs: List<FileItem>) {
+    if (_fix.value?.running == true || songs.isEmpty()) return
+    val ctx = context.applicationContext
+    init(ctx)
+    _fix.value = FixProgress(0, songs.size, 0, true)
+    fixThread.execute {
+      var done = 0
+      var found = 0
+      val groups = songs.groupBy { LyricsQuery.cleanAlbum(it.songAlbum).lowercase().ifBlank { it.id } }
+      for ((_, group) in groups) {
+        // Try up to two songs of the film; then share what was found.
+        var file: File? = null
+        for (song in group.take(2)) {
+          file = runCatching { find(ctx, song) }.getOrNull()
+          if (file != null) break
+        }
+        prefs?.edit()?.apply {
+          group.forEach { putString(it.id, if (file != null) "file:${file.name}" else "none:${System.currentTimeMillis()}") }
+        }?.apply()
+        done += group.size
+        if (file != null) found += group.size
+        _fix.value = FixProgress(done, songs.size, found, true)
+        if (file != null) changed()
+      }
+      _fix.value = FixProgress(done, songs.size, found, false)
+      changed()
+    }
   }
 
   /** A 64-bit average hash of the song's embedded picture ("-" = none), cached by id and date. */
@@ -115,7 +220,7 @@ object AlbumArtStore {
   fun find(context: Context, song: FileItem): File? {
     init(context)
     val title = song.songTitle
-    val movie = LyricsQuery.cleanAlbum(song.album)
+    val movie = LyricsQuery.cleanAlbum(song.songAlbum)
     val latinTitle = Transliteration.toLatin(title) ?: title
     val artist = LyricsQuery.artistVariants(song.songArtist).firstOrNull().orEmpty()
     val queries = listOfNotNull(
@@ -131,6 +236,7 @@ object AlbumArtStore {
     }
     val file = url?.let { download(context, it.replace("100x100bb", "600x600bb")) }
     prefs?.edit()?.putString(song.id, if (file != null) "file:${file.name}" else "none:${System.currentTimeMillis()}")?.apply()
+    if (file != null) changed()
     return file
   }
 
@@ -172,7 +278,18 @@ object AlbumArtStore {
     } finally { c.disconnect() }
   }.onFailure { Log.w(TAG, "Cover download failed", it) }.getOrNull()
 
-  private fun get(url: String): String? = runCatching {
+  /** iTunes allows about 20 searches a minute: keep three seconds between them. */
+  private var lastSearch = 0L
+  private val searchLock = Any()
+
+  private fun get(url: String): String? = synchronized(searchLock) {
+    val wait = lastSearch + 3_000 - System.currentTimeMillis()
+    if (wait > 0) Thread.sleep(wait)
+    lastSearch = System.currentTimeMillis()
+    fetch(url)
+  }
+
+  private fun fetch(url: String): String? = runCatching {
     val c = URL(url).openConnection() as HttpURLConnection
     c.connectTimeout = 8_000
     c.readTimeout = 10_000

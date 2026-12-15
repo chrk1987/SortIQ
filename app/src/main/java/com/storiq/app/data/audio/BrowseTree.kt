@@ -30,18 +30,20 @@ class BrowseTree(private val context: Context) {
         folder(SONGS, "Songs"),
         folder(PLAYED, "Recently played"),
         folder(MOST, "Most played"),
+        folder(MIXES, "Mixes"),
         folder(RECENT, "Recently added"),
         folder(FAVOURITES, "Favourites"),
         folder(PLAYLISTS, "Playlists")
       )
       parentId == PLAYLISTS -> MusicLibrary.playlists.value.keys.map { folder(PLAYLIST_PREFIX + it, it) }
+      parentId == MIXES -> mixes(songs()).map { folder(MIX_PREFIX + it.name, it.name) }
       else -> songsFor(parentId).also { lastLists[parentId] = it }.map(::playable)
     }
   }
 
   fun item(mediaId: String): MediaItem? = when (mediaId) {
     ROOT -> root()
-    SONGS, RECENT, PLAYED, MOST, FAVOURITES, PLAYLISTS -> folder(mediaId, mediaId)
+    SONGS, RECENT, PLAYED, MOST, MIXES, FAVOURITES, PLAYLISTS -> folder(mediaId, mediaId)
     else -> songs().firstOrNull { it.id == mediaId }?.let(::playable)
   }
 
@@ -80,6 +82,7 @@ class BrowseTree(private val context: Context) {
       parentId == PLAYED -> all.associateBy { it.id }.let { byId -> MusicLibrary.recentIds().mapNotNull { byId[it] } }
       parentId == MOST -> all.associateBy { it.id }.let { byId -> MusicLibrary.mostPlayedIds().mapNotNull { byId[it] } }
       parentId == FAVOURITES -> MusicLibrary.favourites.value.let { favs -> all.filter { it.id in favs } }
+      parentId.startsWith(MIX_PREFIX) -> mixes(all).firstOrNull { it.name == parentId.removePrefix(MIX_PREFIX) }?.songs.orEmpty()
       parentId.startsWith(PLAYLIST_PREFIX) -> {
         val byId = all.associateBy { it.id }
         MusicLibrary.playlists.value[parentId.removePrefix(PLAYLIST_PREFIX)].orEmpty().mapNotNull { byId[it] }
@@ -87,6 +90,9 @@ class BrowseTree(private val context: Context) {
       else -> emptyList()
     }
   }
+
+  private fun mixes(all: List<FileItem>) =
+    SmartMixes.build(all, MusicLibrary.plays.value, MusicLibrary.favourites.value, AudioHub.currentId())
 
   /** Music on the phone (30 s or longer), read straight from the media library. */
   internal fun songs(): List<FileItem> {
@@ -131,7 +137,7 @@ class BrowseTree(private val context: Context) {
     .setMediaId(id)
     .setMediaMetadata(
       MediaMetadata.Builder().setTitle(title).setIsBrowsable(true).setIsPlayable(false)
-        .setMediaType(if (id.startsWith(PLAYLIST_PREFIX)) MediaMetadata.MEDIA_TYPE_PLAYLIST else MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+        .setMediaType(if (id.startsWith(PLAYLIST_PREFIX) || id.startsWith(MIX_PREFIX)) MediaMetadata.MEDIA_TYPE_PLAYLIST else MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         .build()
     )
     .build()
@@ -143,7 +149,7 @@ class BrowseTree(private val context: Context) {
       MediaMetadata.Builder()
         .setTitle(f.songTitle)
         .setArtist(f.songArtist.ifBlank { null })
-        .setAlbumTitle(f.album.ifBlank { null })
+        .setAlbumTitle(f.songAlbum.ifBlank { null })
         .setIsBrowsable(false).setIsPlayable(true)
         .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
         .build()
@@ -159,5 +165,7 @@ class BrowseTree(private val context: Context) {
     const val FAVOURITES = "favourites"
     const val PLAYLISTS = "playlists"
     const val PLAYLIST_PREFIX = "playlist:"
+    const val MIXES = "mixes"
+    const val MIX_PREFIX = "mix:"
   }
 }

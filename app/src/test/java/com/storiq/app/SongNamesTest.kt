@@ -9,6 +9,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SongNamesTest {
+  @Test fun stripsSiteNamesWithoutDomain() {
+    assertEquals("Losammaye", SongNames.clean("Losammaye - NaaSongsHD.mp3"))
+    assertEquals("Love Songs", SongNames.clean("Love Songs.mp3"))
+    assertEquals("Melody - Songs", SongNames.clean("Melody - Songs.mp3"))
+  }
+
+  @Test fun cleansAlbumsAndArtists() {
+    assertEquals("Street Dancer 3D (2019)", SongNames.cleanAlbum("Street Dancer 3D (2019) | Mp3Wale.org"))
+    assertEquals("New Telugu Song 2026", SongNames.cleanAlbum("New Telugu Song 2026 :: Koshalworld.Com"))
+    assertEquals("Aaha (1998)", SongNames.cleanAlbum("Aaha (1998)"))
+    assertEquals("", SongNames.cleanAlbum("WhatsApp Audio"))
+    assertEquals("", SongNames.cleanAlbum("Songs", folder = "Songs"))
+    assertEquals("Mr. Romeo (1996)", SongNames.cleanAlbum("Mr. Romeo (1996)"))
+    assertEquals("", SongNames.cleanArtist("www.SenSongsMp3.co"))
+    assertEquals("Addula Jangireddy, Arjun Chandy", SongNames.cleanArtist(" ,Addula Jangireddy , Arjun Chandy ,"))
+    assertEquals("K. S. Chithra, S.P. Balasubrahmanyam", SongNames.cleanArtist("K. S. Chithra, S.P. Balasubrahmanyam"))
+  }
+
   @Test fun stripsWebsiteTags() {
     assertEquals("Bommali", SongNames.clean("Bommali-SenSongsMp3.Co.mp3"))
     assertEquals("Evaree Ammayani Adiga", SongNames.clean("Evaree Ammayani Adiga - SenSongsmp3.Co.mp3"))

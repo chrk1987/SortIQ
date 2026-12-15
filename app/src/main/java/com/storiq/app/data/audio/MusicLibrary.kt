@@ -31,6 +31,7 @@ object MusicLibrary {
   val playlists: StateFlow<Map<String, List<String>>> = _playlists.asStateFlow()
 
   fun init(context: Context) {
+    SongTags.init(context)
     if (prefs != null) return
     val p = context.applicationContext.getSharedPreferences("storiq_music_library", Context.MODE_PRIVATE)
     prefs = p
@@ -49,7 +50,7 @@ object MusicLibrary {
       buildMap {
         o.keys().forEach { id ->
           val a = o.getJSONArray(id)
-          put(id, PlayStat(a.getInt(0), a.getLong(1)))
+          put(id, PlayStat(a.getInt(0), a.getLong(1), IntArray(4) { i -> a.optInt(2 + i) }))
         }
       }
     }.getOrDefault(emptyMap())
@@ -58,19 +59,31 @@ object MusicLibrary {
   // ------------------------------------------------------------ play history
 
   /** How often a song was played (past the first half minute) and when it was last played. */
-  data class PlayStat(val count: Int, val lastMillis: Long)
+  class PlayStat(val count: Int, val lastMillis: Long, /** Plays in the morning, afternoon, evening and night. */ val parts: IntArray = IntArray(4))
+
+  /** 0 morning (5–12), 1 afternoon (12–17), 2 evening (17–21), 3 night. */
+  fun dayPart(millis: Long = System.currentTimeMillis()): Int =
+    when (java.util.Calendar.getInstance().apply { timeInMillis = millis }.get(java.util.Calendar.HOUR_OF_DAY)) {
+      in 5..11 -> 0
+      in 12..16 -> 1
+      in 17..20 -> 2
+      else -> 3
+    }
 
   private val _plays = MutableStateFlow<Map<String, PlayStat>>(emptyMap())
   val plays: StateFlow<Map<String, PlayStat>> = _plays.asStateFlow()
 
   fun recordPlay(id: String) {
     val old = _plays.value[id]
-    var map = _plays.value + (id to PlayStat((old?.count ?: 0) + 1, System.currentTimeMillis()))
+    val now = System.currentTimeMillis()
+    val parts = old?.parts?.copyOf() ?: IntArray(4)
+    parts[dayPart(now)]++
+    var map = _plays.value + (id to PlayStat((old?.count ?: 0) + 1, now, parts))
     // Keep the history small: the 500 most recently played songs.
     if (map.size > 500) map = map.entries.sortedByDescending { it.value.lastMillis }.take(500).associate { it.key to it.value }
     _plays.value = map
     val o = JSONObject()
-    map.forEach { (k, s) -> o.put(k, JSONArray().put(s.count).put(s.lastMillis)) }
+    map.forEach { (k, s) -> o.put(k, JSONArray().put(s.count).put(s.lastMillis).apply { s.parts.forEach { put(it) } }) }
     prefs?.edit()?.putString("plays", o.toString())?.apply()
   }
 

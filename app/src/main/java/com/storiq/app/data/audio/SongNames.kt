@@ -26,6 +26,8 @@ object SongNames {
   private val emptyBrackets = Regex("""[\[(\{]\s*[\])\}]""")
   private val edgeSeparators = Regex("""^[\s\-_|~:.]+|[\s\-_|~:.]+$""")
   private val spaces = Regex("""\s{2,}""")
+  /** A site name without its ".com" at the end: "Losammaye - NaaSongsHD" (one word, "songs"/"mp3" joined to more letters). */
+  private val bareSite = Regex("""\s+[-_|~:]\s+(?:[a-z0-9]+(?:songs|mp3)[a-z0-9]*|(?:songs|mp3)[a-z0-9]+)\s*$""", RegexOption.IGNORE_CASE)
 
   /** File name (with or without extension) → clean song title; falls back to the original. */
   fun clean(fileName: String): String {
@@ -34,6 +36,7 @@ object SongNames {
     t = t.replace(bracketJunk, " ")
     t = t.replace(spacedSiteTag, " ")
     t = t.replace(siteTag, " ")
+    t = t.replace(bareSite, " ")
     t = t.replace(bitrate, " ")
     t = t.replace(emptyBrackets, " ")
     t = t.replace(trackNo, "")
@@ -41,10 +44,28 @@ object SongNames {
     return t.ifBlank { base.trim() }
   }
 
-  /** Artist tag without website names ("www.SenSongsMp3.co" → ""). */
+  /** Artist tag without website names ("www.SenSongsMp3.co" → "") or stray commas (" ,A , B ," → "A, B"). */
   fun cleanArtist(artist: String): String {
-    val t = artist.replace(bracketJunk, " ").replace(siteTag, " ").replace(spaces, " ").replace(edgeSeparators, "").trim()
+    val t = artist.replace(bracketJunk, " ").replace(spacedSiteTag, " ").replace(siteTag, " ").replace(spaces, " ")
+      .split(',').map { it.replace(edgeSeparators, "").trim() }.filter { it.isNotEmpty() }.joinToString(", ")
     return if (t.equals("<unknown>", true)) "" else t
+  }
+
+  /** Folders the phone uses as an "album" when the song has none. */
+  private val folderAlbums = setOf(
+    "download", "downloads", "audio", "audios", "music", "whatsapp audio", "whatsapp documents", "whatsapp voice notes",
+    "recordings", "call recordings", "call", "ringtones", "notifications", "alarms", "sounds", "telegram audio", "bluetooth", "0"
+  )
+  private val doubleSep = Regex("""\s*(?:\||::|~)\s*.*$""")
+
+  /** Album name without website tags ("Street Dancer 3D (2019) | Mp3Wale.org"); "" for a folder name. */
+  fun cleanAlbum(album: String, folder: String = ""): String {
+    var t = album.replace(bracketJunk, " ")
+    // "Film | Site.org" or "Title :: Site.Com": drop a trailing part that holds a site name.
+    doubleSep.find(t)?.let { m -> if (Regex(hyphenSite, RegexOption.IGNORE_CASE).containsMatchIn(m.value)) t = t.removeRange(m.range) }
+    t = t.replace(spacedSiteTag, " ").replace(siteTag, " ").replace(spaces, " ").replace(edgeSeparators, "").trim()
+    if (t.equals("<unknown>", true) || t.lowercase() in folderAlbums || (folder.isNotBlank() && t.equals(folder, true))) return ""
+    return t
   }
 
   /** Whether the file name itself carries junk that [rename] would remove. */
@@ -77,8 +98,11 @@ object SongNames {
   }
 }
 
-/** Song title for display (website tags and track numbers removed). */
-val FileItem.songTitle: String get() = SongNames.clean(title)
+/** Song title for display: the user's own, else the file name without website tags and track numbers. */
+val FileItem.songTitle: String get() = SongTags.of(id)?.title?.takeIf { it.isNotBlank() } ?: SongNames.clean(title)
 
-/** Artist for display, without website names. */
-val FileItem.songArtist: String get() = SongNames.cleanArtist(artist)
+/** Artist for display: the user's own, else the tag without website names. */
+val FileItem.songArtist: String get() = SongTags.of(id)?.artist ?: SongNames.cleanArtist(artist)
+
+/** Album (film) for display: the user's own, else the tag without website names ("" when unknown). */
+val FileItem.songAlbum: String get() = SongTags.of(id)?.album ?: SongNames.cleanAlbum(album, folder)

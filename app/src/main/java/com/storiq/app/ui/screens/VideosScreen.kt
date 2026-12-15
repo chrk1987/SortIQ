@@ -215,10 +215,7 @@ fun AudioFileCard(file: FileItem, onToggle: () -> Unit, onPlay: () -> Unit, badg
     modifier = Modifier.fillMaxWidth().clickable(onClick = onPlay)
   ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-      Box(
-        Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer),
-        contentAlignment = Alignment.Center
-      ) {
+      SongPicture(file, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer)) {
         Icon(
           when (file.groupTag) {
             com.storiq.app.data.StorageScanner.AUDIO_CALL -> Icons.Default.Call

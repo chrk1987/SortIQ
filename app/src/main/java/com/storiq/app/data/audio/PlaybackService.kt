@@ -2,6 +2,7 @@ package com.storiq.app.data.audio
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Build
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Bundle
@@ -50,7 +51,7 @@ class PlaybackService : MediaLibraryService() {
   override fun onCreate() {
     super.onCreate()
     // A tee in the audio pipeline feeds the LED visualiser with what is actually being played.
-    val renderers = tappedRenderers(this, SpectrumAnalyzer(AudioHub.tap), ToneProcessor())
+    val renderers = tappedRenderers(this, SpectrumAnalyzer(AudioHub.tap), ToneProcessor(), KaraokeProcessor())
     val player = ExoPlayer.Builder(this, renderers)
       .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
       .setHandleAudioBecomingNoisy(true) // pause when headphones are unplugged
@@ -78,6 +79,16 @@ class PlaybackService : MediaLibraryService() {
             .setAvailableSessionCommands(commands)
             .setCustomLayout(extraButtons())
             .build()
+        }
+
+        // The headset's button: 1 press play / pause, 2 next, 3 previous, hold for a voice command.
+        // Only real buttons (a wired or Bluetooth headset); the notification's own buttons act at once.
+        override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
+          @Suppress("DEPRECATION")
+          val key = (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java)
+            else intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)) ?: return false
+          val fromHeadset = key.deviceId > 0 || key.keyCode == android.view.KeyEvent.KEYCODE_HEADSETHOOK
+          return fromHeadset && HandsFree.Headset.onKey(this@PlaybackService, session.player, key)
         }
 
         override fun onCustomCommand(

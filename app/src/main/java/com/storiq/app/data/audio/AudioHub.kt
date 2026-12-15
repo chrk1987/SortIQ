@@ -184,6 +184,9 @@ object AudioHub {
     }
   }
 
+  private var duck = 1f
+  private var wasDucking = false
+
   private val ticker = object : Runnable {
     private var last = 0L
     override fun run() {
@@ -194,7 +197,18 @@ object AudioHub {
       leveler.tick(dt)
       player?.let { p ->
         val sleep = sleepLevel(p)
-        if (_fadeSec.value > 0 || sleep < 1f || sleepFading) applyVolume(fadeLevel(p) * sleep)
+        // Dips: while a song name or reply is spoken, while you give a voice command, while someone
+        // talks to you; and bedtime's quieter level.
+        val target = minOf(
+          if (Announcer.speaking) 0.3f else 1f,
+          if (VoiceCommands.listening) 0.15f else 1f,
+          if (SmartVolume.talking.value) 0.3f else 1f
+        ) * HandsFree.bedtimeLevel()
+        duck += (target - duck) * (if (target < duck) 0.35f else 0.12f)
+        if (kotlin.math.abs(target - duck) < 0.005f) duck = target
+        val ducking = duck < 0.999f
+        if (_fadeSec.value > 0 || sleep < 1f || sleepFading || ducking || wasDucking) applyVolume(fadeLevel(p) * sleep * duck)
+        wasDucking = ducking
         sleepFading = sleep < 1f
       }
       val fx = effects
@@ -227,6 +241,8 @@ object AudioHub {
     _lyricsScript.value = optionPrefs?.getInt("lyrics_script", 0) ?: 0
     _lyricsOnLock.value = optionPrefs?.getBoolean("lyrics_on_lock", true) != false
     MusicLibrary.init(context)
+    HandsFree.init(context)
+    if (HandsFree.announce.value) Announcer.warmUp(context)
     lookId = null
     p.currentMediaItem?.mediaId?.let { loadCover(it) }
     offsetPrefs = context.getSharedPreferences("storiq_lyrics_offset", Context.MODE_PRIVATE)
@@ -238,6 +254,7 @@ object AudioHub {
       }
       override fun onIsPlayingChanged(isPlaying: Boolean) {
         isPlayingNow = isPlaying
+        HandsFree.Motion.update(context)
         PlayerWidget.refresh(context)
         savePosition()
         saveLastPlace()
@@ -283,6 +300,14 @@ object AudioHub {
         _resumedFrom.value = 0L
         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) main.post { resumeIfSaved() }
         main.post { refreshLook() }
+        // "Priyuraali, from Aaha" in your ears (not out of the phone's speaker).
+        if (HandsFree.announce.value && !_onSpeaker.value && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+          val id = mediaItem?.mediaId
+          main.postDelayed({
+            val song = _queue.value.firstOrNull { it.id == id }
+            if (song != null && player?.currentMediaItem?.mediaId == id && player?.isPlaying == true) Announcer.announceSong(context, song)
+          }, 800)
+        }
       }
       override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
         // The song's file is gone (deleted elsewhere): drop it and carry on with the next one.
@@ -326,6 +351,9 @@ object AudioHub {
     shownId = null
     _cover.value = null
     unwatchRoute()
+    appContext?.let { HandsFree.Motion.update(it) }
+    Announcer.shutdown()
+    VoiceCommands.stop()
     effects?.release()
     effects = null
     player = null
@@ -368,7 +396,7 @@ object AudioHub {
     if (_lyricsLookup.value == LyricsLookup.SEARCHING) return
     _lyricsLookup.value = LyricsLookup.SEARCHING
     lyricsThread.execute {
-      val online = runCatching { LyricsStore.fetchOnline(song.songTitle, song.songArtist, song.album, song.durationMs) }.getOrNull()
+      val online = runCatching { LyricsStore.fetchOnline(song.songTitle, song.songArtist, song.songAlbum, song.durationMs) }.getOrNull()
       val parsed = LyricsReader.parse(online, "online (LRCLIB)")
       if (parsed != null) LyricsStore.save(ctx, song.id, online!!)
       main.post {
@@ -979,6 +1007,57 @@ object AudioHub {
     }
   }
 
+  /**
+   * The user edited a song's details: show them on the notification, lock screen and car screen
+   * too (the queue keeps the details it was given when the song was added).
+   */
+  fun songDetailsChanged(id: String) {
+    val p = player ?: return
+    val f = _queue.value.firstOrNull { it.id == id } ?: return
+    for (i in 0 until p.mediaItemCount) {
+      val item = p.getMediaItemAt(i)
+      if (item.mediaId != id) continue
+      fun MediaMetadata.retag() = buildUpon().setTitle(f.songTitle).setArtist(f.songArtist.ifBlank { null }).setAlbumTitle(f.songAlbum.ifBlank { null }).build()
+      if (lookId == id && i == p.currentMediaItemIndex) {
+        // Shown with a lyric line or a found cover: change the details underneath and redo them.
+        lookBase = lookBase?.retag()
+        lineKey = ""
+        lookBase?.let { base -> runCatching { p.replaceMediaItem(i, item.buildUpon().setMediaMetadata(base).build()) } }
+      } else runCatching { p.replaceMediaItem(i, item.buildUpon().setMediaMetadata(item.mediaMetadata.retag()).build()) }
+    }
+    refreshLook()
+  }
+
+  // ------------------------------------------------------------ hands-free (voice, gestures, headset)
+
+  internal fun handsFreeNext() = main.post { player?.let { if (it.mediaItemCount > 0) it.seekToNext() } }
+  internal fun handsFreePrevious() = main.post { player?.seekToPrevious() }
+  internal fun handsFreePause() = main.post { player?.pause() }
+  internal fun handsFreePlay() = main.post { player?.let { if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() } }
+  internal fun handsFreeShuffle(on: Boolean) = main.post { player?.shuffleModeEnabled = on }
+  internal fun handsFreeRepeat(mode: Int) = main.post { player?.repeatMode = mode }
+
+  /** Plays songs found by a voice command, replacing the queue. */
+  internal fun playFromVoice(files: List<FileItem>) = main.post {
+    val p = player ?: return@post
+    _queue.value = files
+    p.setMediaItems(files.map { it.toMediaItem() })
+    p.prepare()
+    p.play()
+  }
+
+  /** "Priyuraali from Aaha, by Vandemataram Srinivas" for "what's playing". */
+  internal fun nowPlayingWords(): String? {
+    val song = currentSong() ?: return null
+    val film = LyricsQuery.cleanAlbum(song.songAlbum)
+    val artist = song.songArtist.substringBefore(',').trim()
+    return buildString {
+      append(song.songTitle)
+      if (film.isNotBlank()) append(" from ").append(film)
+      if (artist.isNotBlank()) append(", by ").append(artist)
+    }
+  }
+
   const val SCRIPT_ORIGINAL = 0
   const val SCRIPT_LATIN = 1
   const val SCRIPT_BOTH = 2
@@ -992,7 +1071,7 @@ object AudioHub {
       MediaMetadata.Builder()
         .setTitle(songTitle)
         .setArtist(songArtist.ifBlank { null })
-        .setAlbumTitle(album.ifBlank { null })
+        .setAlbumTitle(songAlbum.ifBlank { null })
         .setIsPlayable(true)
         .setIsBrowsable(false)
         .build()

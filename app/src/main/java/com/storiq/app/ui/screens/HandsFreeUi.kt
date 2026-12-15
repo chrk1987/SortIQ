@@ -1,0 +1,244 @@
+package com.storiq.app.ui.screens
+
+import android.Manifest
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
+import com.storiq.app.data.FileItem
+import com.storiq.app.data.audio.HandsFree
+import com.storiq.app.data.audio.SmartVolume
+import com.storiq.app.data.audio.VoiceCommands
+import com.storiq.app.data.audio.songAlbum
+import com.storiq.app.data.audio.songArtist
+import com.storiq.app.data.audio.songTitle
+
+/** Starts listening for a voice command, asking for the microphone the first time. */
+@Composable
+fun rememberVoiceCommand(): () -> Unit {
+  val context = LocalContext.current
+  val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    if (granted) VoiceCommands.listen(context)
+    else Toast.makeText(context, "Voice commands need the microphone", Toast.LENGTH_LONG).show()
+  }
+  return {
+    if (SmartVolume.hasMicPermission(context)) VoiceCommands.listen(context)
+    else ask.launch(Manifest.permission.RECORD_AUDIO)
+  }
+}
+
+/** "Listening…", what was heard and what StorIQ did; hidden when idle. */
+@Composable
+fun VoiceStatus(modifier: Modifier = Modifier, large: Boolean = false) {
+  val state by VoiceCommands.state.collectAsStateWithLifecycle()
+  if (state.phase == VoiceCommands.Phase.IDLE) return
+  val listening = state.phase == VoiceCommands.Phase.LISTENING
+  val failed = state.phase == VoiceCommands.Phase.FAILED
+  Surface(
+    shape = RoundedCornerShape(14.dp),
+    color = if (failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+    modifier = modifier.clickable { if (listening) VoiceCommands.stop() }
+  ) {
+    Row(Modifier.padding(horizontal = 14.dp, vertical = if (large) 14.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Icon(
+        when { listening -> Icons.Default.Mic; failed -> Icons.Default.MicOff; else -> Icons.Default.CheckCircle },
+        null, Modifier.size(if (large) 28.dp else 18.dp)
+      )
+      Spacer(Modifier.width(10.dp))
+      Column(Modifier.weight(1f)) {
+        Text(
+          when {
+            listening -> if (state.heard.isBlank()) "Listening… say \"next\", \"volume 40\", \"play …\"" else "\"${state.heard}\""
+            else -> state.reply
+          },
+          fontSize = if (large) 18.sp else 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+        if (!listening && state.heard.isNotBlank() && !failed) Text("You said \"${state.heard}\"", fontSize = if (large) 13.sp else 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      }
+      if (listening) Text("Cancel", fontSize = if (large) 14.sp else 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+  }
+}
+
+/** Hands-free settings: headset button, voice, gestures, announcements, conversation, bedtime. */
+@Composable
+fun HandsFreePanel(onDrive: () -> Unit) {
+  val context = LocalContext.current
+  remember { HandsFree.init(context) }
+  val shake by HandsFree.shake.collectAsStateWithLifecycle()
+  val faceDown by HandsFree.faceDown.collectAsStateWithLifecycle()
+  val announce by HandsFree.announce.collectAsStateWithLifecycle()
+  val conversation by HandsFree.conversation.collectAsStateWithLifecycle()
+  val bedtime by HandsFree.bedtime.collectAsStateWithLifecycle()
+  val place by SmartVolume.currentPlace.collectAsStateWithLifecycle()
+  val ambient by SmartVolume.ambient.collectAsStateWithLifecycle()
+  val voice = rememberVoiceCommand()
+  val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    if (granted) HandsFree.setConversation(context, true)
+    else Toast.makeText(context, "Conversation awareness needs the microphone to hear voices around you", Toast.LENGTH_LONG).show()
+  }
+  Column(
+    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 20.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp)
+  ) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Icon(Icons.Default.TouchApp, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+      Spacer(Modifier.width(8.dp))
+      Text("Hands-free", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+    }
+
+    Section("Headset button") {
+      Hint("1 press: play or pause · 2 presses: next · 3 presses: previous · hold: voice command")
+      Hint("Some phones keep \"hold\" for Google Assistant; then tap Voice in the player.")
+    }
+
+    Section("Voice commands") {
+      Hint("\"next\", \"previous\", \"pause\", \"volume 40\", \"louder\", \"shuffle on\", \"repeat one\", \"play Priyuraali\", \"play Aaha songs\", \"karaoke on\", \"sleep in 30 minutes\", \"what's playing\"")
+      OutlinedButton(onClick = voice, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
+        Icon(Icons.Default.Mic, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Try it", fontSize = 12.sp)
+      }
+    }
+
+    Section("Gestures") {
+      Hint("On the cover: swipe sideways to change song, double-tap to play or pause, hold for a voice command.")
+      Toggle("Shake to skip", "Shake the phone twice to play the next song", shake) { HandsFree.setShake(context, it) }
+      Toggle("Face down to pause", "Turn the phone over on a table to pause", faceDown) { HandsFree.setFaceDown(context, it) }
+    }
+
+    Section("Around you") {
+      Hint(
+        when {
+          !ambient -> "Turn on Noise boost (in the player tools) and StorIQ tells a quiet room from a street or a bus or train, and sets volume and sound to suit."
+          place == null -> "Noise boost is on: StorIQ is listening to where you are (with headphones in)."
+          else -> "Now: ${place!!.label}. " + when (place) {
+            SmartVolume.Place.VEHICLE -> "Bass and voices lifted over the rumble."
+            SmartVolume.Place.LOUD, SmartVolume.Place.OUTSIDE -> "Voices lifted a little."
+            else -> "Sound as you set it."
+          }
+        }
+      )
+      Toggle("Conversation awareness", "Turns the music down while someone talks to you (headphones in)", conversation) { on ->
+        if (on && !SmartVolume.hasMicPermission(context)) askMic.launch(Manifest.permission.RECORD_AUDIO)
+        else HandsFree.setConversation(context, on)
+      }
+    }
+
+    Section("More") {
+      Toggle("Say each song's name", "\"Priyuraali, from Aaha\" as a song starts (headphones and car only)", announce) { HandsFree.setAnnounce(context, it) }
+      Toggle("Bedtime volume", "Quieter from 10 PM to 6 AM", bedtime) { HandsFree.setBedtime(context, it) }
+      OutlinedButton(onClick = onDrive, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
+        Icon(Icons.Default.DirectionsCar, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Driving mode", fontSize = 12.sp)
+      }
+    }
+  }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Text(title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+    content()
+  }
+}
+
+@Composable
+private fun Hint(text: String) = Text(text, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+private fun Toggle(title: String, note: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+  Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+      Text(title, fontSize = 13.sp)
+      Text(note, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    com.storiq.app.ui.components.AppSwitch(checked = checked, onCheckedChange = onChange)
+  }
+}
+
+/**
+ * Driving mode: the song in big letters, huge previous / play / next buttons and a big voice
+ * button, easy to hit at a glance. The screen stays on while it's open.
+ */
+@Composable
+fun DrivingMode(current: FileItem?, title: String, isPlaying: Boolean, player: Player?, onClose: () -> Unit) {
+  val view = androidx.compose.ui.platform.LocalView.current
+  DisposableEffect(Unit) {
+    view.keepScreenOn = true
+    onDispose { view.keepScreenOn = false }
+  }
+  val voice = rememberVoiceCommand()
+  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+      Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Default.DirectionsCar, null, tint = MaterialTheme.colorScheme.primary)
+          Spacer(Modifier.width(8.dp))
+          Text("Driving mode", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+          IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Close driving mode") }
+        }
+        Spacer(Modifier.weight(1f))
+        Text(
+          current?.songTitle ?: title.ifBlank { "Nothing playing" },
+          fontSize = 30.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+          color = MaterialTheme.colorScheme.primary
+        )
+        val sub = listOfNotNull(current?.songAlbum?.ifBlank { null }, current?.songArtist?.ifBlank { null }).joinToString(" · ")
+        if (sub.isNotBlank()) Text(sub, fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+          BigButton(Icons.Default.SkipPrevious, "Previous", 84) { player?.seekToPrevious() }
+          BigButton(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, if (isPlaying) "Pause" else "Play", 120, filled = true) {
+            player?.let { if (it.isPlaying) it.pause() else it.play() }
+          }
+          BigButton(Icons.Default.SkipNext, "Next", 84) { player?.seekToNext() }
+        }
+        Spacer(Modifier.height(28.dp))
+        BigButton(Icons.Default.Mic, "Voice command", 96, filled = true, onClick = voice)
+        Spacer(Modifier.height(10.dp))
+        Text("Tap and say \"next\", \"volume 40\" or \"play …\"", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.weight(1f))
+        VoiceStatus(Modifier.fillMaxWidth(), large = true)
+        Spacer(Modifier.height(8.dp))
+      }
+    }
+  }
+}
+
+@Composable
+private fun BigButton(icon: ImageVector, label: String, size: Int, filled: Boolean = false, onClick: () -> Unit) {
+  Box(
+    Modifier.size(size.dp).clip(CircleShape)
+      .background(if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+      .clickable(onClick = onClick),
+    contentAlignment = Alignment.Center
+  ) {
+    Icon(
+      icon, contentDescription = label, modifier = Modifier.size((size * 0.5f).dp),
+      tint = if (filled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    )
+  }
+}

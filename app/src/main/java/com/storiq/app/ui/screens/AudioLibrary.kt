@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -49,17 +50,20 @@ import com.storiq.app.data.audio.MusicLibrary
 import com.storiq.app.data.audio.SongNames
 import com.storiq.app.data.audio.songArtist
 import com.storiq.app.data.audio.songTitle
+import com.storiq.app.data.audio.songAlbum
+import com.storiq.app.data.audio.SongTags
 
 // ============================================================== state
 
 enum class LibraryView(val label: String, val icon: ImageVector, val key: ((FileItem) -> String)? = null) {
   SONGS("Songs", Icons.Default.MusicNote),
-  ALBUMS("Albums", Icons.Default.Album, { it.album.ifBlank { "Unknown album" } }),
+  ALBUMS("Albums", Icons.Default.Album, { it.songAlbum.ifBlank { "Unknown album" } }),
   ARTISTS("Artists", Icons.Default.Person, { it.songArtist.ifBlank { "Unknown artist" } }),
   FOLDERS("Folders", Icons.Default.Folder, { it.folder.ifBlank { "Other" } }),
   FAVOURITES("Favourites", Icons.Default.Favorite),
   RECENT("Recently played", Icons.Default.History),
   MOST("Most played", Icons.Default.Whatshot),
+  MIXES("Mixes", Icons.Default.AutoAwesome),
   PLAYLISTS("Playlists", Icons.AutoMirrored.Filled.QueueMusic),
   DUPLICATES("Duplicates", Icons.Default.ContentCopy),
   LOW_QUALITY("Low quality", Icons.Default.GraphicEq)
@@ -91,7 +95,7 @@ fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): Audi
   val lists by MusicLibrary.playlists.collectAsStateWithLifecycle()
   val plays by MusicLibrary.plays.collectAsStateWithLifecycle()
   val q = lib.query.trim()
-  fun matches(f: FileItem) = q.isEmpty() || listOf(f.title, f.songTitle, f.artist, f.album, f.folder).any { it.contains(q, ignoreCase = true) }
+  fun matches(f: FileItem) = q.isEmpty() || listOf(f.title, f.songTitle, f.songArtist, f.songAlbum, f.folder).any { it.contains(q, ignoreCase = true) }
   val base = allAudio.filter { (lib.kind == null || it.groupTag == lib.kind) && matches(it) }
   fun sorted(l: List<FileItem>) = when (lib.sort) {
     1 -> l.sortedBy { it.songTitle.lowercase() }
@@ -105,6 +109,12 @@ fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): Audi
     LibraryView.RECENT, LibraryView.MOST -> {
       val byId = base.associateBy { it.id }
       AudioContent((if (v == LibraryView.RECENT) MusicLibrary.recentIds(plays) else MusicLibrary.mostPlayedIds(plays)).mapNotNull { byId[it] })
+    }
+    LibraryView.MIXES -> {
+      val mixes = com.storiq.app.data.audio.SmartMixes.build(base, plays, favs, AudioHub.currentId())
+      val open = lib.open
+      if (open == null) AudioContent(emptyList(), groups = mixes.map { AudioGroup(it.name, it.songs) })
+      else AudioContent(mixes.firstOrNull { it.name == open }?.songs.orEmpty()) // mix order
     }
     LibraryView.ALBUMS, LibraryView.ARTISTS, LibraryView.FOLDERS -> {
       val key = v.key!!
@@ -171,6 +181,7 @@ fun LazyListScope.audioLibraryItems(
   if (lib.view == LibraryView.SONGS && lib.open == null) {
     val messy = allAudio.filter { SongNames.needsCleaning(it) }
     if (messy.isNotEmpty()) item(key = "lib_names") { NameCleanupCard(messy, onRenamed) }
+    item(key = "lib_covers") { CoverFixCard(allAudio) }
   }
 
   item(key = "lib_search") { SearchField(lib.query, { lib.query = it }, "Search songs, artists, albums, folders") }
@@ -193,10 +204,19 @@ fun LazyListScope.audioLibraryItems(
   content.groups?.let { groups ->
     if (lib.view == LibraryView.PLAYLISTS) item(key = "lib_new_playlist") { NewPlaylistRow() }
     if (groups.isEmpty()) item(key = "lib_empty") {
-      EmptyNote(if (lib.view == LibraryView.PLAYLISTS) "No playlists yet. Create one, or use ⋮ → Add to playlist on any song." else "Nothing matches.")
+      EmptyNote(
+        when (lib.view) {
+          LibraryView.PLAYLISTS -> "No playlists yet. Create one, or use ⋮ → Add to playlist on any song."
+          LibraryView.MIXES -> "Mixes appear as you play music: songs for this time of day, more from the film playing, forgotten favourites and more."
+          else -> "Nothing matches."
+        }
+      )
     }
     items(groups, key = { "g_" + it.name }) { g ->
-      GroupCard(g, lib.view.icon, onOpen = { lib.open = g.name }, onPlay = { if (g.files.isNotEmpty()) onPlayAudio(g.files, 0) })
+      GroupCard(
+        g, lib.view.icon, onOpen = { lib.open = g.name }, onPlay = { if (g.files.isNotEmpty()) onPlayAudio(g.files, 0) },
+        cover = lib.view == LibraryView.ALBUMS || lib.view == LibraryView.PLAYLISTS || lib.view == LibraryView.MIXES
+      )
     }
     return
   }
@@ -359,7 +379,7 @@ private fun OpenGroupHeader(lib: AudioLibraryState, songs: List<FileItem>, onPla
     Row(verticalAlignment = Alignment.CenterVertically) {
       PlayAllButton(enabled = songs.isNotEmpty()) { onPlayAudio(songs, 0) }
       Spacer(Modifier.weight(1f))
-      if (lib.view != LibraryView.PLAYLISTS) SortButton(lib)
+      if (lib.view != LibraryView.PLAYLISTS && lib.view != LibraryView.MIXES) SortButton(lib)
     }
   }
   if (renaming) {
@@ -369,8 +389,28 @@ private fun OpenGroupHeader(lib: AudioLibraryState, songs: List<FileItem>, onPla
   }
 }
 
+/**
+ * A song's cover in a rounded tile: the cover found online, else its own picture (never a download
+ * site's banner), else [fallback]. Loaded off the main thread and cached.
+ */
 @Composable
-private fun GroupCard(group: AudioGroup, icon: ImageVector, onOpen: () -> Unit, onPlay: () -> Unit) {
+fun SongPicture(file: FileItem?, modifier: Modifier, px: Int = 144, fallback: @Composable () -> Unit) {
+  val context = LocalContext.current
+  val changes by com.storiq.app.data.audio.AlbumArtStore.changes.collectAsStateWithLifecycle()
+  val bmp by produceState<android.graphics.Bitmap?>(null, file?.id, changes) {
+    value = file?.let { f -> withContext(Dispatchers.IO) { com.storiq.app.data.audio.AlbumArtStore.picture(context, f, px) } }
+  }
+  Box(modifier, contentAlignment = Alignment.Center) {
+    val b = bmp
+    if (b != null) androidx.compose.foundation.Image(
+      b.asImageBitmap(), contentDescription = null,
+      contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize()
+    ) else fallback()
+  }
+}
+
+@Composable
+private fun GroupCard(group: AudioGroup, icon: ImageVector, onOpen: () -> Unit, onPlay: () -> Unit, cover: Boolean = false) {
   Card(
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -378,10 +418,10 @@ private fun GroupCard(group: AudioGroup, icon: ImageVector, onOpen: () -> Unit, 
     modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)
   ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-      Box(
-        Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
-        contentAlignment = Alignment.Center
-      ) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+      val tile = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer)
+      // Films, playlists and mixes show the cover of their first song that has one.
+      if (cover) SongPicture(group.files.firstOrNull(), tile) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+      else Box(tile, contentAlignment = Alignment.Center) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
       Spacer(Modifier.width(10.dp))
       Column(Modifier.weight(1f)) {
         Text(group.name, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -452,6 +492,50 @@ private fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, on
   )
 }
 
+/**
+ * Title, artist and film the way the user wants them shown. Saved in StorIQ only, so the song
+ * file isn't touched; Reset goes back to the cleaned names from the file.
+ */
+@Composable
+private fun EditSongDialog(file: FileItem, onDismiss: () -> Unit) {
+  val plain = remember(file.id) { SongNames.clean(file.title) to SongNames.cleanArtist(file.artist) }
+  val plainAlbum = remember(file.id) { SongNames.cleanAlbum(file.album, file.folder) }
+  var title by remember { mutableStateOf(file.songTitle) }
+  var artist by remember { mutableStateOf(file.songArtist) }
+  var album by remember { mutableStateOf(file.songAlbum) }
+  val small = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp)
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Song details", fontSize = 16.sp) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedTextField(title, { title = it }, singleLine = true, label = { Text("Title", fontSize = 12.sp) }, textStyle = small, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(artist, { artist = it }, singleLine = true, label = { Text("Singers", fontSize = 12.sp) }, textStyle = small, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(album, { album = it }, singleLine = true, label = { Text("Film / album", fontSize = 12.sp) }, textStyle = small, modifier = Modifier.fillMaxWidth())
+        Text("Only StorIQ shows these. The song file isn't changed.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+    },
+    confirmButton = {
+      TextButton(enabled = title.isNotBlank(), onClick = {
+        // Store only what differs from the cleaned file names.
+        SongTags.set(file.id, SongTags.Tags(
+          title.trim().takeIf { it != plain.first },
+          artist.trim().takeIf { it != plain.second },
+          album.trim().takeIf { it != plainAlbum }
+        ))
+        AudioHub.songDetailsChanged(file.id)
+        onDismiss()
+      }) { Text("Save") }
+    },
+    dismissButton = {
+      Row {
+        if (SongTags.of(file.id) != null) TextButton(onClick = { SongTags.set(file.id, null); AudioHub.songDetailsChanged(file.id); onDismiss() }) { Text("Reset") }
+        TextButton(onClick = onDismiss) { Text("Cancel") }
+      }
+    }
+  )
+}
+
 // ============================================================== per-song actions
 
 /** Heart (favourite) and ⋮ menu: add to playlist, remove from [playlist], set as ringtone / notification / alarm. */
@@ -467,6 +551,7 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
   var menu by remember { mutableStateOf(false) }
   var addTo by remember { mutableStateOf(false) }
   var confirmDelete by remember { mutableStateOf(false) }
+  var editing by remember { mutableStateOf(false) }
   // Album art lookups started from this menu report back here (not from every song row).
   var askedCover by remember { mutableStateOf(false) }
   val coverSearch by AudioHub.coverSearch.collectAsStateWithLifecycle()
@@ -538,6 +623,11 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
         HorizontalDivider()
       }
       DropdownMenuItem(
+        text = { Text("Edit song details", fontSize = 13.sp) },
+        leadingIcon = { Icon(Icons.Default.Edit, null) },
+        onClick = { menu = false; editing = true }
+      )
+      DropdownMenuItem(
         text = { Text("Add to playlist", fontSize = 13.sp) },
         leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
         onClick = { menu = false; addTo = true }
@@ -587,6 +677,7 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
     }
   }
   if (addTo) AddToPlaylistDialog(listOf(file.id)) { addTo = false }
+  if (editing) EditSongDialog(file) { editing = false }
   if (confirmDelete && deleter != null) {
     val playlists by MusicLibrary.playlists.collectAsStateWithLifecycle()
     val inLists = playlists.filterValues { file.id in it }.keys
@@ -667,6 +758,64 @@ fun AddToPlaylistDialog(ids: List<String>, onDismiss: () -> Unit) {
  * "N song names have website tags": shows a preview and renames the files to their clean names.
  * Needs All files access, or Android's one-time consent for those files (Android 11+).
  */
+/**
+ * "Find real covers": songs with no picture or a download site's banner get their film's cover
+ * from iTunes (one search per film). Hidden when there's nothing to fix.
+ */
+@Composable
+private fun CoverFixCard(allAudio: List<FileItem>) {
+  val context = LocalContext.current
+  val store = com.storiq.app.data.audio.AlbumArtStore
+  val fix by store.fix.collectAsStateWithLifecycle()
+  var dismissed by rememberSaveable { mutableStateOf(false) }
+  val running = fix?.running == true
+  // Working out which songs need covers looks at every song's picture once (in the background).
+  val needing by produceState<List<FileItem>?>(null, allAudio.size, running) {
+    if (!running) value = withContext(Dispatchers.IO) { store.needingCovers(context, allAudio) }
+  }
+  val list = needing.orEmpty()
+  val last = fix
+  if (dismissed || (!running && list.isEmpty() && (last == null || last.running))) return
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)),
+    shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.ImageSearch, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(8.dp))
+        Text(
+          when {
+            running -> "Finding covers… ${last!!.done} of ${last.total}"
+            list.isEmpty() && last != null -> "Found covers for ${last.found} of ${last.total} songs"
+            else -> if (list.size == 1) "1 song shows no cover or a download site's picture" else "${list.size} songs show no cover or a download site's picture"
+          },
+          fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(1f)
+        )
+        if (!running) Icon(Icons.Default.Close, "Hide", Modifier.size(18.dp).clickable { dismissed = true }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      if (running) {
+        LinearProgressIndicator(
+          progress = { if (last!!.total > 0) last.done.toFloat() / last.total else 0f },
+          modifier = Modifier.fillMaxWidth().height(3.dp), drawStopIndicator = {}
+        )
+        Text("You can keep using StorIQ; covers appear as they're found.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      } else if (list.isNotEmpty()) {
+        Text(
+          "StorIQ can find the real film covers online (it sends song and film names to Apple's iTunes search). Your song files aren't changed.",
+          fontSize = 11.sp
+        )
+        Button(
+          onClick = { store.fixAll(context, list) },
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)
+        ) {
+          Icon(Icons.Default.ImageSearch, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Find covers", fontSize = 12.sp)
+        }
+      } else Text("Songs still without a cover weren't found online; StorIQ tries them again next week.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+  }
+}
+
 @Composable
 private fun NameCleanupCard(messy: List<FileItem>, onRenamed: (Map<String, String>) -> Unit) {
   val context = LocalContext.current
@@ -683,7 +832,7 @@ private fun NameCleanupCard(messy: List<FileItem>, onRenamed: (Map<String, Strin
       onRenamed(done)
       Toast.makeText(
         context,
-        if (done.size == messy.size) "Renamed ${done.size} songs" else "Renamed ${done.size} of ${messy.size} songs",
+        if (done.size == messy.size) "Renamed ${done.size} ${if (done.size == 1) "song" else "songs"}" else "Renamed ${done.size} of ${messy.size} songs",
         Toast.LENGTH_SHORT
       ).show()
     }
@@ -699,7 +848,7 @@ private fun NameCleanupCard(messy: List<FileItem>, onRenamed: (Map<String, Strin
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.AutoFixHigh, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(8.dp))
-        Text("${messy.size} song names have website tags or track numbers", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text(if (messy.size == 1) "1 song name has website tags or a track number" else "${messy.size} song names have website tags or track numbers", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(1f))
         Icon(Icons.Default.Close, "Hide", Modifier.size(18.dp).clickable { dismissed = true }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
       }
       Text("StorIQ already shows clean names. You can also rename the files so other apps show them too:", fontSize = 11.sp)

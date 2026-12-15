@@ -100,8 +100,9 @@ class ToneProcessor : BaseAudioProcessor() {
     val size = inputBuffer.remaining()
     if (size == 0) return
     val out = replaceOutputBuffer(size)
-    val bass = ToneControl.bass.value
-    val treble = ToneControl.treble.value
+    // Yours plus what the place adds (Noise boost: lifted on a bus or train, for example).
+    val bass = (ToneControl.bass.value + SmartVolume.placeBassDb()).coerceAtMost(ToneControl.MAX_DB)
+    val treble = (ToneControl.treble.value + SmartVolume.placeTrebleDb()).coerceAtMost(ToneControl.MAX_DB)
     val input = inputBuffer.order(ByteOrder.nativeOrder())
     if (bass == 0f && treble == 0f) {
       out.put(input)

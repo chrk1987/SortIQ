@@ -71,6 +71,7 @@ import com.storiq.app.data.FileItem
 import com.storiq.app.data.Formatters
 import com.storiq.app.data.audio.AudioEffects
 import com.storiq.app.data.audio.AudioHub
+import com.storiq.app.data.audio.songAlbum
 import com.storiq.app.data.audio.Lyrics
 import com.storiq.app.data.audio.HearingCare
 import com.storiq.app.data.audio.SmartVolume
@@ -89,6 +90,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -166,7 +168,7 @@ private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
  * The content follows the finger, then slides out and the new song slides in.
  */
 @Composable
-private fun SwipeToSkip(player: Player?, content: @Composable () -> Unit) {
+private fun SwipeToSkip(player: Player?, onHold: (() -> Unit)? = null, content: @Composable () -> Unit) {
   val haptic = LocalHapticFeedback.current
   val scope = rememberCoroutineScope()
   val offset = remember { Animatable(0f) }
@@ -203,6 +205,16 @@ private fun SwipeToSkip(player: Player?, content: @Composable () -> Unit) {
           }
         )
       }
+      // Double-tap: play / pause. Hold: voice command.
+      .pointerInput(player, onHold) {
+        detectTapGestures(
+          onDoubleTap = {
+            player?.let { if (it.isPlaying) it.pause() else it.play() }
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          },
+          onLongPress = { onHold?.let { haptic.performHapticFeedback(HapticFeedbackType.LongPress); it() } }
+        )
+      }
       .graphicsLayer {
         translationX = offset.value
         alpha = 1f - (kotlin.math.abs(offset.value) / size.width.coerceAtLeast(1f)).coerceIn(0f, 0.6f)
@@ -232,6 +244,9 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
   var showEq by remember { mutableStateOf(false) }
   var showQueue by remember { mutableStateOf(false) }
   var showHearing by remember { mutableStateOf(false) }
+  var showHandsFree by remember { mutableStateOf(false) }
+  var driving by rememberSaveable { mutableStateOf(false) }
+  val voice = rememberVoiceCommand()
   var scrubbing by remember { mutableStateOf<Float?>(null) }
   remember { LedPrefs.init(context) }
   var visual by rememberSaveable { mutableStateOf(LedPrefs.defaultMode.value) }
@@ -260,7 +275,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
 
         Spacer(Modifier.height(8.dp))
         // Swipe the artwork / title sideways to change song.
-        SwipeToSkip(p) {
+        SwipeToSkip(p, onHold = voice) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
         if (showLyrics) {
           LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().aspectRatio(1.5f), onExpand = { fullLyrics = true }) { ms -> p?.seekTo(ms) }
@@ -274,11 +289,11 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
           Spacer(Modifier.width(if (current != null) 72.dp else 0.dp))
           Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-              ui.title.ifBlank { current?.songTitle.orEmpty() },
+              (current?.songTitle ?: ui.title),
               fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
             )
             Text(
-              listOf(current?.songArtist.orEmpty(), current?.album.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { current?.groupTag.orEmpty() },
+              listOf(current?.songArtist.orEmpty(), current?.songAlbum.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { current?.groupTag.orEmpty() },
               fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
           }
@@ -351,7 +366,9 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
         MasterVolume(muted, Modifier.fillMaxWidth().padding(horizontal = 4.dp))
 
         Spacer(Modifier.weight(1f))
+        VoiceStatus(Modifier.fillMaxWidth().padding(bottom = 6.dp))
         PlayerTools(
+          onVoice = voice, onHandsFree = { showHandsFree = true }, onDrive = { driving = true },
           speed = ui.speed, onSpeed = { p?.playbackParameters = PlaybackParameters(SPEEDS[(SPEEDS.indexOf(ui.speed).coerceAtLeast(0) + 1) % SPEEDS.size]) },
           lyricsSynced = lyrics?.synced == true, showLyrics = showLyrics, onLyrics = { showLyrics = !showLyrics },
           onHearing = { showHearing = true }, onEq = { showEq = true }, sleepAt = sleepAt, current = current
@@ -360,6 +377,12 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
       }
     }
 
+    if (showHandsFree) {
+      ModalBottomSheet(onDismissRequest = { showHandsFree = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        HandsFreePanel(onDrive = { showHandsFree = false; driving = true })
+      }
+    }
+    if (driving) DrivingMode(current, ui.title, ui.isPlaying, p) { driving = false }
     if (showEq) {
       ModalBottomSheet(onDismissRequest = { showEq = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         val fx = AudioHub.effects
@@ -379,12 +402,12 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
     if (fullLed) {
       FullScreenLed(
         visual, onModeChange = { visual = it },
-        title = ui.title.ifBlank { current?.songTitle.orEmpty() }, artist = current?.songArtist.orEmpty(), ui = ui, player = p
+        title = (current?.songTitle ?: ui.title), artist = current?.songArtist.orEmpty(), ui = ui, player = p
       ) { fullLed = false }
     }
     if (fullLyrics) {
       FullScreenLyrics(
-        lyrics, ui.title.ifBlank { current?.songTitle.orEmpty() }, current?.songArtist.orEmpty(), ui, p
+        lyrics, (current?.songTitle ?: ui.title), current?.songArtist.orEmpty(), ui, p
       ) { fullLyrics = false }
     }
     if (showHearing) {
@@ -566,6 +589,7 @@ private fun ToolIcon(icon: ImageVector, name: String, description: String = name
  */
 @Composable
 private fun PlayerTools(
+  onVoice: () -> Unit, onHandsFree: () -> Unit, onDrive: () -> Unit,
   speed: Float, onSpeed: () -> Unit,
   lyricsSynced: Boolean, showLyrics: Boolean, onLyrics: () -> Unit,
   onHearing: () -> Unit, onEq: () -> Unit, sleepAt: Long, current: FileItem?
@@ -580,6 +604,13 @@ private fun PlayerTools(
   val hearing by HearingCare.state.collectAsStateWithLifecycle()
   val fade by AudioHub.fadeSec.collectAsStateWithLifecycle()
   val onConnect by AudioHub.playOnConnect.collectAsStateWithLifecycle()
+  val karaoke by com.storiq.app.data.audio.Karaoke.on.collectAsStateWithLifecycle()
+  val place by SmartVolume.currentPlace.collectAsStateWithLifecycle()
+  val listening by com.storiq.app.data.audio.VoiceCommands.state.collectAsStateWithLifecycle()
+  val karaokeNoEffect by com.storiq.app.data.audio.Karaoke.noEffect.collectAsStateWithLifecycle()
+  LaunchedEffect(karaokeNoEffect) {
+    if (karaokeNoEffect) Toast.makeText(context, "This song is recorded in mono, so karaoke can't take the voice out", Toast.LENGTH_LONG).show()
+  }
   val fxOn = AudioHub.effects?.enabled == true
   var sleepMenu by remember { mutableStateOf(false) }
   val speedText = "${speed.toString().removeSuffix(".0")}×"
@@ -599,6 +630,22 @@ private fun PlayerTools(
         Icons.Default.Lyrics, "Lyrics",
         if (lyricsSynced) "Lyrics (they scroll with the song)" else "Lyrics", selected = showLyrics, onClick = onLyrics
       )
+      ToolIcon(
+        Icons.Default.MicExternalOn, if (karaoke) "Karaoke on" else "Karaoke",
+        "Karaoke: turns the singer down so you can sing along with the lyrics", selected = karaoke && !karaokeNoEffect
+      ) {
+        val on = !karaoke
+        com.storiq.app.data.audio.Karaoke.set(on)
+        // Singing along needs the words.
+        if (on && !showLyrics) onLyrics()
+        Toast.makeText(context, if (on) "Karaoke on: the singer is turned down" else "Karaoke off", Toast.LENGTH_SHORT).show()
+      }
+      ToolIcon(
+        Icons.Default.Mic, "Voice", "Voice command: say \"next\", \"volume 40\", \"play …\"",
+        selected = listening.phase == com.storiq.app.data.audio.VoiceCommands.Phase.LISTENING, onClick = onVoice
+      )
+      ToolIcon(Icons.Default.TouchApp, "Hands-free", "Headset button, gestures, song names, conversation, bedtime", onClick = onHandsFree)
+      ToolIcon(Icons.Default.DirectionsCar, "Drive", "Driving mode: big buttons and voice", onClick = onDrive)
       ToolIcon(Icons.Default.Equalizer, "Equalizer", "Equalizer, bass and treble", selected = fxOn, onClick = onEq)
       ToolIcon(
         Icons.Default.HealthAndSafety,
@@ -618,12 +665,16 @@ private fun PlayerTools(
       ) { SmartVolume.setAutoLevel(context, !auto) }
       ToolIcon(
         Icons.Default.Hearing,
-        if (ambient && gain.noiseDb > 0) "Noise +${gain.noiseDb}dB" else "Noise boost",
         when {
-          !ambient -> "Noise boost off: louder in noisy places"
+          ambient && place != null -> place!!.short + if (gain.noiseDb > 0) " +${gain.noiseDb}dB" else ""
+          ambient && gain.noiseDb > 0 -> "Noise +${gain.noiseDb}dB"
+          else -> "Noise boost"
+        },
+        when {
+          !ambient -> "Noise boost off: sets volume and sound to where you are (bus, street, room)"
           !headphones -> "Noise boost: works with headphones only"
           noise == null -> "Noise boost: listening to the room"
-          else -> "Noise boost: ${SmartVolume.noiseWord(noise!!)}" + if (gain.noiseDb > 0) " +${gain.noiseDb} dB" else ""
+          else -> "Noise boost: ${place?.label ?: SmartVolume.noiseWord(noise!!)}" + if (gain.noiseDb > 0) " +${gain.noiseDb} dB" else ""
         },
         selected = ambient, onClick = toggleNoise
       )
@@ -722,9 +773,9 @@ private fun MiniPlayerContent(onOpen: () -> Unit) {
         LedVisualizer(mode = VisualMode.SPECTRUM, playing = ui.isPlaying, compact = true, modifier = Modifier.size(width = 30.dp, height = 24.dp))
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-          Text(ui.title.ifBlank { current?.title.orEmpty() }, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(current?.songTitle ?: ui.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
           Text(
-            ui.artist.ifBlank { current?.groupTag.orEmpty() },
+            (current?.songArtist ?: ui.artist).ifBlank { current?.groupTag.orEmpty() },
             fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
           )
         }
@@ -1010,16 +1061,15 @@ private fun AlbumArt(file: FileItem?, modifier: Modifier) {
   // A cover found online (for songs with no picture or a download site's banner) wins.
   val found by com.storiq.app.data.audio.AudioHub.cover.collectAsState()
   val cover = found?.takeIf { it.id == file?.id }
-  val art by produceState<Bitmap?>(initialValue = null, file?.id, cover) {
-    value = null
+  val changes by com.storiq.app.data.audio.AlbumArtStore.changes.collectAsState()
+  val art by produceState<Bitmap?>(initialValue = null, file?.id, cover, changes) {
     if (cover != null) {
       value = withContext(Dispatchers.Default) { runCatching { android.graphics.BitmapFactory.decodeByteArray(cover.bytes, 0, cover.bytes.size) }.getOrNull() }
       if (value != null) return@produceState
     }
-    val uri = file?.uri ?: return@produceState
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      value = withContext(Dispatchers.IO) { runCatching { context.contentResolver.loadThumbnail(uri, Size(720, 720), null) }.getOrNull() }
-    }
+    // The song's own picture, unless it's a download site's banner (then the note tile shows).
+    val f = file ?: run { value = null; return@produceState }
+    value = withContext(Dispatchers.IO) { com.storiq.app.data.audio.AlbumArtStore.picture(context, f, 720) }
   }
   Box(
     modifier.clip(RoundedCornerShape(18.dp)).background(

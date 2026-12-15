@@ -53,6 +53,26 @@ object SmartVolume {
   /** Background noise from the microphone (dBFS), or null while not listening. */
   internal val noise = MutableStateFlow<Float?>(null)
   val noiseDb: StateFlow<Float?> = noise.asStateFlow()
+  /** Where you seem to be, from the noise around you (Noise boost on, headphones in). */
+  enum class Place(val label: String, val short: String, val bassDb: Float, val trebleDb: Float) {
+    QUIET("Quiet room", "Quiet", 0f, 0f),
+    INDOORS("Indoors", "Indoors", 0f, 0f),
+    OUTSIDE("Outside", "Outside", 0f, 1.5f),
+    /** Low engine and track rumble swamps the bass and blurs voices: lift both a little. */
+    VEHICLE("Bus / train", "Bus/train", 2f, 3f),
+    LOUD("Crowd / loud place", "Crowd", 0f, 2f)
+  }
+
+  internal val place = MutableStateFlow<Place?>(null)
+  val currentPlace: StateFlow<Place?> = place.asStateFlow()
+
+  /** Someone is talking to you (conversation awareness): the music dips. */
+  internal val talking = MutableStateFlow(false)
+
+  /** Bass / treble the place adds on top of yours (only while Noise boost hears it). */
+  fun placeBassDb(): Float = if (_ambient.value && headphonesOn.value) place.value?.bassDb ?: 0f else 0f
+  fun placeTrebleDb(): Float = if (_ambient.value && headphonesOn.value) place.value?.trebleDb ?: 0f else 0f
+
   internal val headphonesOn = MutableStateFlow(false)
   val headphones: StateFlow<Boolean> = headphonesOn.asStateFlow()
 
@@ -80,9 +100,10 @@ object SmartVolume {
     init(context)
     _ambient.value = on
     prefs?.edit()?.putBoolean("ambient", on)?.apply()
-    if (on) ensureListening(context) else {
+    if (on || HandsFree.conversation.value) ensureListening(context) else {
       context.stopService(Intent(context, AmbientService::class.java))
       noise.value = null
+      place.value = null
     }
   }
 
@@ -90,7 +111,8 @@ object SmartVolume {
   fun ensureListening(context: Context) {
     init(context)
     headphonesOn.value = headphonesConnected(context)
-    if (!_ambient.value || !hasMicPermission(context)) return
+    HandsFree.init(context)
+    if ((!_ambient.value && !HandsFree.conversation.value) || !hasMicPermission(context)) return
     runCatching { ContextCompat.startForegroundService(context, Intent(context, AmbientService::class.java)) }
       .onFailure { Log.w(TAG, "Noise listener not started", it) }
   }
@@ -173,14 +195,14 @@ object SmartVolume {
 
 /** Player renderers with a [TeeAudioProcessor] so [analyzer] sees the decoded audio. */
 @UnstableApi
-fun tappedRenderers(context: Context, analyzer: SpectrumAnalyzer, tone: ToneProcessor? = null): DefaultRenderersFactory =
+fun tappedRenderers(context: Context, analyzer: SpectrumAnalyzer, tone: ToneProcessor? = null, karaoke: KaraokeProcessor? = null): DefaultRenderersFactory =
   object : DefaultRenderersFactory(context) {
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
       DefaultAudioSink.Builder(context)
         .setEnableFloatOutput(enableFloatOutput)
         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-        // Tone first, so the visualiser and level meters show what you actually hear.
-        .setAudioProcessors(listOfNotNull<androidx.media3.common.audio.AudioProcessor>(tone, TeeAudioProcessor(analyzer)).toTypedArray())
+        // Karaoke and tone first, so the visualiser and level meters show what you actually hear.
+        .setAudioProcessors(listOfNotNull<androidx.media3.common.audio.AudioProcessor>(karaoke, tone, TeeAudioProcessor(analyzer)).toTypedArray())
         .build()
   }
 
