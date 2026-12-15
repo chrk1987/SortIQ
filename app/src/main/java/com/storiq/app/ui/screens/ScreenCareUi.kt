@@ -260,15 +260,16 @@ fun BedsideClock(current: FileItem?, title: String, lyrics: Lyrics?, isPlaying: 
 fun ResumeBar() {
   val context = LocalContext.current
   // Read once per launch; gone as soon as something plays.
+  val session = remember { AudioHub.lastSession(context) }
   val last by produceState<Pair<List<FileItem>, Int>?>(null) {
     value = withContext(Dispatchers.IO) {
-      val s = AudioHub.lastSession(context) ?: return@withContext null
+      val s = session ?: return@withContext null
       val files = runCatching { BrowseTree(context.applicationContext).resumeList(s.ids) }.getOrDefault(emptyList())
       val i = files.indexOfFirst { it.id == s.currentId }
       if (i < 0) null else files to i
     }
   }
-  val pos = remember { AudioHub.lastSession(context)?.positionMs ?: 0L }
+  val pos = session?.positionMs ?: 0L
   var gone by remember { mutableStateOf(false) }
   val (files, index) = last ?: return
   if (gone) return
@@ -281,18 +282,22 @@ fun ResumeBar() {
       Modifier.fillMaxWidth().clickable { AudioHub.resumeQueue(context, files, index, pos) }.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
-      Icon(Icons.Default.History, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+      // The song's cover (a note when it has none), so it reads as "your last song", not a timer.
+      AlbumArt(song, Modifier.size(36.dp), corner = 6.dp)
       Spacer(Modifier.width(10.dp))
       Column(Modifier.weight(1f)) {
         Text("Continue ${song.songTitle}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-          if (pos >= 1_000) "From ${Formatters.duration(pos)}" + (song.songAlbum.ifBlank { song.songArtist }.let { if (it.isBlank()) "" else " · $it" })
-          else song.songAlbum.ifBlank { song.songArtist }.ifBlank { "Where you left off" },
+          "Last played" + (if (pos >= 1_000) " · stopped at ${Formatters.duration(pos)}" else "") +
+            song.songAlbum.ifBlank { song.songArtist }.let { if (it.isBlank()) "" else " · $it" },
           fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
       }
       IconButton(onClick = { AudioHub.resumeQueue(context, files, index, pos) }) { Icon(Icons.Default.PlayArrow, contentDescription = "Continue") }
-      IconButton(onClick = { gone = true }) { Icon(Icons.Default.Close, contentDescription = "Hide", modifier = Modifier.size(20.dp)) }
+      IconButton(onClick = {
+        gone = true
+        session?.let { AudioHub.dismissLastSession(context, it) }
+      }) { Icon(Icons.Default.Close, contentDescription = "Hide", modifier = Modifier.size(20.dp)) }
     }
   }
 }

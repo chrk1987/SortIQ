@@ -61,6 +61,8 @@ fun VideosScreen(
   val totalBytes = videoFiles.sumOf { it.fileSizeBytes }
 
   var previewVideo by remember { mutableStateOf<FileItem?>(null) }
+  val tips = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("storiq_tips", android.content.Context.MODE_PRIVATE)
+  var compressDismissed by remember { mutableStateOf(tips.getStringSet(COMPRESS_DISMISSED, emptySet()).orEmpty().toSet()) }
   val currentPreviewVideo = files.find { it.id == previewVideo?.id } ?: previewVideo
 
   Box(modifier = Modifier.fillMaxSize()) {
@@ -133,8 +135,15 @@ fun VideosScreen(
           val worth = videoFiles.filter { it.id in canShrink }
             .associateWith { estimateSaving(it) }
             .filter { (f, s) -> s >= 20L * 1024 * 1024 && s * 3 >= f.fileSizeBytes }
-          if (worth.isNotEmpty()) item(key = "compress_tip") {
-            CompressSuggestion(worth.size, worth.values.sum()) { onCompress(worth.keys.map { it.id }.toSet()) }
+          // Closed by the user: hidden until a video that wasn't on the list then is worth shrinking.
+          val ids = worth.keys.map { it.id }.toSet()
+          if (worth.isNotEmpty() && !(ids subsetOf compressDismissed)) item(key = "compress_tip") {
+            CompressSuggestion(worth.size, worth.values.sum(),
+              onClose = {
+                compressDismissed = compressDismissed + ids
+                tips.edit().putStringSet(COMPRESS_DISMISSED, compressDismissed).apply()
+              }
+            ) { onCompress(ids) }
           }
           if (videoFiles.isNotEmpty()) {
             item {
@@ -373,9 +382,13 @@ fun VideoFileCard(
   }
 }
 
-/** "Compress N videos, save X": keeps the videos, only smaller (Optimize). */
+private const val COMPRESS_DISMISSED = "compress_dismissed"
+
+private infix fun Set<String>.subsetOf(other: Set<String>) = other.containsAll(this)
+
+/** "Compress N videos, save X": keeps the videos, only smaller (Optimize). Closable. */
 @Composable
-private fun CompressSuggestion(count: Int, bytes: Long, onCompress: () -> Unit) {
+private fun CompressSuggestion(count: Int, bytes: Long, onClose: () -> Unit, onCompress: () -> Unit) {
   Card(
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
@@ -393,6 +406,10 @@ private fun CompressSuggestion(count: Int, bytes: Long, onCompress: () -> Unit) 
       }
       Button(onClick = onCompress, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), shape = RoundedCornerShape(8.dp)) {
         Text("Compress", fontSize = 11.sp)
+      }
+      IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+        Icon(Icons.Default.Close, contentDescription = "Hide this suggestion", modifier = Modifier.size(16.dp),
+          tint = MaterialTheme.colorScheme.onPrimaryContainer)
       }
     }
   }

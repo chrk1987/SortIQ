@@ -582,7 +582,9 @@ object AudioHub {
   // ------------------------------------------------------------ resume after the app was closed
 
   /** What was last playing, so play on the lock screen / status bar / headset can carry on. */
-  internal data class LastSession(val ids: List<String>, val currentId: String?, val positionMs: Long)
+  internal data class LastSession(val ids: List<String>, val currentId: String?, val positionMs: Long) {
+    val key: String get() = "$currentId@$positionMs"
+  }
 
   private var lastPrefs: SharedPreferences? = null
 
@@ -606,7 +608,14 @@ object AudioHub {
     val sp = context.getSharedPreferences("storiq_audio_last", Context.MODE_PRIVATE)
     val ids = sp.getString("ids", null)?.split("\n")?.filter { it.isNotBlank() }.orEmpty()
     if (ids.isEmpty()) return null
-    return LastSession(ids, sp.getString("current", null), sp.getLong("pos", 0L))
+    val s = LastSession(ids, sp.getString("current", null), sp.getLong("pos", 0L))
+    // Hidden by the user: stays hidden until another song (or another spot) is played.
+    return s.takeIf { sp.getString("dismissed", null) != s.key }
+  }
+
+  /** The user closed the Continue bar for this song and spot. */
+  internal fun dismissLastSession(context: Context, s: LastSession) {
+    context.getSharedPreferences("storiq_audio_last", Context.MODE_PRIVATE).edit().putString("dismissed", s.key).apply()
   }
 
   private fun savePosition() {

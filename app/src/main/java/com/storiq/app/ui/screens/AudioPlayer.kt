@@ -1103,7 +1103,7 @@ private fun DrawScope.drawMeter(value: Float, voice: Boolean) {
 
 /** Embedded album art (Android 10+), or a gradient tile with a note. */
 @Composable
-private fun AlbumArt(file: FileItem?, modifier: Modifier) {
+internal fun AlbumArt(file: FileItem?, modifier: Modifier, corner: androidx.compose.ui.unit.Dp = 18.dp) {
   val context = LocalContext.current
   // A cover found online (for songs with no picture or a download site's banner) wins.
   val found by com.storiq.app.data.audio.AudioHub.cover.collectAsState()
@@ -1119,7 +1119,7 @@ private fun AlbumArt(file: FileItem?, modifier: Modifier) {
     value = withContext(Dispatchers.IO) { com.storiq.app.data.audio.AlbumArtStore.picture(context, f, 720) }
   }
   Box(
-    modifier.clip(RoundedCornerShape(18.dp)).background(
+    modifier.clip(RoundedCornerShape(corner)).background(
       Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary))
     ),
     contentAlignment = Alignment.Center
