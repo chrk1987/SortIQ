@@ -63,12 +63,13 @@ fun VideosScreen(
   var previewVideo by remember { mutableStateOf<FileItem?>(null) }
   val tips = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("storiq_tips", android.content.Context.MODE_PRIVATE)
   var compressDismissed by remember { mutableStateOf(tips.getStringSet(COMPRESS_DISMISSED, emptySet()).orEmpty().toSet()) }
+  val clean = LocalCleanUi.current
   val currentPreviewVideo = files.find { it.id == previewVideo?.id } ?: previewVideo
 
   Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
       // Header Bar
-      Row(
+      if (clean) CleanTitleBar("Videos") else Row(
         modifier = Modifier
           .fillMaxWidth()
           .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -86,7 +87,8 @@ fun VideosScreen(
         }
       }
 
-      ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp, modifier = Modifier.fillMaxWidth()) {
+      if (clean) SlimTabs(tabs.map { it.first }, tab, { tab = it }, counts = tabs.map { (_, c) -> files.count { it.category == c } })
+      else ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp, modifier = Modifier.fillMaxWidth()) {
         tabs.forEachIndexed { i, (title, cat) ->
           val n = files.count { it.category == cat }
           Tab(selected = tab == i, onClick = { tab = i }, text = { Text(if (n > 0) "$title ($n)" else title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp) })
@@ -97,10 +99,11 @@ fun VideosScreen(
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f)
-          .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+          .padding(horizontal = if (clean) 0.dp else 10.dp, vertical = if (clean) 2.dp else 6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (clean) 0.dp else 8.dp)
       ) {
-        item {
+        // Clean layout: the count line below says it all; no banner.
+        if (!clean) item {
           Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.3f)),
             shape = RoundedCornerShape(12.dp),
@@ -127,7 +130,7 @@ fun VideosScreen(
           }
         }
 
-        item { OriginChips(inTab, originFilter) { originFilter = it } }
+        if (!clean) item { OriginChips(inTab, originFilter) { originFilter = it } }
 
         run {
           // Smart suggestion: videos that would shrink by at least a third at the current quality.
@@ -137,25 +140,40 @@ fun VideosScreen(
             .filter { (f, s) -> s >= 20L * 1024 * 1024 && s * 3 >= f.fileSizeBytes }
           // Closed by the user: hidden until a video that wasn't on the list then is worth shrinking.
           val ids = worth.keys.map { it.id }.toSet()
-          if (worth.isNotEmpty() && !(ids subsetOf compressDismissed)) item(key = "compress_tip") {
+          if (worth.isNotEmpty() && !(ids subsetOf compressDismissed)) item(key = "compress_tip") { Padded {
             CompressSuggestion(worth.size, worth.values.sum(),
               onClose = {
                 compressDismissed = compressDismissed + ids
                 tips.edit().putStringSet(COMPRESS_DISMISSED, compressDismissed).apply()
               }
             ) { onCompress(ids) }
-          }
+          } }
           if (videoFiles.isNotEmpty()) {
+            val selectAll: (Boolean) -> Unit = { on ->
+              if (originFilter != null) videoFiles.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
+              else onSelectAll(activeCategory, on)
+            }
             item {
-              SelectAllRow(
+              if (clean) ListCountRow(
+                text = "${videoFiles.size} ${if (videoFiles.size == 1) "video" else "videos"} · ${Formatters.size(totalBytes)}",
+                allSelected = videoFiles.all { it.isSelected }, onSelectAll = selectAll,
+                hint = when (activeCategory) {
+                  FileCategory.SHORT_VIDEO -> "3 seconds or less: usually recorded by accident"
+                  FileCategory.SCREEN_RECORDING -> "Most are only needed once"
+                  else -> "Over 100 MB each"
+                },
+                extra = { SourceDropdown(inTab, originFilter) { originFilter = it } }
+              ) else SelectAllRow(
                 label = if (originFilter != null) "Select every $originFilter video shown" else "Select every video in this list",
                 allSelected = videoFiles.all { it.isSelected },
-                onSelectAll = { on ->
-                  if (originFilter != null) videoFiles.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
-                  else onSelectAll(activeCategory, on)
-                }
+                onSelectAll = selectAll
               )
             }
+          } else if (clean) item {
+            Text(
+              "Nothing in this list. Nice and tidy!", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(16.dp)
+            )
           }
           items(videoFiles, key = { it.id }) { file ->
             VideoFileCard(
@@ -272,6 +290,19 @@ fun VideoFileCard(
   onToggle: () -> Unit,
   onPreview: () -> Unit
 ) {
+  if (LocalCleanUi.current) {
+    CleanFileRow(
+      file, onOpen = onPreview, onToggle = onToggle, subtitle = fileLine(file),
+      detail = listOfNotNull(file.resolution.ifBlank { null }, if (saving > 0) "Compress to save ~${Formatters.size(saving)}" else null).joinToString(" · "),
+      checkColor = MaterialTheme.colorScheme.tertiary, testTag = "video_card_${file.id}"
+    ) {
+      Icon(Icons.Default.PlayCircle, contentDescription = "Play", tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(20.dp))
+      if (file.duration.isNotBlank()) Surface(color = Color.Black.copy(alpha = 0.7f), shape = RoundedCornerShape(topStart = 6.dp), modifier = Modifier.align(Alignment.BottomEnd)) {
+        Text(file.duration, fontSize = 8.sp, color = Color.White, modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp))
+      }
+    }
+    return
+  }
   Card(
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(

@@ -100,12 +100,17 @@ fun PhotosScreen(
   val allSelected = selectable.isNotEmpty() && selectable.all { it.isSelected }
 
   var previewFile by remember { mutableStateOf<FileItem?>(null) }
+  val clean = LocalCleanUi.current
   val currentPreviewFile = files.find { it.id == previewFile?.id } ?: previewFile
 
   Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
       // Header Bar
-      Row(
+      if (clean) CleanTitleBar("Photos") {
+        if (onOpenSearch != null) IconButton(onClick = onOpenSearch) {
+          Icon(Icons.Default.ImageSearch, contentDescription = "Search photos by words")
+        }
+      } else Row(
         modifier = Modifier
           .fillMaxWidth()
           .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -131,7 +136,10 @@ fun PhotosScreen(
       }
 
       // Tabs
-      ScrollableTabRow(
+      if (clean) SlimTabs(
+        categories.map { it.first }, selectedTab, { selectedTab = it },
+        counts = categories.map { (_, c) -> files.count { it.category == c } }
+      ) else ScrollableTabRow(
         selectedTabIndex = selectedTab,
         edgePadding = 12.dp,
         modifier = Modifier.fillMaxWidth()
@@ -152,41 +160,41 @@ fun PhotosScreen(
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f)
-          .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+          .padding(horizontal = if (clean) 0.dp else 10.dp, vertical = if (clean) 2.dp else 6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (clean) 0.dp else 8.dp)
       ) {
         if (activeCategory == FileCategory.EMPTY_FOLDER && !allFilesAccess) {
-          item {
+          item { Padded {
             AccessBanner(
               title = "Empty folders needs All files access",
               body = "To find folders left empty by removed apps and old downloads, Android requires \"All files access\".",
               action = "Enable",
               onClick = onRequestAllFilesAccess
             )
-          }
+          } }
         }
         if (activeCategory == FileCategory.LARGE_OLD_FILE && !allFilesAccess) {
-          item {
+          item { Padded {
             AccessBanner(
               title = "Large old files needs All files access",
               body = "To find big backups, archives and documents you haven't touched in 6 months, Android requires \"All files access\".",
               action = "Enable",
               onClick = onRequestAllFilesAccess
             )
-          }
+          } }
         }
         if (activeCategory == FileCategory.DOWNLOADS_CACHE && !allFilesAccess) {
-          item {
+          item { Padded {
             AccessBanner(
               title = "Downloads scanning is off",
               body = "Android only lets cleaners see APKs and archives in Downloads with \"All files access\". Enable it to find leftover installers.",
               action = "Enable",
               onClick = onRequestAllFilesAccess
             )
-          }
+          } }
         }
         if (storages.size > 1) {
-          item {
+          item { Padded {
             val inTab = files.filter { it.category == activeCategory }
             Row(
               modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -199,33 +207,35 @@ fun PhotosScreen(
                   label = { Text("$s (${inTab.count { it.storage == s }})", fontSize = 11.sp) })
               }
             }
-          }
+          } }
         }
         if (activeCategory in setOf(FileCategory.DOCUMENT_PHOTO, FileCategory.MEME_TEXT, FileCategory.PRODUCT_PHOTO) || (activeCategory == FileCategory.SCREENSHOT && waSorting != null)) {
-          item {
+          item { Padded {
             Text(
               (waSorting?.let { (d, t) -> "Sorting photos on your phone… $d / $t. More appear as it goes. " } ?: "") +
                 "Found on your phone by on-device AI across all storage. Photos with people are never included; nothing is selected for you.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
+              fontSize = if (clean) 11.sp else MaterialTheme.typography.bodySmall.fontSize,
               modifier = Modifier.padding(horizontal = 4.dp)
             )
-          }
+          } }
         }
-        if (originShown) {
+        // Clean layout: sources are a dropdown in the count line.
+        if (originShown && !clean) {
           item { OriginChips(inSource, originFilter) { originFilter = it } }
         }
         if (activeCategory == FileCategory.WHATSAPP_MEDIA) {
-          item { WhatsAppBucketChips(files = files, selected = waBucket, sorting = waSorting, onSelect = { waBucket = it }) }
+          item { Padded { WhatsAppBucketChips(files = files, selected = waBucket, sorting = waSorting, onSelect = { waBucket = it }) } }
         }
         if (topicsShown) {
-          item {
+          item { Padded {
             val inScope = inSource.filter { originFilter == null || it.origin == originFilter }
             TopicChips(inScope, topicFilter, keptTopics, clearedTopics, onKeep = { t, keep ->
               onKeepTopic(t, keep)
               if (keep) topicFilter = null
             }) { topicFilter = it }
-          }
+          } }
         }
         if (filteredFiles.isEmpty()) {
           item {
@@ -249,19 +259,22 @@ fun PhotosScreen(
             }
           }
         } else {
+          val selectAll: (Boolean) -> Unit = { on ->
+            when {
+              // A topic, source or storage chip is on: tick (or untick) just the photos shown.
+              (topicsShown && topicFilter != null) || originFilter != null || storageFilter != null -> selectable.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
+              bucketActive -> onSelectWhatsAppBucket(waBucket!!, on)
+              else -> onSelectAll(activeCategory, on)
+            }
+          }
+          val hint = if (bucketActive) waBucket!!.hint else activeCategory.selectAllHint
           item {
-            SelectAllRow(
-              label = if (bucketActive) waBucket!!.hint else activeCategory.selectAllHint,
-              allSelected = allSelected,
-              onSelectAll = { on ->
-                when {
-                  // A topic, source or storage chip is on: tick (or untick) just the photos shown.
-                  (topicsShown && topicFilter != null) || originFilter != null || storageFilter != null -> selectable.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
-                  bucketActive -> onSelectWhatsAppBucket(waBucket!!, on)
-                  else -> onSelectAll(activeCategory, on)
-                }
-              }
-            )
+            if (clean) ListCountRow(
+              text = "${"%,d".format(filteredFiles.size)} ${if (filteredFiles.all { it.isImage }) "photos" else "files"} · ${Formatters.size(filteredFiles.sumOf { it.fileSizeBytes })}",
+              allSelected = allSelected, onSelectAll = selectAll,
+              hint = hint.takeIf { it != FileCategory.LARGE_OLD_FILE.selectAllHint },
+              extra = { if (originShown) SourceDropdown(inSource, originFilter) { originFilter = it } }
+            ) else SelectAllRow(label = hint, allSelected = allSelected, onSelectAll = selectAll)
           }
 
           items(filteredFiles, key = { it.id }) { file ->
@@ -334,6 +347,25 @@ fun PhotoFileCard(
   onToggle: () -> Unit,
   onPreview: () -> Unit
 ) {
+  if (LocalCleanUi.current) {
+    CleanFileRow(
+      file, onOpen = onPreview, onToggle = onToggle, subtitle = fileLine(file),
+      detail = listOfNotNull(
+        file.resolution.ifBlank { null },
+        file.groupTag.ifBlank { null }?.let {
+          it + (if (file.category == FileCategory.OTHER_APPS_MEDIA && file.topic.isNotEmpty()) " · ${file.topic}" else "") +
+            (if (file.repeats > 0 && file.bucket != com.storiq.app.data.WhatsAppBucket.REPEATS) " · came ${file.repeats} times" else "")
+        },
+        if (file.confidenceScore < 1.0f) "Blur ${(file.confidenceScore * 100).toInt()}%" else null
+      ).joinToString(" · "),
+      detailColor = MaterialTheme.colorScheme.secondary
+    ) {
+      if (file.isOriginal) Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(bottomEnd = 6.dp), modifier = Modifier.align(Alignment.TopStart)) {
+        Text("KEEP", fontSize = 7.sp, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp))
+      }
+    }
+    return
+  }
   Card(
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(

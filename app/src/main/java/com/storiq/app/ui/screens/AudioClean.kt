@@ -45,14 +45,6 @@ import com.storiq.app.data.audio.songTitle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Which Audio tab layout to show: the clean one (default) or the classic one. */
-internal object AudioLayout {
-  private const val PREFS = "storiq_audio_ui"
-  fun classic(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("classic", false)
-  fun setClassic(context: Context, on: Boolean) =
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("classic", on).apply()
-}
-
 /** The id of the song playing (or paused) now, kept up to date. */
 @Composable
 internal fun rememberPlayingId(): String? {
@@ -254,25 +246,8 @@ private fun SelectionBar(
 }
 
 @Composable
-private fun CleanTabs(lib: AudioLibraryState) {
-  Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-    TAB_ORDER.forEach { v ->
-      val on = lib.view == v
-      Column(
-        Modifier.clip(RoundedCornerShape(8.dp)).clickable { lib.view = v; lib.open = null }.padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-      ) {
-        Text(
-          v.tabLabel(), fontSize = 13.sp,
-          fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-          color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(4.dp))
-        Box(Modifier.width(20.dp).height(2.dp).clip(RoundedCornerShape(1.dp)).background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent))
-      }
-    }
-  }
-}
+private fun CleanTabs(lib: AudioLibraryState) =
+  SlimTabs(TAB_ORDER.map { it.tabLabel() }, TAB_ORDER.indexOf(lib.view), { lib.view = TAB_ORDER[it]; lib.open = null })
 
 /** "274 songs · 2.8 GB" with Play and Shuffle (or just the count for lists of albums etc.). */
 @Composable

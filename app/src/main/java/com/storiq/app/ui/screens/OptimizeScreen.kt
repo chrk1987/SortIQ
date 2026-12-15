@@ -59,15 +59,48 @@ fun OptimizeScreen(
   val selected = items.filter { it.isSelected }
   val selectedSaving = selected.sumOf(estimate)
   val totalSaving = items.sumOf(estimate)
+  val clean = LocalCleanUi.current
+  var showQuality by rememberSaveable { mutableStateOf(false) }
 
   Box(Modifier.fillMaxSize()) {
     LazyColumn(
       modifier = Modifier
         .fillMaxSize()
-        .padding(horizontal = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp)
+        .padding(horizontal = if (clean) 0.dp else 10.dp),
+      verticalArrangement = Arrangement.spacedBy(if (clean) 0.dp else 8.dp)
     ) {
-      item {
+      if (clean) item {
+        CleanTitleBar("Optimize")
+        // Savings and the chosen quality, each on one line; the quality line opens the choices.
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Default.Compress, null, tint = categoryAccent(), modifier = Modifier.size(20.dp))
+          Spacer(Modifier.width(10.dp))
+          Column(Modifier.weight(1f)) {
+            Text(if (hasScanned) "Up to ${Formatters.size(totalSaving)} can be saved" else "Run a scan from Home first", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text("${photos.size} photos · ${pngs.size} PNGs · ${videos.size} videos · kept, just smaller", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
+        val custom = settings.photoLevel != settings.videoLevel
+        Row(
+          Modifier.fillMaxWidth().clickable { showQuality = !showQuality }.padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Icon(Icons.Default.Tune, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+          Spacer(Modifier.width(10.dp))
+          Column(Modifier.weight(1f)) {
+            Text(
+              "Quality: " + if (custom) "Photos ${settings.photoLevel.simpleName} · Videos ${settings.videoLevel.simpleName}"
+              else "${settings.photoLevel.simpleName} · ~${(settings.photoLevel.estPhotoSaving * 100).toInt()}% smaller",
+              fontSize = 13.sp, fontWeight = FontWeight.SemiBold
+            )
+            Text(
+              if (settings.deleteOriginalsAfterCompress) "Originals removed after compressing" else "Originals kept",
+              fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          }
+          Icon(if (showQuality) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (showQuality) "Hide quality choices" else "Change quality", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+      } else item {
         Column(Modifier.padding(top = 8.dp, start = 4.dp)) {
           Text("Optimize & Compress", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
           Text(
@@ -79,7 +112,7 @@ fun OptimizeScreen(
       }
 
       // Savings summary
-      item {
+      if (!clean) item {
         Card(
           shape = RoundedCornerShape(14.dp),
           colors = CardDefaults.cardColors(containerColor = categoryContainer()),
@@ -105,7 +138,7 @@ fun OptimizeScreen(
       }
 
       // Quality settings: one simple choice; fine-grained controls live under "Advanced".
-      item {
+      if (!clean || showQuality) item { Padded {
         var advanced by rememberSaveable { mutableStateOf(false) }
         val custom = settings.photoLevel != settings.videoLevel
         Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
@@ -196,10 +229,12 @@ fun OptimizeScreen(
             }
           }
         }
-      }
+      } }
 
       // Tabs
-      item {
+      if (clean) item {
+        SlimTabs(OptimizeTab.entries.map { it.title }, tab.ordinal, { tab = OptimizeTab.entries[it] }, counts = listOf(photos.size, pngs.size, videos.size))
+      } else item {
         TabRow(selectedTabIndex = tab.ordinal, modifier = Modifier.fillMaxWidth()) {
           OptimizeTab.entries.forEach { t ->
             val n = when (t) { OptimizeTab.PHOTOS -> photos.size; OptimizeTab.PNG -> pngs.size; OptimizeTab.VIDEOS -> videos.size }
@@ -216,15 +251,16 @@ fun OptimizeScreen(
 
       if (list.isNotEmpty()) {
         item {
-          SelectAllRow(
-            label = when (tab) {
-              OptimizeTab.PHOTOS -> "Photos over 1.5 MB"
-              OptimizeTab.PNG -> "PNG images (often screenshots) convert very well"
-              OptimizeTab.VIDEOS -> "Videos over 30 MB · re-encoded to H.264"
-            },
-            allSelected = list.all { it.isSelected },
-            onSelectAll = { onSelectAll(tab == OptimizeTab.VIDEOS, it, tab == OptimizeTab.PNG) }
-          )
+          val label = when (tab) {
+            OptimizeTab.PHOTOS -> "Photos over 1.5 MB"
+            OptimizeTab.PNG -> "PNG images (often screenshots) convert very well"
+            OptimizeTab.VIDEOS -> "Videos over 30 MB · re-encoded to H.264"
+          }
+          val selectAll: (Boolean) -> Unit = { onSelectAll(tab == OptimizeTab.VIDEOS, it, tab == OptimizeTab.PNG) }
+          if (clean) ListCountRow(
+            text = "${list.size} ${when (tab) { OptimizeTab.PHOTOS -> "photos"; OptimizeTab.PNG -> "PNGs"; OptimizeTab.VIDEOS -> "videos" }} · saves about ${Formatters.size(list.sumOf(estimate))}",
+            allSelected = list.all { it.isSelected }, onSelectAll = selectAll, hint = label
+          ) else SelectAllRow(label = label, allSelected = list.all { it.isSelected }, onSelectAll = selectAll)
         }
       } else {
         item {
@@ -359,6 +395,14 @@ private fun <T> SegmentedPicker(label: String, options: List<T>, current: T, nam
 
 @Composable
 private fun OptimizeRow(file: FileItem, saving: Long, onToggle: (String) -> Unit) {
+  if (LocalCleanUi.current) {
+    CleanFileRow(
+      file, onOpen = { onToggle(file.id) }, onToggle = { onToggle(file.id) },
+      subtitle = listOf(file.fileSize, file.resolution, file.duration).filter { it.isNotBlank() }.joinToString(" · "),
+      detail = "≈ saves ${Formatters.size(saving)}", detailColor = categoryAccent()
+    )
+    return
+  }
   Card(
     shape = RoundedCornerShape(12.dp),
     border = if (file.isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,

@@ -112,6 +112,7 @@ class MainActivity : FragmentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    com.storiq.app.ui.screens.UiLayout.init(this)
     if (savedInstanceState?.getBoolean("show_player") == true) showPlayer = true
     if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) showPlayer = true
     if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_OPEN_CLEANUP, false) == true) openCleanup = true
@@ -194,6 +195,7 @@ class MainActivity : FragmentActivity() {
       var permanentlyDenied by remember { mutableStateOf(false) }
       val snackbar = remember { SnackbarHostState() }
       val songDeleter: (com.storiq.app.data.FileItem) -> Unit = remember { { f -> viewModel.deleteSong(f) } }
+      val classicUi by com.storiq.app.ui.screens.UiLayout.classic.collectAsStateWithLifecycle()
 
       val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permissionAsked = true
@@ -346,7 +348,10 @@ class MainActivity : FragmentActivity() {
             onOpenDrive = { showCloudScreen = false; showDriveScreen = true },
             onBack = { showCloudScreen = false }
           )
-        } else CompositionLocalProvider(com.storiq.app.ui.screens.LocalSongDeleter provides songDeleter) {
+        } else CompositionLocalProvider(
+          com.storiq.app.ui.screens.LocalSongDeleter provides songDeleter,
+          com.storiq.app.ui.screens.LocalCleanUi provides !classicUi
+        ) {
           Scaffold(
             modifier = Modifier.fillMaxSize(),
             snackbarHost = { SnackbarHost(snackbar) },

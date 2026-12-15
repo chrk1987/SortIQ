@@ -74,14 +74,19 @@ fun HomeScreen(
     "short clips" to listOf(FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING)
   ).filter { !shows(it.second) }.map { it.first }
 
+  val clean = LocalCleanUi.current
   Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
       modifier = Modifier
         .fillMaxSize()
-        .padding(horizontal = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp)
+        .padding(horizontal = if (clean) 0.dp else 10.dp),
+      verticalArrangement = Arrangement.spacedBy(if (clean) 0.dp else 8.dp)
     ) {
-      item {
+      if (clean) item {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+          Text("StorIQ", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        }
+      } else item {
         Spacer(modifier = Modifier.height(6.dp))
         // Header
         Row(
@@ -121,7 +126,7 @@ fun HomeScreen(
       }
 
       // Storage overview: headline + one stacked bar + compact scan action (no ring, no repeated numbers).
-      item {
+      item { Padded {
         Card(
           shape = RoundedCornerShape(14.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
@@ -197,23 +202,23 @@ fun HomeScreen(
             }
           }
         }
-      }
+      } }
 
       item { PhoneHealthCard(onClearCache = onClearCache) }
 
       if (mediaAccess == MediaAccess.PARTIAL) {
-        item {
+        item { Padded {
           AccessBanner(
             title = "Limited photo access",
             body = "StorIQ can only see the photos you selected. Allow full access to find all duplicates.",
             action = "Allow all",
             onClick = onRequestFullAccess
           )
-        }
+        } }
       }
 
       // Category breakdown header
-      item {
+      if (clean) item { SectionLabel("Clean up") } else item {
         Text(
           text = "Storage Categories & Cleanup",
           style = MaterialTheme.typography.titleMedium,
@@ -225,7 +230,7 @@ fun HomeScreen(
 
       // Category Cards Grid / List (Compact)
       item {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(if (clean) 0.dp else 6.dp)) {
           val duplicatesCount = files.count { it.category == FileCategory.DUPLICATE }
           val similarCount = files.count { it.category == FileCategory.SIMILAR }
           val blurryCount = files.count { it.category == FileCategory.BLURRY }
@@ -454,7 +459,7 @@ fun HomeScreen(
               fontSize = 10.sp,
               lineHeight = 13.sp,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.padding(horizontal = 4.dp)
+              modifier = Modifier.padding(horizontal = if (clean) 16.dp else 4.dp, vertical = if (clean) 8.dp else 0.dp)
             )
           }
 
@@ -464,7 +469,7 @@ fun HomeScreen(
 
       // Trust note: sits after the cleanup list, where users decide what to delete.
       if (summary.hasScanned) {
-        item {
+        item { Padded {
           Row(
             modifier = Modifier
               .fillMaxWidth()
@@ -490,7 +495,7 @@ fun HomeScreen(
               )
             }
           }
-        }
+        } }
       }
 
       item {
@@ -556,6 +561,27 @@ fun CategoryCard(
   accentColor: Color,
   onClick: () -> Unit
 ) {
+  if (LocalCleanUi.current) {
+    Column {
+      Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Surface(shape = RoundedCornerShape(8.dp), color = accentColor.copy(alpha = 0.15f), modifier = Modifier.size(36.dp)) {
+          Box(contentAlignment = Alignment.Center) { Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp)) }
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+          Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(sizeText, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accentColor)
+        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
+      }
+      RowDivider(start = 66.dp)
+    }
+    return
+  }
   Card(
     shape = RoundedCornerShape(12.dp),
     onClick = onClick,
@@ -718,14 +744,24 @@ private fun PhoneHealthCard(onClearCache: () -> Unit) {
     else -> MaterialTheme.colorScheme.primary
   }
 
-  Card(
-    shape = RoundedCornerShape(12.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-    modifier = Modifier.fillMaxWidth()
-  ) {
-    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text("Phone Health", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+  val clean = LocalCleanUi.current
+  val frame: @Composable (@Composable ColumnScope.() -> Unit) -> Unit = { body ->
+    if (clean) Column {
+      SectionLabel("Phone health")
+      Column(Modifier.padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = body)
+    } else Card(
+      shape = RoundedCornerShape(12.dp),
+      colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+      elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+      modifier = Modifier.fillMaxWidth()
+    ) {
+      Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Phone Health", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        body()
+      }
+    }
+  }
+  frame {
 
       // RAM
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -801,7 +837,6 @@ private fun PhoneHealthCard(onClearCache: () -> Unit) {
           Text("Review", fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
       }
-    }
   }
 }
 

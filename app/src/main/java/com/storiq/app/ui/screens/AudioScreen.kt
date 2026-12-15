@@ -51,10 +51,9 @@ fun AudioScreen(
   LaunchedEffect(busy) { if (busy) sawBusy = true }
   val looking = allAudio.isEmpty() && (busy || !sawBusy)
   val context = androidx.compose.ui.platform.LocalContext.current
-  var classic by remember { mutableStateOf(AudioLayout.classic(context)) }
-  fun useClassic(on: Boolean) { AudioLayout.setClassic(context, on); classic = on }
+  fun useClassic(on: Boolean) = UiLayout.setClassic(context, on)
 
-  if (!classic) {
+  if (LocalCleanUi.current) {
     CleanAudioScreen(
       lib, allAudio, audio, looking, refreshing, onToggleSelection, onPlayAudio, onRenameAudio,
       onNavigateToCleanup, onRefresh, onClassic = { useClassic(true) }

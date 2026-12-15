@@ -50,9 +50,11 @@ fun SettingsScreen(
   var showColorThemeDialog by remember { mutableStateOf(false) }
   var showLangDialog by remember { mutableStateOf(false) }
   var showPrivacyDialog by remember { mutableStateOf(false) }
+  val clean = LocalCleanUi.current
+  val context = androidx.compose.ui.platform.LocalContext.current
 
   Column(modifier = Modifier.fillMaxSize()) {
-    Row(
+    if (clean) CleanTitleBar("Settings") else Row(
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -65,11 +67,19 @@ fun SettingsScreen(
       modifier = Modifier
         .fillMaxWidth()
         .weight(1f)
-        .padding(horizontal = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp)
+        .padding(horizontal = if (clean) 0.dp else 10.dp),
+      verticalArrangement = Arrangement.spacedBy(if (clean) 0.dp else 10.dp)
     ) {
-      // Premium Banner Card
-      item {
+      // Premium: a plain row in the clean layout, a banner card in the classic one.
+      if (clean) item {
+        SettingsItem(
+          icon = Icons.Default.WorkspacePremium,
+          title = if (isPremium) "StorIQ Premium Active" else "Upgrade to StorIQ Premium",
+          subtitle = if (isPremium) "Enjoying ad-free advanced insights" else "Advanced duplicate analysis, ad-free & more",
+          onClick = onNavigateToPremium,
+          modifier = Modifier.testTag("premium_banner_card")
+        )
+      } else item {
         Card(
           shape = RoundedCornerShape(16.dp),
           colors = CardDefaults.cardColors(
@@ -113,18 +123,7 @@ fun SettingsScreen(
 
       // Appearance & Language Preferences
       item {
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Column(modifier = Modifier.padding(vertical = 4.dp)) {
-            Text(
-              text = "Preferences",
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.primary,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-            )
+        SettingsGroup("Preferences") {
 
             SettingsItem(
               icon = Icons.Default.Palette,
@@ -149,21 +148,20 @@ fun SettingsScreen(
               onClick = { showLangDialog = true },
               modifier = Modifier.testTag("lang_setting_item")
             )
-          }
+
+            SwitchRow(
+              icon = Icons.Default.ViewAgenda,
+              title = "Clean layout",
+              subtitle = if (clean) "One-line headers, slim tabs and simple lists" else "Off: the classic cards and banners",
+              checked = clean,
+              onChange = { UiLayout.setClassic(context, !it) }
+            )
         }
       }
 
       // Security
       item {
-        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-          Column(modifier = Modifier.padding(vertical = 4.dp)) {
-            Text(
-              text = "Security",
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.primary,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-            )
+        SettingsGroup("Security") {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
@@ -184,21 +182,12 @@ fun SettingsScreen(
               }
               com.storiq.app.ui.components.AppSwitch(checked = appLock, onCheckedChange = onAppLockChanged, enabled = appLockAvailable, modifier = Modifier.testTag("app_lock_switch"))
             }
-          }
         }
       }
 
       // Compression & cloud
       item {
-        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-          Column(modifier = Modifier.padding(vertical = 4.dp)) {
-            Text(
-              text = "Compression & Cloud",
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.primary,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-            )
+        SettingsGroup("Compression & Cloud") {
             SettingsItem(
               icon = Icons.Default.Compress,
               title = "Compression quality & format",
@@ -211,24 +200,12 @@ fun SettingsScreen(
               subtitle = if (driveLinked) "Linked · find duplicates & large files" else "Not linked",
               onClick = onNavigateToDrive
             )
-          }
         }
       }
 
       // Privacy & Cleanup History
       item {
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Column(modifier = Modifier.padding(vertical = 4.dp)) {
-            Text(
-              text = "Data & Security",
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.primary,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-            )
+        SettingsGroup("Data & Security") {
 
             SettingsItem(
               icon = Icons.Default.Insights,
@@ -300,27 +277,15 @@ fun SettingsScreen(
               subtitle = "Photos & videos stay strictly on your device",
               onClick = { showPrivacyDialog = true }
             )
-          }
         }
       }
 
       // Optional smarter photo recognition (downloaded models)
-      item { smartCard() }
+      item { Padded { smartCard() } }
 
       // About & Legal
       item {
-        Card(
-          shape = RoundedCornerShape(14.dp),
-          modifier = Modifier.fillMaxWidth()
-        ) {
-          Column(modifier = Modifier.padding(vertical = 4.dp)) {
-            Text(
-              text = "About StorIQ",
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.primary,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-            )
+        SettingsGroup("About StorIQ") {
 
             SettingsItem(
               icon = Icons.Default.Info,
@@ -335,7 +300,6 @@ fun SettingsScreen(
               subtitle = "Read local privacy commitments",
               onClick = { showPrivacyDialog = true }
             )
-          }
         }
       }
 
@@ -475,6 +439,46 @@ fun SettingsScreen(
         TextButton(onClick = { showLangDialog = false }) { Text("Close") }
       }
     )
+  }
+}
+
+/** A settings section: a card with a heading (classic) or a heading over plain rows (clean). */
+@Composable
+private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+  if (LocalCleanUi.current) Column {
+    SectionLabel(title)
+    content()
+  } else Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+      )
+      content()
+    }
+  }
+}
+
+/** Icon, title, subtitle and a switch, like the App lock row. */
+@Composable
+private fun SwitchRow(
+  icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String,
+  checked: Boolean, onChange: (Boolean) -> Unit
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(horizontal = 14.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+    Spacer(modifier = Modifier.width(12.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    com.storiq.app.ui.components.AppSwitch(checked = checked, onCheckedChange = onChange)
   }
 }
 
