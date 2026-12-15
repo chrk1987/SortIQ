@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -45,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.storiq.app.data.FileItem
 import com.storiq.app.data.Formatters
 import com.storiq.app.data.StorageScanner
+import com.storiq.app.data.audio.ArtistPhotos
 import com.storiq.app.data.audio.AudioHub
 import com.storiq.app.data.audio.MusicLibrary
 import com.storiq.app.data.audio.SongNames
@@ -212,10 +215,12 @@ fun LazyListScope.audioLibraryItems(
         }
       )
     }
+    if (lib.view == LibraryView.ARTISTS && groups.isNotEmpty()) item(key = "lib_artist_photos") { ArtistPhotosCard() }
     items(groups, key = { "g_" + it.name }) { g ->
       GroupCard(
         g, lib.view.icon, onOpen = { lib.open = g.name }, onPlay = { if (g.files.isNotEmpty()) onPlayAudio(g.files, 0) },
-        cover = lib.view == LibraryView.ALBUMS || lib.view == LibraryView.PLAYLISTS || lib.view == LibraryView.MIXES
+        cover = lib.view == LibraryView.ALBUMS || lib.view == LibraryView.PLAYLISTS || lib.view == LibraryView.MIXES,
+        artist = lib.view == LibraryView.ARTISTS
       )
     }
     return
@@ -409,19 +414,31 @@ fun SongPicture(file: FileItem?, modifier: Modifier, px: Int = 144, fallback: @C
   }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun GroupCard(group: AudioGroup, icon: ImageVector, onOpen: () -> Unit, onPlay: () -> Unit, cover: Boolean = false) {
+private fun GroupCard(
+  group: AudioGroup, icon: ImageVector, onOpen: () -> Unit, onPlay: () -> Unit, cover: Boolean = false, artist: Boolean = false
+) {
+  val context = LocalContext.current
+  var askRemove by remember { mutableStateOf(false) }
   Card(
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-    modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)
+    modifier = Modifier.fillMaxWidth().combinedClickable(
+      onClick = onOpen,
+      // Artists: hold to remove a wrong photo.
+      onLongClick = if (artist) ({ if (ArtistPhotos.cached(context, group.name) != null) askRemove = true }) else null
+    )
   ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-      val tile = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer)
-      // Films, playlists and mixes show the cover of their first song that has one.
-      if (cover) SongPicture(group.files.firstOrNull(), tile) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
-      else Box(tile, contentAlignment = Alignment.Center) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+      val tile = Modifier.size(44.dp).clip(if (artist) CircleShape else RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer)
+      // Films, playlists and mixes show the cover of their first song that has one; artists their singer's photo.
+      when {
+        artist -> ArtistPicture(group.name, tile) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+        cover -> SongPicture(group.files.firstOrNull(), tile) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+        else -> Box(tile, contentAlignment = Alignment.Center) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+      }
       Spacer(Modifier.width(10.dp))
       Column(Modifier.weight(1f)) {
         Text(group.name, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -434,6 +451,69 @@ private fun GroupCard(group: AudioGroup, icon: ImageVector, onOpen: () -> Unit, 
         Icon(Icons.Default.PlayCircle, contentDescription = "Play ${group.name}", tint = MaterialTheme.colorScheme.primary)
       }
       Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+  }
+  if (askRemove) {
+    val singer = ArtistPhotos.mainArtist(group.name)
+    AlertDialog(
+      onDismissRequest = { askRemove = false },
+      title = { Text("Wrong photo?", fontSize = 16.sp) },
+      text = { Text("Stop showing this photo for $singer. StorIQ won't look for one again.", fontSize = 12.sp) },
+      confirmButton = { TextButton(onClick = { ArtistPhotos.removePhoto(context, group.name); askRemove = false }) { Text("Remove photo", fontSize = 12.sp) } },
+      dismissButton = { TextButton(onClick = { askRemove = false }) { Text("Cancel", fontSize = 12.sp) } }
+    )
+  }
+}
+
+/** A singer's photo (found online once photos are on), else [fallback]. Looks the singer up when shown. */
+@Composable
+private fun ArtistPicture(group: String, modifier: Modifier, fallback: @Composable () -> Unit) {
+  val context = LocalContext.current
+  val changes by ArtistPhotos.changes.collectAsStateWithLifecycle()
+  val bmp by produceState<android.graphics.Bitmap?>(null, group, changes) {
+    value = withContext(Dispatchers.IO) {
+      ArtistPhotos.picture(context, group, 144) ?: run {
+        if (ArtistPhotos.shouldLook(context, group)) ArtistPhotos.find(context, group)
+        ArtistPhotos.picture(context, group, 144)
+      }
+    }
+  }
+  Box(modifier, contentAlignment = Alignment.Center) {
+    val b = bmp
+    if (b != null) androidx.compose.foundation.Image(
+      b.asImageBitmap(), contentDescription = null,
+      contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize()
+    ) else fallback()
+  }
+}
+
+/** Artists list: offer singers' photos until they're turned on. */
+@Composable
+private fun ArtistPhotosCard() {
+  val context = LocalContext.current
+  val changes by ArtistPhotos.changes.collectAsStateWithLifecycle()
+  val on = remember(changes) { ArtistPhotos.enabled(context) }
+  var dismissed by rememberSaveable { mutableStateOf(false) }
+  if (on || dismissed) return
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)),
+    shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Show singers' photos", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Icon(Icons.Default.Close, "Hide", Modifier.size(18.dp).clickable { dismissed = true }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      Text(
+        "StorIQ can show each singer's real photo (it sends only singer names to Deezer's search). Hold an artist to remove a wrong one.",
+        fontSize = 11.sp
+      )
+      Button(
+        onClick = { ArtistPhotos.setEnabled(context, true) },
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)
+      ) {
+        Icon(Icons.Default.Person, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Show photos", fontSize = 12.sp)
+      }
     }
   }
 }
