@@ -27,12 +27,26 @@ object SongNames {
   private val edgeSeparators = Regex("""^[\s\-_|~:.]+|[\s\-_|~:.]+$""")
   private val spaces = Regex("""\s{2,}""")
   /** A site name without its ".com" at the end: "Losammaye - NaaSongsHD" (one word, "songs"/"mp3" joined to more letters). */
+  /**
+   * Copy markers phones and browsers add when a file is saved again: "Song (1)", "Song (1) (2)",
+   * "Song - Copy", "Song copy (2)", "Copy of Song". Only one or two digits, so a year "(2005)" stays.
+   */
+  private val copyTail = Regex("""(?:\s*(?:[(\[]\s*\d{1,2}\s*[)\]]|[-_]?\s*\bcopy\b(?:\s*[(\[]\s*\d{1,2}\s*[)\]])?|[(\[]\s*copy\s*[)\]]))+\s*$""", RegexOption.IGNORE_CASE)
+  private val copyOf = Regex("""^\s*copy\s+of\s+""", RegexOption.IGNORE_CASE)
+  /** "Takkari Donga - (2001)" → "Takkari Donga (2001)". */
+  private val dashBeforeYear = Regex("""\s+[-–|:]\s*(\((?:19|20)\d{2}\))""")
+
+  /** Without copy markers; keeps the original when nothing else would be left. */
+  private fun dropCopyMarks(s: String): String =
+    s.replace(copyTail, "").replace(copyOf, "").trim().ifBlank { s }
+
   private val bareSite = Regex("""\s+[-_|~:]\s+(?:[a-z0-9]+(?:songs|mp3)[a-z0-9]*|(?:songs|mp3)[a-z0-9]+)\s*$""", RegexOption.IGNORE_CASE)
 
   /** File name (with or without extension) → clean song title; falls back to the original. */
   fun clean(fileName: String): String {
     val base = fileName.substringBeforeLast('.', fileName).let { if (fileName.length - it.length in 2..6) it else fileName }
     var t = base.replace('_', ' ')
+    t = dropCopyMarks(t)
     t = t.replace(bracketJunk, " ")
     t = t.replace(spacedSiteTag, " ")
     t = t.replace(siteTag, " ")
@@ -41,6 +55,7 @@ object SongNames {
     t = t.replace(emptyBrackets, " ")
     t = t.replace(trackNo, "")
     t = t.replace(spaces, " ").replace(edgeSeparators, "").trim()
+    t = dropCopyMarks(t) // a marker that sat before a site tag: "Song (1) - Site.com"
     return t.ifBlank { base.trim() }
   }
 
@@ -60,10 +75,11 @@ object SongNames {
 
   /** Album name without website tags ("Street Dancer 3D (2019) | Mp3Wale.org"); "" for a folder name. */
   fun cleanAlbum(album: String, folder: String = ""): String {
-    var t = album.replace(bracketJunk, " ")
+    var t = dropCopyMarks(album).replace(bracketJunk, " ")
     // "Film | Site.org" or "Title :: Site.Com": drop a trailing part that holds a site name.
     doubleSep.find(t)?.let { m -> if (Regex(hyphenSite, RegexOption.IGNORE_CASE).containsMatchIn(m.value)) t = t.removeRange(m.range) }
     t = t.replace(spacedSiteTag, " ").replace(siteTag, " ").replace(spaces, " ").replace(edgeSeparators, "").trim()
+    t = dropCopyMarks(t).replace(dashBeforeYear, " $1")
     if (t.equals("<unknown>", true) || t.lowercase() in folderAlbums || (folder.isNotBlank() && t.equals(folder, true))) return ""
     return t
   }
@@ -72,6 +88,21 @@ object SongNames {
   fun needsCleaning(file: FileItem): Boolean {
     val base = file.title.substringBeforeLast('.', file.title)
     return clean(file.title) != base.trim() && clean(file.title).length >= 2
+  }
+
+  /**
+   * Files whose names can be cleaned without clashing: "Theme Music (1).mp3" is left alone when
+   * "Theme Music.mp3" (often another song) is already in the same folder, and two files never get
+   * the same new name.
+   */
+  fun renamable(files: List<FileItem>): List<FileItem> {
+    fun key(f: FileItem, name: String) = "${f.storage}/${f.folder}/${name.lowercase()}"
+    val existing = files.map { key(it, it.title) }.toHashSet()
+    val given = HashSet<String>()
+    return files.filter { needsCleaning(it) }.filter { f ->
+      val k = key(f, cleanFileName(f))
+      k !in existing && given.add(k)
+    }
   }
 
   /** New file name keeping the extension, e.g. "Bommali.mp3". */
@@ -87,15 +118,39 @@ object SongNames {
    */
   fun rename(context: Context, files: List<FileItem>): Map<String, String> {
     val done = mutableMapOf<String, String>()
+    val taken = HashSet<String>() // "folder/name" given out in this batch
     files.forEach { f ->
       val uri = f.uri ?: return@forEach
       val name = cleanFileName(f)
+      // "Song (1).mp3" next to "Song.mp3": the plain name belongs to the other file, so leave this one.
+      val folder = relativePath(context, uri)
+      if (folder != null && (!taken.add("$folder/${name.lowercase()}") || nameTaken(context, folder, name, uri))) {
+        Log.i(TAG, "Skipped rename of ${f.title}: $name already exists there")
+        return@forEach
+      }
       val values = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }
       runCatching { if (context.contentResolver.update(uri, values, null, null) > 0) done[f.id] = name }
         .onFailure { Log.w(TAG, "Rename failed for ${f.title}", it) }
     }
     return done
   }
+
+  private fun relativePath(context: Context, uri: android.net.Uri): String? = if (android.os.Build.VERSION.SDK_INT < 29) null else runCatching {
+    context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use { c ->
+      if (c.moveToFirst()) c.getString(0) else null
+    }
+  }.getOrNull()
+
+  /** Another file in [folder] already has [name] (any case). */
+  private fun nameTaken(context: Context, folder: String, name: String, self: android.net.Uri): Boolean = runCatching {
+    context.contentResolver.query(
+      MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
+      arrayOf(MediaStore.MediaColumns._ID),
+      "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ? COLLATE NOCASE AND ${MediaStore.MediaColumns._ID} != ?",
+      arrayOf(folder, name, android.content.ContentUris.parseId(self).toString()),
+      null
+    )?.use { it.count > 0 } ?: false
+  }.getOrDefault(true) // can't tell: don't risk a clash
 }
 
 /** Song title for display: the user's own, else the file name without website tags and track numbers. */

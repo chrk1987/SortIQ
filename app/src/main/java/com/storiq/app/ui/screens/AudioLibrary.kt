@@ -179,7 +179,7 @@ fun LazyListScope.audioLibraryItems(
   }
 
   if (lib.view == LibraryView.SONGS && lib.open == null) {
-    val messy = allAudio.filter { SongNames.needsCleaning(it) }
+    val messy = SongNames.renamable(allAudio)
     if (messy.isNotEmpty()) item(key = "lib_names") { NameCleanupCard(messy, onRenamed) }
     item(key = "lib_covers") { CoverFixCard(allAudio) }
   }
@@ -848,7 +848,7 @@ private fun NameCleanupCard(messy: List<FileItem>, onRenamed: (Map<String, Strin
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.AutoFixHigh, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(8.dp))
-        Text(if (messy.size == 1) "1 song name has website tags or a track number" else "${messy.size} song names have website tags or track numbers", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text(if (messy.size == 1) "1 song name has extra bits like a website, a track number or (1)" else "${messy.size} song names have extra bits like websites, track numbers or (1)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(1f))
         Icon(Icons.Default.Close, "Hide", Modifier.size(18.dp).clickable { dismissed = true }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
       }
       Text("StorIQ already shows clean names. You can also rename the files so other apps show them too:", fontSize = 11.sp)

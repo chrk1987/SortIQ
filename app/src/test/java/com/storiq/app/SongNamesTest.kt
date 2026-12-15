@@ -45,6 +45,39 @@ class SongNamesTest {
     assertEquals("Spider-Man Theme", SongNames.clean("Spider-Man Theme.mp3"))
   }
 
+  @Test fun dropsCopyMarkers() {
+    assertEquals("Everybody", SongNames.clean("Everybody (1).mp3"))
+    assertEquals("Theme Music", SongNames.clean("Theme Music (1) (1).mp3"))
+    assertEquals("Hrudayam Ekkadunnadi", SongNames.clean("Hrudayam Ekkadunnadi (1).mp3"))
+    assertEquals("Bommali", SongNames.clean("Bommali - Copy.mp3"))
+    assertEquals("Bommali", SongNames.clean("Bommali - Copy (2).mp3"))
+    assertEquals("Bommali", SongNames.clean("Copy of Bommali.mp3"))
+    assertEquals("Bommali", SongNames.clean("Bommali (1) - SenSongsMp3.Co.mp3"))
+    assertEquals("Ghajini (2005)", SongNames.cleanAlbum("Ghajini (2005) (1)"))
+    assertEquals("Takkari Donga (2001)", SongNames.cleanAlbum("Takkari Donga - (2001)"))
+    assertEquals("Chukkalo Chandrudu", SongNames.cleanAlbum("Chukkalo Chandrudu - Copy"))
+  }
+
+  @Test fun renameNeverClashes() {
+    fun song(name: String, folder: String = "Audio") =
+      com.storiq.app.data.FileItem(name, name, com.storiq.app.data.FileCategory.AUDIO, "", 0L, "", folder = folder)
+    val files = listOf(
+      song("Theme Music.mp3"), song("Theme Music (1).mp3"), song("Theme Music (1) (1).mp3"),
+      song("Everybody (1).mp3"), song("Bommali (1).mp3"), song("Bommali - Copy.mp3"), song("Bommali (1).mp3", folder = "Music")
+    )
+    assertEquals(
+      listOf("Everybody (1).mp3", "Bommali (1).mp3", "Bommali (1).mp3"),
+      SongNames.renamable(files).map { it.title }
+    )
+  }
+
+  @Test fun keepsNumbersThatArePartOfTheName() {
+    assertEquals("Aashiqui 2", SongNames.clean("Aashiqui 2.mp3"))
+    assertEquals("Chukkalo Chandrudu (2005)", SongNames.clean("Chukkalo Chandrudu (2005).mp3"))
+    assertEquals("(1)", SongNames.clean("(1).mp3"))
+    assertEquals("Copycat", SongNames.clean("Copycat.mp3"))
+  }
+
   @Test fun cleansArtist() {
     assertEquals("", SongNames.cleanArtist("www.SenSongsMp3.co"))
     assertEquals("Haricharan", SongNames.cleanArtist("Haricharan"))
