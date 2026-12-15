@@ -256,6 +256,8 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
   var showDisplaySettings by remember { mutableStateOf(false) }
   var fullLed by rememberSaveable { mutableStateOf(false) }
   var bedside by rememberSaveable { mutableStateOf(false) }
+  var showLab by remember { mutableStateOf(false) }
+  var hearingTest by remember { mutableStateOf(false) }
   val current = queue.getOrNull(ui.index)
   val p = controller
   remember { com.storiq.app.data.audio.ScreenCare.init(context) }
@@ -392,8 +394,8 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
         Spacer(Modifier.weight(1f))
         VoiceStatus(Modifier.fillMaxWidth().padding(bottom = 6.dp))
         PlayerTools(
-          onVoice = voice, onHandsFree = { showHandsFree = true }, onDrive = { driving = true }, onBedside = { bedside = true },
-          speed = ui.speed, onSpeed = { p?.playbackParameters = PlaybackParameters(SPEEDS[(SPEEDS.indexOf(ui.speed).coerceAtLeast(0) + 1) % SPEEDS.size]) },
+          onVoice = voice, onHandsFree = { showHandsFree = true }, onDrive = { driving = true }, onBedside = { bedside = true }, onSoundLab = { showLab = true },
+          speed = ui.speed, onSpeed = { p?.let { it.playbackParameters = PlaybackParameters(SPEEDS[(SPEEDS.indexOf(ui.speed).coerceAtLeast(0) + 1) % SPEEDS.size], it.playbackParameters.pitch) } },
           lyricsSynced = lyrics?.synced == true, showLyrics = showLyrics, onLyrics = { showLyrics = !showLyrics },
           onHearing = { showHearing = true }, onEq = { showEq = true }, sleepAt = sleepAt, current = current
         )
@@ -407,6 +409,12 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
       }
     }
     if (driving) DrivingMode(current, ui.title, ui.isPlaying, p) { driving = false }
+    if (showLab) {
+      ModalBottomSheet(onDismissRequest = { showLab = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        SoundLabPanel(onHearingTest = { showLab = false; hearingTest = true })
+      }
+    }
+    if (hearingTest) HearingTestDialog { hearingTest = false }
     if (bedside) BedsideClock(current, ui.title, lyrics, ui.isPlaying, p) { bedside = false }
     if (showEq) {
       ModalBottomSheet(onDismissRequest = { showEq = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -614,7 +622,7 @@ private fun ToolIcon(icon: ImageVector, name: String, description: String = name
  */
 @Composable
 private fun PlayerTools(
-  onVoice: () -> Unit, onHandsFree: () -> Unit, onDrive: () -> Unit, onBedside: () -> Unit,
+  onVoice: () -> Unit, onHandsFree: () -> Unit, onDrive: () -> Unit, onBedside: () -> Unit, onSoundLab: () -> Unit,
   speed: Float, onSpeed: () -> Unit,
   lyricsSynced: Boolean, showLyrics: Boolean, onLyrics: () -> Unit,
   onHearing: () -> Unit, onEq: () -> Unit, sleepAt: Long, current: FileItem?
@@ -651,6 +659,12 @@ private fun PlayerTools(
   Box(Modifier.fillMaxWidth()) {
     Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 2.dp)) {
       ToolIcon(Icons.Default.Speed, "Speed $speedText", "Playback speed $speedText. Tap to change", selected = speed != 1f, onClick = onSpeed)
+      val labOn = rememberSoundLabActive()
+      val key by com.storiq.app.data.audio.SoundLab.key.collectAsStateWithLifecycle()
+      ToolIcon(
+        Icons.Default.Tune, if (key != 0) "Key ${com.storiq.app.data.audio.SoundLab.keyLabel(key)}" else "Sound",
+        "Sound lab: hearing curve, key change, rooms, 8D, old songs, background sounds", selected = labOn, onClick = onSoundLab
+      )
       ToolIcon(
         Icons.Default.Lyrics, "Lyrics",
         if (lyricsSynced) "Lyrics (they scroll with the song)" else "Lyrics", selected = showLyrics, onClick = onLyrics

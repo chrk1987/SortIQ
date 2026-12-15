@@ -195,14 +195,14 @@ object SmartVolume {
 
 /** Player renderers with a [TeeAudioProcessor] so [analyzer] sees the decoded audio. */
 @UnstableApi
-fun tappedRenderers(context: Context, analyzer: SpectrumAnalyzer, tone: ToneProcessor? = null, karaoke: KaraokeProcessor? = null): DefaultRenderersFactory =
+fun tappedRenderers(context: Context, analyzer: SpectrumAnalyzer, tone: ToneProcessor? = null, karaoke: KaraokeProcessor? = null, lab: SoundLabProcessor? = null): DefaultRenderersFactory =
   object : DefaultRenderersFactory(context) {
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
       DefaultAudioSink.Builder(context)
         .setEnableFloatOutput(enableFloatOutput)
         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
         // Karaoke and tone first, so the visualiser and level meters show what you actually hear.
-        .setAudioProcessors(listOfNotNull<androidx.media3.common.audio.AudioProcessor>(karaoke, tone, TeeAudioProcessor(analyzer)).toTypedArray())
+        .setAudioProcessors(listOfNotNull<androidx.media3.common.audio.AudioProcessor>(karaoke, tone, lab, TeeAudioProcessor(analyzer)).toTypedArray())
         .build()
   }
 

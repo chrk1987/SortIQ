@@ -187,6 +187,8 @@ object AudioHub {
   private var duck = 1f
   private var wasDucking = false
 
+  private var volumeTicks = 0
+
   private val ticker = object : Runnable {
     private var last = 0L
     override fun run() {
@@ -195,6 +197,12 @@ object AudioHub {
       last = now
       player?.let { if (it.duration > 0) itemDurationMs = it.duration }
       leveler.tick(dt)
+      if (++volumeTicks % 10 == 0) appContext?.let { c ->
+        (c.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.let { am ->
+          val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+          SoundLab.volume = am.getStreamVolume(AudioManager.STREAM_MUSIC) / max.toFloat()
+        }
+      }
       player?.let { p ->
         val sleep = sleepLevel(p)
         // Dips: while a song name or reply is spoken, while you give a voice command, while someone
@@ -243,6 +251,9 @@ object AudioHub {
     MusicLibrary.init(context)
     HandsFree.init(context)
     ScreenCare.init(context)
+    SoundLab.init(context)
+    Ambience.init(context)
+    p.playbackParameters = androidx.media3.common.PlaybackParameters(p.playbackParameters.speed, SoundLab.loadKey(p.currentMediaItem?.mediaId))
     if (HandsFree.announce.value) Announcer.warmUp(context)
     lookId = null
     p.currentMediaItem?.mediaId?.let { loadCover(it) }
@@ -255,6 +266,7 @@ object AudioHub {
       }
       override fun onIsPlayingChanged(isPlaying: Boolean) {
         isPlayingNow = isPlaying
+        Ambience.onMusic(isPlaying)
         HandsFree.Motion.update(context)
         PlayerWidget.refresh(context)
         savePosition()
@@ -274,6 +286,9 @@ object AudioHub {
         }
       }
       override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        // Each song plays in the key you last chose for it.
+        val pitch = SoundLab.loadKey(mediaItem?.mediaId)
+        if (p.playbackParameters.pitch != pitch) p.playbackParameters = androidx.media3.common.PlaybackParameters(p.playbackParameters.speed, pitch)
         // Only the song's details changed (lyric line / cover on the lock screen): not a new song.
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem?.mediaId != null && mediaItem.mediaId == shownId) return
         shownId = mediaItem?.mediaId
@@ -639,8 +654,16 @@ object AudioHub {
     return f * f // eases out: most of the drop comes at the end
   }
 
+  /** Key change for the song playing now (semitones, -6..6), remembered for that song. */
+  fun setKey(semitones: Int) {
+    val p = player ?: return
+    val pitch = SoundLab.setKey(p.currentMediaItem?.mediaId, semitones)
+    p.playbackParameters = androidx.media3.common.PlaybackParameters(p.playbackParameters.speed, pitch)
+  }
+
   /** Full volume again once the sleep timer has paused, ready for the next time you press play. */
   private fun restoreAfterSleep() {
+    Ambience.onSleep()
     main.postDelayed({
       if (player?.isPlaying != true && sleepFading) { sleepFading = false; applyVolume(1f) }
     }, 600)
