@@ -242,6 +242,7 @@ object AudioHub {
     _lyricsOnLock.value = optionPrefs?.getBoolean("lyrics_on_lock", true) != false
     MusicLibrary.init(context)
     HandsFree.init(context)
+    ScreenCare.init(context)
     if (HandsFree.announce.value) Announcer.warmUp(context)
     lookId = null
     p.currentMediaItem?.mediaId?.let { loadCover(it) }
@@ -735,6 +736,20 @@ object AudioHub {
   }
 
   enum class Enqueued { PLAYING_NOW, NEXT, LAST, ALREADY_PLAYING }
+
+  /** Carries on with [files] (the last session's queue) from song [start] at [positionMs]. */
+  fun resumeQueue(context: Context, files: List<FileItem>, start: Int, positionMs: Long) {
+    val playable = files.filter { it.uri != null }
+    if (playable.isEmpty()) return
+    val first = playable.indexOfFirst { it.id == files.getOrNull(start)?.id }.coerceAtLeast(0)
+    _queue.value = playable
+    SmartVolume.ensureListening(context)
+    withController(context) { c ->
+      c.setMediaItems(playable.map { it.toMediaItem() }, first, positionMs.coerceAtLeast(0))
+      c.prepare()
+      c.play()
+    }
+  }
 
   /** Puts [file] right after the current song (moving it there if it's already queued). */
   fun playNext(context: Context, file: FileItem): Enqueued = enqueue(context, file, next = true)

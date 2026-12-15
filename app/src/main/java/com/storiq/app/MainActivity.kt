@@ -58,6 +58,12 @@ class MainActivity : FragmentActivity() {
   /** The full music player is showing (survives notification taps via onNewIntent). */
   private var showPlayer by mutableStateOf(false)
 
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    // Turning the phone sideways recreates the screen: keep the player (and its lyrics) open.
+    outState.putBoolean("show_player", showPlayer)
+  }
+
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) showPlayer = true
@@ -106,6 +112,7 @@ class MainActivity : FragmentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    if (savedInstanceState?.getBoolean("show_player") == true) showPlayer = true
     if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) showPlayer = true
     if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_OPEN_CLEANUP, false) == true) openCleanup = true
     enableEdgeToEdge()

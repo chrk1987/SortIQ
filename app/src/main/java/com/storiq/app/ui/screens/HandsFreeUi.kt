@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import com.storiq.app.data.FileItem
 import com.storiq.app.data.audio.HandsFree
+import com.storiq.app.data.audio.ScreenCare
 import com.storiq.app.data.audio.SmartVolume
 import com.storiq.app.data.audio.VoiceCommands
 import com.storiq.app.data.audio.songAlbum
@@ -86,7 +87,7 @@ fun VoiceStatus(modifier: Modifier = Modifier, large: Boolean = false) {
 
 /** Hands-free settings: headset button, voice, gestures, announcements, conversation, bedtime. */
 @Composable
-fun HandsFreePanel(onDrive: () -> Unit) {
+fun HandsFreePanel(onDrive: () -> Unit, onBedside: () -> Unit = {}) {
   val context = LocalContext.current
   remember { HandsFree.init(context) }
   val shake by HandsFree.shake.collectAsStateWithLifecycle()
@@ -147,12 +148,42 @@ fun HandsFreePanel(onDrive: () -> Unit) {
       }
     }
 
+    ScreenSection(onBedside)
+
     Section("More") {
       Toggle("Say each song's name", "\"Priyuraali, from Aaha\" as a song starts (headphones and car only)", announce) { HandsFree.setAnnounce(context, it) }
       Toggle("Bedtime volume", "Quieter from 10 PM to 6 AM", bedtime) { HandsFree.setBedtime(context, it) }
       OutlinedButton(onClick = onDrive, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
         Icon(Icons.Default.DirectionsCar, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Driving mode", fontSize = 12.sp)
       }
+    }
+  }
+}
+
+/** Screen & lyrics: keep awake, dim, lock screen, pocket, auto lyrics, bedside clock. */
+@Composable
+private fun ScreenSection(onBedside: () -> Unit) {
+  val context = LocalContext.current
+  remember { ScreenCare.init(context) }
+  val keepOn by ScreenCare.keepOn.collectAsStateWithLifecycle()
+  val dim by ScreenCare.dim.collectAsStateWithLifecycle()
+  val overLock by ScreenCare.overLock.collectAsStateWithLifecycle()
+  val pocket by ScreenCare.pocket.collectAsStateWithLifecycle()
+  val autoLyrics by ScreenCare.autoLyrics.collectAsStateWithLifecycle()
+  val bedsideAuto by ScreenCare.bedsideAuto.collectAsStateWithLifecycle()
+  val low by ScreenCare.lowBattery.collectAsStateWithLifecycle()
+  val scale by ScreenCare.lyricsScale.collectAsStateWithLifecycle()
+  Section("Screen & lyrics") {
+    Hint("Pinch the lyrics to resize them (now ${(scale * 100).toInt()}%). Scroll them to read ahead; they glide back after 5 s.")
+    if (low) Hint("Battery below ${ScreenCare.LOW_BATTERY}%: the lights rest and the screen sleeps as usual until you charge.")
+    Toggle("Keep the screen on with lyrics", "While synced lyrics show in the player; sleeps 90 s after you pause. Full-screen views always stay on.", keepOn) { ScreenCare.setKeepOn(it) }
+    Toggle("Dim when not touched", "Dims after 30 s; a touch brings it back", dim) { ScreenCare.setDim(it) }
+    Toggle("Lyrics over the lock screen", "Full-screen lyrics and the bedside clock come back when you press power, without unlocking", overLock) { ScreenCare.setOverLock(it) }
+    Toggle("Pocket guard", "The screen goes dark in a pocket or bag, like during a call", pocket) { ScreenCare.setPocket(it) }
+    Toggle("Open lyrics by themselves", "When a song with synced lyrics starts", autoLyrics) { ScreenCare.setAutoLyrics(it) }
+    Toggle("Bedside clock at night", "Opens when the phone charges after 9 PM with music on", bedsideAuto) { ScreenCare.setBedsideAuto(it) }
+    OutlinedButton(onClick = onBedside, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
+      Icon(Icons.Default.Bedtime, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Bedside clock", fontSize = 12.sp)
     }
   }
 }

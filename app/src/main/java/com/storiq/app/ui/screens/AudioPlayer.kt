@@ -55,6 +55,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import kotlin.math.pow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -252,12 +255,33 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
   var visual by rememberSaveable { mutableStateOf(LedPrefs.defaultMode.value) }
   var showDisplaySettings by remember { mutableStateOf(false) }
   var fullLed by rememberSaveable { mutableStateOf(false) }
+  var bedside by rememberSaveable { mutableStateOf(false) }
   val current = queue.getOrNull(ui.index)
   val p = controller
+  remember { com.storiq.app.data.audio.ScreenCare.init(context) }
+  val autoLyrics by com.storiq.app.data.audio.ScreenCare.autoLyrics.collectAsStateWithLifecycle()
+  val bedsideAuto by com.storiq.app.data.audio.ScreenCare.bedsideAuto.collectAsStateWithLifecycle()
+  val charging by com.storiq.app.data.audio.ScreenCare.charging.collectAsStateWithLifecycle()
+  val lowBattery by com.storiq.app.data.audio.ScreenCare.lowBattery.collectAsStateWithLifecycle()
+  // A song with synced lyrics starts: show the words (when asked to).
+  LaunchedEffect(lyrics, autoLyrics) { if (autoLyrics && lyrics?.synced == true) showLyrics = true }
+  // On the charger at night with music on: the bedside clock (once per opening of the player).
+  var bedsideShown by remember { mutableStateOf(false) }
+  LaunchedEffect(bedsideAuto, charging, ui.isPlaying) {
+    if (bedsideAuto && charging && ui.isPlaying && !bedsideShown && com.storiq.app.data.audio.ScreenCare.isNight()) { bedside = true; bedsideShown = true }
+  }
+  LaunchedEffect(lowBattery) {
+    if (lowBattery) Toast.makeText(context, "Battery low: the lights rest and the screen sleeps as usual", Toast.LENGTH_LONG).show()
+  }
 
   Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // Synced lyrics on show: the screen stays awake to follow them (the full-screen views have their own).
+    val touch = rememberKeepAwake(
+      active = showLyrics && lyrics?.synced == true && !fullLyrics && !fullLed && !bedside && !driving,
+      isPlaying = ui.isPlaying
+    )
     Surface(
-      modifier = Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background),
+      modifier = Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background).then(touch),
       color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground
     ) {
       Column(
@@ -368,7 +392,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
         Spacer(Modifier.weight(1f))
         VoiceStatus(Modifier.fillMaxWidth().padding(bottom = 6.dp))
         PlayerTools(
-          onVoice = voice, onHandsFree = { showHandsFree = true }, onDrive = { driving = true },
+          onVoice = voice, onHandsFree = { showHandsFree = true }, onDrive = { driving = true }, onBedside = { bedside = true },
           speed = ui.speed, onSpeed = { p?.playbackParameters = PlaybackParameters(SPEEDS[(SPEEDS.indexOf(ui.speed).coerceAtLeast(0) + 1) % SPEEDS.size]) },
           lyricsSynced = lyrics?.synced == true, showLyrics = showLyrics, onLyrics = { showLyrics = !showLyrics },
           onHearing = { showHearing = true }, onEq = { showEq = true }, sleepAt = sleepAt, current = current
@@ -379,10 +403,11 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
 
     if (showHandsFree) {
       ModalBottomSheet(onDismissRequest = { showHandsFree = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        HandsFreePanel(onDrive = { showHandsFree = false; driving = true })
+        HandsFreePanel(onDrive = { showHandsFree = false; driving = true }, onBedside = { showHandsFree = false; bedside = true })
       }
     }
     if (driving) DrivingMode(current, ui.title, ui.isPlaying, p) { driving = false }
+    if (bedside) BedsideClock(current, ui.title, lyrics, ui.isPlaying, p) { bedside = false }
     if (showEq) {
       ModalBottomSheet(onDismissRequest = { showEq = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         val fx = AudioHub.effects
@@ -589,7 +614,7 @@ private fun ToolIcon(icon: ImageVector, name: String, description: String = name
  */
 @Composable
 private fun PlayerTools(
-  onVoice: () -> Unit, onHandsFree: () -> Unit, onDrive: () -> Unit,
+  onVoice: () -> Unit, onHandsFree: () -> Unit, onDrive: () -> Unit, onBedside: () -> Unit,
   speed: Float, onSpeed: () -> Unit,
   lyricsSynced: Boolean, showLyrics: Boolean, onLyrics: () -> Unit,
   onHearing: () -> Unit, onEq: () -> Unit, sleepAt: Long, current: FileItem?
@@ -646,6 +671,7 @@ private fun PlayerTools(
       )
       ToolIcon(Icons.Default.TouchApp, "Hands-free", "Headset button, gestures, song names, conversation, bedtime", onClick = onHandsFree)
       ToolIcon(Icons.Default.DirectionsCar, "Drive", "Driving mode: big buttons and voice", onClick = onDrive)
+      ToolIcon(Icons.Default.Bedtime, "Bedside", "Bedside clock: big dim clock, the song and its lyrics", onClick = onBedside)
       ToolIcon(Icons.Default.Equalizer, "Equalizer", "Equalizer, bass and treble", selected = fxOn, onClick = onEq)
       ToolIcon(
         Icons.Default.HealthAndSafety,
@@ -753,7 +779,11 @@ private fun MiniPlayerContent(onOpen: () -> Unit) {
   val queue by AudioHub.queue.collectAsStateWithLifecycle()
   val muted by AudioHub.muted.collectAsStateWithLifecycle()
   val ui = rememberPlayerUi(controller)
-  if (controller == null || ui.count == 0) return
+  if (controller == null || ui.count == 0) {
+    // Nothing queued since a restart: offer to carry on where the music stopped.
+    if (queue.isEmpty()) ResumeBar()
+    return
+  }
   val current = queue.getOrNull(ui.index)
   Surface(
     color = if (com.storiq.app.ui.theme.Vintage.on) com.storiq.app.ui.theme.Vintage.Walnut else MaterialTheme.colorScheme.secondaryContainer,
@@ -807,18 +837,21 @@ private fun LedVisualizer(
   /** Shows a small full-screen button in the corner when set. */
   onFullScreen: (() -> Unit)? = null
 ) {
+  // Low battery: the lights rest, to save power.
+  val lowBattery by com.storiq.app.data.audio.ScreenCare.lowBattery.collectAsStateWithLifecycle()
+  val live = playing && !lowBattery
   val anim = remember { LedMotion() }
   // Redraw on every screen frame: rise instantly with the music, fall at a steady speed.
   var tick by remember { mutableLongStateOf(0L) }
-  LaunchedEffect(playing) {
+  LaunchedEffect(live) {
     var last = 0L
     while (isActive) {
       val now = withFrameNanos { it }
       val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.1f)
       last = now
-      val moving = anim.step(if (playing) AudioHub.spectrum.value else Spectrum.EMPTY, dt)
+      val moving = anim.step(if (live) AudioHub.spectrum.value else Spectrum.EMPTY, dt)
       tick = now
-      if (!playing && !moving) break
+      if (!live && !moving) break
     }
   }
   val shown = anim.shown
@@ -1266,6 +1299,8 @@ private fun LyricsView(
   onExpand: (() -> Unit)? = null,
   /** False hides the timing button and the edit links under the lyrics (lyrics-only view). */
   tools: Boolean = true,
+  /** Sideways full screen: a little bigger, and the sung line nearer the middle. */
+  wide: Boolean = false,
   onSeek: (Long) -> Unit
 ) {
   val context = LocalContext.current
@@ -1348,9 +1383,39 @@ private fun LyricsView(
     // A timing nudge shows each line sooner (or later) without changing the saved lyrics.
     val current = lyrics.indexAt(positionMs + offset)
     val listState = rememberLazyListState()
+    // Reading ahead: scrolling by hand pauses the follow for 5 s after the finger lifts, then it
+    // glides back to the line being sung.
+    val dragged by listState.interactionSource.collectIsDraggedAsState()
+    var following by remember { mutableStateOf(true) }
+    LaunchedEffect(dragged) {
+      if (dragged) following = false
+      else if (!following) { delay(5_000); following = true }
+    }
     // Keep the sung line a little above the middle (further down on the big screen).
-    LaunchedEffect(current) { if (current >= 0) listState.animateScrollToItem((current - if (large) 4 else 2).coerceAtLeast(0)) }
-    Box(Modifier.fillMaxSize()) {
+    LaunchedEffect(current, following) {
+      if (current >= 0 && following) listState.animateScrollToItem((current - if (wide) 2 else if (large) 4 else 2).coerceAtLeast(0))
+    }
+    // Pinch to make the words bigger or smaller; remembered for next time.
+    val scale by com.storiq.app.data.audio.ScreenCare.lyricsScale.collectAsStateWithLifecycle()
+    val k = scale * if (wide) 1.12f else 1f
+    Box(Modifier.fillMaxSize().pointerInput(Unit) {
+      awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var pinched = false
+        do {
+          val event = awaitPointerEvent(PointerEventPass.Initial)
+          if (event.changes.count { it.pressed } >= 2) {
+            val zoom = event.calculateZoom()
+            if (zoom != 1f) {
+              pinched = true
+              com.storiq.app.data.audio.ScreenCare.setLyricsScale(com.storiq.app.data.audio.ScreenCare.lyricsScale.value * zoom, save = false)
+            }
+            event.changes.forEach { it.consume() }
+          }
+        } while (event.changes.any { it.pressed })
+        if (pinched) com.storiq.app.data.audio.ScreenCare.setLyricsScale(com.storiq.app.data.audio.ScreenCare.lyricsScale.value, save = true)
+      }
+    }) {
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (large) 24.dp else 16.dp, vertical = if (large) 40.dp else 14.dp)) {
       itemsIndexed(lyrics.lines) { i, line ->
         val active = i == current
@@ -1368,8 +1433,8 @@ private fun LyricsView(
             large -> 20.sp
             active -> 15.sp
             else -> 13.sp
-          },
-          lineHeight = if (large) 30.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+          } * k,
+          lineHeight = if (large) 30.sp * k else androidx.compose.ui.unit.TextUnit.Unspecified,
           fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
           color = when {
             active -> MaterialTheme.colorScheme.primary
@@ -1387,8 +1452,8 @@ private fun LyricsView(
             large -> 15.sp
             active -> 12.sp
             else -> 11.sp
-          },
-          lineHeight = if (large) 22.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+          } * k,
+          lineHeight = if (large) 22.sp * k else androidx.compose.ui.unit.TextUnit.Unspecified,
           fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
           color = (if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.8f),
           textAlign = TextAlign.Center,
@@ -1408,6 +1473,20 @@ private fun LyricsView(
       }
       item {
         Text("From the ${lyrics.source}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+      }
+    }
+    if (!following && lyrics.synced && current >= 0) {
+      Surface(
+        onClick = { following = true },
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).height(32.dp)
+      ) {
+        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Default.MyLocation, null, Modifier.size(14.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Back to the song", fontSize = 11.sp)
+        }
       }
     }
     if (onExpand != null) {
@@ -1516,13 +1595,10 @@ private fun FullScreenLed(
   mode: VisualMode, onModeChange: (VisualMode) -> Unit,
   title: String, artist: String, ui: PlayerUiState, player: Player?, onClose: () -> Unit
 ) {
-  val view = androidx.compose.ui.platform.LocalView.current
-  DisposableEffect(Unit) {
-    view.keepScreenOn = true
-    onDispose { view.keepScreenOn = false }
-  }
   Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-    Surface(Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
+    val touch = rememberKeepAwake(active = true, isPlaying = ui.isPlaying, fullScreen = true)
+    DarkBehindWhenSideways()
+    Surface(Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background).then(touch), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
       Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         FullScreenHeader(title, artist, onClose)
         Spacer(Modifier.height(8.dp))
@@ -1543,11 +1619,6 @@ private fun FullScreenLed(
  */
 @Composable
 private fun FullScreenLyrics(lyrics: Lyrics?, title: String, artist: String, ui: PlayerUiState, player: Player?, onClose: () -> Unit) {
-  val view = androidx.compose.ui.platform.LocalView.current
-  DisposableEffect(Unit) {
-    view.keepScreenOn = true
-    onDispose { view.keepScreenOn = false }
-  }
   // Lyrics only: hides the title, timing, seek bar, play controls and volume, leaving just the
   // words. The eye in the corner brings everything back.
   var lyricsOnly by rememberSaveable { mutableStateOf(false) }
@@ -1571,21 +1642,43 @@ private fun FullScreenLyrics(lyrics: Lyrics?, title: String, artist: String, ui:
         w.attributes = w.attributes.apply { layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
       }
     }
-    Surface(Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
+    // Comes back over the lock screen; while locked, the editing tools are hidden.
+    ShowOverLockScreen(true)
+    val locked = rememberPhoneLocked()
+    val touch = rememberKeepAwake(active = true, isPlaying = ui.isPlaying, fullScreen = true)
+    DarkBehindWhenSideways()
+    val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val showTools = !lyricsOnly && !locked
+    val hideControls = {
+      lyricsOnly = true
+      Toast.makeText(context, "Lyrics only. Tap the eye in the corner to show the controls.", Toast.LENGTH_SHORT).show()
+    }
+    Surface(Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background).then(touch), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)) {
-      Column(
+      if (landscape) {
+        // Sideways: long lines across the width, the controls in a narrow column on the right.
+        Row(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+          LyricsView(lyrics, ui.position, Modifier.weight(1f).fillMaxHeight(), large = true, wide = true, tools = showTools) { ms -> player?.seekTo(ms) }
+          androidx.compose.animation.AnimatedVisibility(!lyricsOnly) {
+            Column(Modifier.width(260.dp).padding(start = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+              FullScreenHeader(title, artist, onClose) {
+                IconButton(onClick = hideControls) { Icon(Icons.Default.VisibilityOff, contentDescription = "Lyrics only: hide the controls") }
+              }
+              Spacer(Modifier.height(8.dp))
+              FullScreenControls(ui, player)
+            }
+          }
+        }
+      } else Column(
         Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
       ) {
         androidx.compose.animation.AnimatedVisibility(!lyricsOnly) {
           FullScreenHeader(title, artist, onClose) {
-            IconButton(onClick = {
-              lyricsOnly = true
-              Toast.makeText(context, "Lyrics only. Tap the eye in the corner to show the controls.", Toast.LENGTH_SHORT).show()
-            }) { Icon(Icons.Default.VisibilityOff, contentDescription = "Lyrics only: hide the controls") }
+            IconButton(onClick = hideControls) { Icon(Icons.Default.VisibilityOff, contentDescription = "Lyrics only: hide the controls") }
           }
         }
-        LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().weight(1f), large = true, tools = !lyricsOnly) { ms -> player?.seekTo(ms) }
+        LyricsView(lyrics, ui.position, Modifier.fillMaxWidth().weight(1f), large = true, tools = showTools) { ms -> player?.seekTo(ms) }
         androidx.compose.animation.AnimatedVisibility(!lyricsOnly) {
           Column {
             Spacer(Modifier.height(8.dp))
