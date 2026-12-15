@@ -417,7 +417,10 @@ class StorageScanner(
     // ---- 4. build categorised items (one category per file, by priority)
     val items = mutableListOf<FileItem>()
     duplicateGroups.forEachIndexed { gi, group ->
-      val keep = group.sortedWith(compareByDescending<RawMedia> { it.isCamera }.thenBy { it.isWhatsApp }.thenBy { it.dateMillis }).first()
+      // Keep the copy from the best source (the camera first, WhatsApp's sent copies last), then the oldest.
+      val keep = group.sortedWith(
+        compareBy<RawMedia> { keepRank(originOf(it.path, it.name, it.kind == Kind.VIDEO, it.storageLabel)) }.thenBy { it.dateMillis }
+      ).first()
       group.forEach { m ->
         items += m.toItem(FileCategory.DUPLICATE, isOriginal = m === keep, groupTag = "Duplicate set ${gi + 1} · ${group.size} copies")
       }
@@ -1086,6 +1089,21 @@ class StorageScanner(
             else -> storage
           }
       }
+    }
+
+    /**
+     * Which copy of an exact duplicate to keep, lowest first: the camera's, then one in the user's
+     * own folders, screenshots, StorIQ's saved files, downloads, other apps, WhatsApp, and last
+     * WhatsApp's copies of what you sent (the photo is still in the chat and wherever it came from).
+     */
+    fun keepRank(origin: String): Int = when {
+      origin == "Camera" -> 0
+      origin == "Screenshot" || origin == "Screen recording" -> 2
+      origin == "Saved by StorIQ" -> 3
+      origin == "Downloads" || origin == "Bluetooth" -> 4
+      origin.startsWith("WhatsApp") -> if (origin.endsWith("(sent)")) 7 else 6
+      origin in OTHER_APP_FOLDERS.values -> 5
+      else -> 1 // the user's own folders, on any storage
     }
 
     private val SCREEN_REC_HINTS = listOf("screenrecord", "screen record", "screen_record", "screen-record", "screencast")

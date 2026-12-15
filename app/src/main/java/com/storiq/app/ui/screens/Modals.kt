@@ -184,7 +184,7 @@ fun SelectAllRow(
 
 internal val FileCategory.selectAllHint: String
   get() = when (this) {
-    FileCategory.DUPLICATE -> "Select all copies (originals are kept)"
+    FileCategory.DUPLICATE -> "Select all copies (camera copy kept)"
     FileCategory.SIMILAR -> "Select all but the sharpest shot of each set"
     else -> "Select every file in this list"
   }

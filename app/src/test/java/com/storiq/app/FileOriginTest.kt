@@ -43,4 +43,16 @@ class FileOriginTest {
     assertEquals("Phone storage", photo("Pictures/Telegramm/"))
     assertEquals("WhatsApp", photo("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/MySent/"))
   }
+
+  @Test fun duplicatesKeepTheCameraCopy() {
+    fun keep(vararg paths: String) = paths.minBy { StorageScanner.keepRank(photo(it)) }
+    assertEquals("DCIM/Camera/", keep("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/", "DCIM/Camera/"))
+    assertEquals("DCIM/Camera/", keep("Pictures/Family/", "DCIM/Camera/", "Download/"))
+    assertEquals("Pictures/Family/", keep("Pictures/Telegram/", "Pictures/Family/"))
+    // A sent copy someone backed up into DCIM is still a sent copy: the received one is kept.
+    assertEquals(
+      "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/",
+      keep("DCIM/WhatsApp/media/whatsapp images/Sent/", "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/")
+    )
+  }
 }
