@@ -452,6 +452,7 @@ private fun InfoPanel(file: FileItem) {
     (if (file.isVideo && file.durationMs > 0) "Length" to Formatters.duration(file.durationMs) else null),
     "Date" to file.date,
     "Type" to file.mimeType.ifBlank { "Unknown" },
+    (if (file.origin.isNotBlank()) "Came from" to file.origin else null),
     (if (file.storage.isNotBlank()) "Storage" to file.storage else null),
     (folder?.let { "Folder" to it }),
     (if (file.groupTag.isNotBlank()) "Why it's here" to file.groupTag else null)

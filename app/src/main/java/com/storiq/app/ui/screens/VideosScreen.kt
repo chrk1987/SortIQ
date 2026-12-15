@@ -50,7 +50,11 @@ fun VideosScreen(
   )
   var tab by remember(initialCategory) { mutableIntStateOf(tabs.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0)) }
   val activeCategory = tabs[tab].second
-  val videoFiles = files.filter { it.category == activeCategory }
+  val inTab = files.filter { it.category == activeCategory }
+  // "Came from" filter (Camera, WhatsApp, Telegram…): chips show only when the list mixes sources.
+  var originFilter by remember(activeCategory) { mutableStateOf<String?>(null) }
+  if (originFilter != null && inTab.none { it.origin == originFilter }) originFilter = null
+  val videoFiles = inTab.filter { originFilter == null || it.origin == originFilter }
   val tabCategories = tabs.map { it.second }.toSet()
   val selectedCount = files.count { it.isSelected && it.category in tabCategories }
   val selectedBytes = files.filter { it.isSelected && it.category in tabCategories }.sumOf { it.fileSizeBytes }
@@ -121,6 +125,8 @@ fun VideosScreen(
           }
         }
 
+        item { OriginChips(inTab, originFilter) { originFilter = it } }
+
         run {
           // Smart suggestion: videos that would shrink by at least a third at the current quality.
           val canShrink = optimizable.map { it.id }.toSet()
@@ -133,9 +139,12 @@ fun VideosScreen(
           if (videoFiles.isNotEmpty()) {
             item {
               SelectAllRow(
-                label = "Select every video in this list",
+                label = if (originFilter != null) "Select every $originFilter video shown" else "Select every video in this list",
                 allSelected = videoFiles.all { it.isSelected },
-                onSelectAll = { onSelectAll(activeCategory, it) }
+                onSelectAll = { on ->
+                  if (originFilter != null) videoFiles.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
+                  else onSelectAll(activeCategory, on)
+                }
               )
             }
           }
@@ -315,7 +324,7 @@ fun VideoFileCard(
         )
         Spacer(modifier = Modifier.height(1.dp))
         Text(
-          text = "${file.fileSize} • ${file.date}",
+          text = fileLine(file),
           style = MaterialTheme.typography.bodySmall,
           fontWeight = FontWeight.Bold,
           fontSize = 10.sp,

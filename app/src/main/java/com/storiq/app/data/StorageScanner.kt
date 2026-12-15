@@ -972,8 +972,12 @@ class StorageScanner(
     artist = artist,
     album = album,
     folder = path.removeSuffix(name).trimEnd('/').substringAfterLast('/'),
-    storage = volumeLabels[volume.lowercase()] ?: if (volume.isBlank() || volume == "external" || volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) "Phone" else "SD card"
+    storage = storageLabel,
+    origin = if (kind == Kind.AUDIO) "" else originOf(path, name, kind == Kind.VIDEO, storageLabel)
   )
+
+  private val RawMedia.storageLabel: String
+    get() = volumeLabels[volume.lowercase()] ?: if (volume.isBlank() || volume == "external" || volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) "Phone" else "SD card"
 
   /** Quick audio-only re-read of the media library (new, renamed or deleted songs). */
   suspend fun scanAudio(): List<FileItem> = withContext(Dispatchers.IO) {
@@ -1058,6 +1062,32 @@ class StorageScanner(
     private const val PHOTO_COMPRESS_MIN = 1_500_000L
     private const val PNG_COMPRESS_MIN = 300_000L
     private const val VIDEO_COMPRESS_MIN = 30L * 1024 * 1024
+    /**
+     * Where a photo or video came from, judged by its folder (Android keeps no other record that
+     * works for every app). [path] is the folder path (RELATIVE_PATH) or the full file path.
+     * Files moved by hand into another folder fall back to the storage they are on.
+     */
+    fun originOf(path: String, name: String, isVideo: Boolean, storage: String): String {
+      val segments = path.split('/', '\\').filter { it.isNotBlank() }
+      fun has(vararg names: String) = segments.any { seg -> names.any { seg.equals(it, ignoreCase = true) } }
+      val whatsApp = path.contains("whatsapp", ignoreCase = true)
+      return when {
+        whatsApp -> (if (path.contains("whatsapp business", ignoreCase = true)) "WhatsApp Business" else "WhatsApp") +
+          if (has("Sent")) " (sent)" else ""
+        path.contains("StorIQ", ignoreCase = true) -> "Saved by StorIQ"
+        isVideo && SCREEN_REC_HINTS.any { path.contains(it, ignoreCase = true) || name.contains(it, ignoreCase = true) } -> "Screen recording"
+        !isVideo && (path.contains("screenshot", ignoreCase = true) || name.startsWith("Screenshot", ignoreCase = true)) -> "Screenshot"
+        else -> segments.firstNotNullOfOrNull { OTHER_APP_FOLDERS[it.lowercase()] }
+          ?: when {
+            has("Bluetooth") -> "Bluetooth"
+            has("DCIM") -> "Camera"
+            has("Download", "Downloads") -> "Downloads"
+            storage.isBlank() || storage == "Phone" -> "Phone storage"
+            else -> storage
+          }
+      }
+    }
+
     private val SCREEN_REC_HINTS = listOf("screenrecord", "screen record", "screen_record", "screen-record", "screencast")
     private val INSTALLER_EXT = setOf("apk", "apks", "xapk", "apkm")
     const val INSTALLER_INSTALLED = "Installer · app already installed"

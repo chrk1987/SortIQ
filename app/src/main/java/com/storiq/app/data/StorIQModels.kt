@@ -93,6 +93,8 @@ data class FileItem(
   val storage: String = "",
   /** Name of the folder the file is in (e.g. "Music", "WhatsApp Audio"); "" when unknown. */
   val folder: String = "",
+  /** Photos & videos: where the file came from ("Camera", "WhatsApp", "Screenshot", "Telegram"…); "" when unknown. */
+  val origin: String = "",
   /** Audio only: artist and album from the media library ("" when unknown). */
   val artist: String = "",
   val album: String = ""

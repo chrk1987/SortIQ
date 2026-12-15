@@ -1,0 +1,46 @@
+package com.storiq.app
+
+import com.storiq.app.data.StorageScanner
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class FileOriginTest {
+  private fun photo(path: String, name: String = "IMG_0001.jpg", storage: String = "Phone") =
+    StorageScanner.originOf(path, name, isVideo = false, storage = storage)
+  private fun video(path: String, name: String = "VID_0001.mp4", storage: String = "Phone") =
+    StorageScanner.originOf(path, name, isVideo = true, storage = storage)
+
+  @Test fun cameraAndScreens() {
+    assertEquals("Camera", photo("DCIM/Camera/"))
+    assertEquals("Camera", video("DCIM/Camera/"))
+    assertEquals("Camera", photo("DCIM/Camera/", storage = "SD card"))
+    assertEquals("Screenshot", photo("DCIM/Screenshots/", "Screenshot_2026-01-01.png"))
+    assertEquals("Screenshot", photo("Pictures/Screenshots/"))
+    assertEquals("Screen recording", video("DCIM/Screenrecorder/"))
+    assertEquals("Screen recording", video("Movies/", "screen_record_01.mp4"))
+  }
+
+  @Test fun messagingApps() {
+    assertEquals("WhatsApp", photo("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/"))
+    assertEquals("WhatsApp (sent)", photo("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/Sent/"))
+    assertEquals("WhatsApp Business", video("Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Video/"))
+    assertEquals("Telegram", photo("Pictures/Telegram/"))
+    assertEquals("Instagram", video("Movies/Instagram/"))
+    // An app's own folder inside DCIM is that app, not the camera.
+    assertEquals("Facebook", photo("DCIM/Facebook/"))
+    // Older Android: the full file path.
+    assertEquals("WhatsApp", photo("/storage/emulated/0/WhatsApp/Media/WhatsApp Images/IMG-20230101-WA0001.jpg"))
+    assertEquals("Camera", photo("/storage/emulated/0/DCIM/Camera/IMG_0001.jpg"))
+  }
+
+  @Test fun otherPlaces() {
+    assertEquals("Downloads", photo("Download/"))
+    assertEquals("Bluetooth", photo("Download/Bluetooth/"))
+    assertEquals("Saved by StorIQ", photo("Pictures/StorIQ/"))
+    assertEquals("Phone storage", photo("Pictures/Family/"))
+    assertEquals("SD card", video("Movies/Trip/", storage = "SD card"))
+    // Folder names are matched whole: "Telegramm" or "MySent" are not apps or sent copies.
+    assertEquals("Phone storage", photo("Pictures/Telegramm/"))
+    assertEquals("WhatsApp", photo("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/MySent/"))
+  }
+}

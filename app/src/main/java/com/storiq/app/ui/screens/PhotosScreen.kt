@@ -79,8 +79,15 @@ fun PhotosScreen(
   val topicsShown = activeCategory == FileCategory.PRODUCT_PHOTO || activeCategory == FileCategory.OTHER_APPS_MEDIA ||
     (bucketActive && waBucket == com.storiq.app.data.WhatsAppBucket.PRODUCTS)
   var topicFilter by remember(activeCategory, waBucket) { mutableStateOf<String?>(null) }
-  val filteredFiles = files.filter {
-    it.category == activeCategory && (!bucketActive || it.bucket == waBucket) && (storageFilter == null || it.storage == storageFilter) &&
+  // "Came from" filter (Camera, WhatsApp, Screenshot…). Not in the WhatsApp tab: its own chips already split it.
+  val originShown = activeCategory != FileCategory.WHATSAPP_MEDIA
+  var originFilter by remember(activeCategory) { mutableStateOf<String?>(null) }
+  val inSource = files.filter {
+    it.category == activeCategory && (!bucketActive || it.bucket == waBucket) && (storageFilter == null || it.storage == storageFilter)
+  }
+  if (originFilter != null && inSource.none { it.origin == originFilter }) originFilter = null
+  val filteredFiles = inSource.filter {
+    (!originShown || originFilter == null || it.origin == originFilter) &&
       (!topicsShown || topicFilter == null || when (topicFilter) {
         SELLER_CHIP -> it.seller.isNotEmpty()
         REPEAT_CHIP -> it.repeats > 0
@@ -205,12 +212,15 @@ fun PhotosScreen(
             )
           }
         }
+        if (originShown) {
+          item { OriginChips(inSource, originFilter) { originFilter = it } }
+        }
         if (activeCategory == FileCategory.WHATSAPP_MEDIA) {
           item { WhatsAppBucketChips(files = files, selected = waBucket, sorting = waSorting, onSelect = { waBucket = it }) }
         }
         if (topicsShown) {
           item {
-            val inScope = files.filter { it.category == activeCategory && (!bucketActive || it.bucket == waBucket) && (storageFilter == null || it.storage == storageFilter) }
+            val inScope = inSource.filter { originFilter == null || it.origin == originFilter }
             TopicChips(inScope, topicFilter, keptTopics, clearedTopics, onKeep = { t, keep ->
               onKeepTopic(t, keep)
               if (keep) topicFilter = null
@@ -245,8 +255,8 @@ fun PhotosScreen(
               allSelected = allSelected,
               onSelectAll = { on ->
                 when {
-                  // One topic: tick (or untick) just the photos shown.
-                  topicsShown && topicFilter != null -> selectable.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
+                  // A topic, source or storage chip is on: tick (or untick) just the photos shown.
+                  (topicsShown && topicFilter != null) || originFilter != null || storageFilter != null -> selectable.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
                   bucketActive -> onSelectWhatsAppBucket(waBucket!!, on)
                   else -> onSelectAll(activeCategory, on)
                 }
@@ -395,7 +405,7 @@ fun PhotoFileCard(
         )
         Spacer(modifier = Modifier.height(1.dp))
         Text(
-          text = "${file.fileSize} • ${file.date}" + if (file.storage.isNotBlank() && file.storage != "Phone") " • ${file.storage}" else "",
+          text = fileLine(file),
           style = MaterialTheme.typography.bodySmall,
           fontSize = 10.sp,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -586,6 +596,33 @@ private fun TopicChips(
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.clickable { onKeep(selected, true) }.padding(horizontal = 4.dp, vertical = 4.dp)
       )
+    }
+  }
+}
+
+/** Size, date, where the file came from and (when not the phone) which storage it is on. */
+internal fun fileLine(file: FileItem): String =
+  listOfNotNull(
+    file.fileSize, file.date, file.origin.ifBlank { null },
+    file.storage.takeIf { it.isNotBlank() && it != "Phone" && it != file.origin }
+  ).joinToString(" • ")
+
+/** "Came from" chips (Camera, WhatsApp, Screenshot…), shown only when the list mixes sources. */
+@Composable
+internal fun OriginChips(files: List<FileItem>, selected: String?, onSelect: (String?) -> Unit) {
+  val byOrigin = files.filter { it.origin.isNotBlank() }.groupBy { it.origin }
+  if (byOrigin.size < 2) return
+  androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    item {
+      FilterChip(selected = selected == null, onClick = { onSelect(null) },
+        label = { Text("All sources (${files.size})", fontSize = 11.sp) }, modifier = Modifier.height(32.dp))
+    }
+    byOrigin.entries.sortedByDescending { it.value.size }.forEach { (origin, list) ->
+      item(key = origin) {
+        FilterChip(selected = selected == origin, onClick = { onSelect(if (selected == origin) null else origin) },
+          label = { Text("$origin ${list.size} · ${Formatters.size(list.sumOf { it.fileSizeBytes })}", fontSize = 11.sp) },
+          modifier = Modifier.height(32.dp))
+      }
     }
   }
 }
