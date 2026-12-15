@@ -68,7 +68,9 @@ class StorageScanner(
     val kind: Kind,
     val volume: String = "",
     val artist: String = "",
-    val album: String = ""
+    val album: String = "",
+    /** The app that saved the file, as Android recorded it (Android 10+); "" when unknown. */
+    val owner: String = ""
   ) {
     val key: String get() = uri.toString()
     val isScreenshot: Boolean
@@ -419,7 +421,7 @@ class StorageScanner(
     duplicateGroups.forEachIndexed { gi, group ->
       // Keep the copy from the best source (the camera first, WhatsApp's sent copies last), then the oldest.
       val keep = group.sortedWith(
-        compareBy<RawMedia> { keepRank(originOf(it.path, it.name, it.kind == Kind.VIDEO, it.storageLabel)) }.thenBy { it.dateMillis }
+        compareBy<RawMedia> { keepRank(it.origin, it.storageLabel) }.thenBy { it.dateMillis }
       ).first()
       group.forEach { m ->
         items += m.toItem(FileCategory.DUPLICATE, isOriginal = m === keep, groupTag = "Duplicate set ${gi + 1} · ${group.size} copies")
@@ -718,6 +720,7 @@ class StorageScanner(
         add(MediaStore.Audio.AudioColumns.ALBUM)
       }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) add(MediaStore.MediaColumns.VOLUME_NAME)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && kind != Kind.AUDIO) add(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
     }.toTypedArray()
 
     val out = ArrayList<RawMedia>()
@@ -737,6 +740,7 @@ class StorageScanner(
         val artistI = if (kind == Kind.AUDIO) c.getColumnIndex(MediaStore.Audio.AudioColumns.ARTIST) else -1
         val albumI = if (kind == Kind.AUDIO) c.getColumnIndex(MediaStore.Audio.AudioColumns.ALBUM) else -1
         val volI = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME) else -1
+        val ownerI = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) c.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME) else -1
         while (c.moveToNext()) {
           val id = c.getLong(idI)
           val modified = c.getLong(modI)
@@ -761,7 +765,8 @@ class StorageScanner(
             kind = kind,
             volume = if (volI >= 0) c.getString(volI).orEmpty() else MediaStore.VOLUME_EXTERNAL_PRIMARY,
             artist = if (artistI >= 0) c.getString(artistI).orEmpty().takeUnless { it == "<unknown>" }.orEmpty() else "",
-            album = if (albumI >= 0) c.getString(albumI).orEmpty() else ""
+            album = if (albumI >= 0) c.getString(albumI).orEmpty() else "",
+            owner = if (ownerI >= 0) c.getString(ownerI).orEmpty() else ""
           )
         }
       }
@@ -976,8 +981,22 @@ class StorageScanner(
     album = album,
     folder = path.removeSuffix(name).trimEnd('/').substringAfterLast('/'),
     storage = storageLabel,
-    origin = if (kind == Kind.AUDIO) "" else originOf(path, name, kind == Kind.VIDEO, storageLabel)
+    origin = if (kind == Kind.AUDIO) "" else origin
   )
+
+  /** Where the file came from: its folder, else the app Android says saved it. */
+  private val RawMedia.origin: String
+    get() = originOf(path, name, kind == Kind.VIDEO, storageLabel, ownerOrigin(owner) { appName(it) })
+
+  private val appNames = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+  /** An installed app's name ("" when it is gone or hidden from StorIQ). */
+  private fun appName(pkg: String): String? = appNames.getOrPut(pkg) {
+    runCatching {
+      val pm = context.packageManager
+      pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault("")
+  }.ifBlank { null }
 
   private val RawMedia.storageLabel: String
     get() = volumeLabels[volume.lowercase()] ?: if (volume.isBlank() || volume == "external" || volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) "Phone" else "SD card"
@@ -1070,7 +1089,7 @@ class StorageScanner(
      * works for every app). [path] is the folder path (RELATIVE_PATH) or the full file path.
      * Files moved by hand into another folder fall back to the storage they are on.
      */
-    fun originOf(path: String, name: String, isVideo: Boolean, storage: String): String {
+    fun originOf(path: String, name: String, isVideo: Boolean, storage: String, ownerApp: String? = null): String {
       val segments = path.split('/', '\\').filter { it.isNotBlank() }
       fun has(vararg names: String) = segments.any { seg -> names.any { seg.equals(it, ignoreCase = true) } }
       val whatsApp = path.contains("whatsapp", ignoreCase = true)
@@ -1081,6 +1100,7 @@ class StorageScanner(
         isVideo && SCREEN_REC_HINTS.any { path.contains(it, ignoreCase = true) || name.contains(it, ignoreCase = true) } -> "Screen recording"
         !isVideo && (path.contains("screenshot", ignoreCase = true) || name.startsWith("Screenshot", ignoreCase = true)) -> "Screenshot"
         else -> segments.firstNotNullOfOrNull { OTHER_APP_FOLDERS[it.lowercase()] }
+          ?: ownerApp
           ?: when {
             has("Bluetooth") -> "Bluetooth"
             has("DCIM") -> "Camera"
@@ -1096,14 +1116,40 @@ class StorageScanner(
      * own folders, screenshots, StorIQ's saved files, downloads, other apps, WhatsApp, and last
      * WhatsApp's copies of what you sent (the photo is still in the chat and wherever it came from).
      */
-    fun keepRank(origin: String): Int = when {
+    fun keepRank(origin: String, storage: String = "Phone"): Int = when {
       origin == "Camera" -> 0
+      origin == GALLERY_EDIT || origin == "Phone storage" || origin == storage || origin == "SD card" || origin == "USB drive" -> 1
       origin == "Screenshot" || origin == "Screen recording" -> 2
       origin == "Saved by StorIQ" -> 3
       origin == "Downloads" || origin == "Bluetooth" -> 4
       origin.startsWith("WhatsApp") -> if (origin.endsWith("(sent)")) 7 else 6
-      origin in OTHER_APP_FOLDERS.values -> 5
-      else -> 1 // the user's own folders, on any storage
+      else -> 5 // another app
+    }
+
+    const val GALLERY_EDIT = "Gallery (edited)"
+
+    /**
+     * What the app Android recorded as saving a file says about where it came from, or null when
+     * it says nothing: file managers, phone-clone and backup tools only copy or move files.
+     * [appName] gives an installed app's name (null when unknown).
+     */
+    fun ownerOrigin(pkg: String, appName: (String) -> String?): String? {
+      val p = pkg.lowercase()
+      // The app's own name part: com.oplus.camera, com.android.camera2, com.miui.gallery, com.coloros.gallery3d
+      // (not com.camerasideas.instashot, a video editor).
+      val last = p.substringAfterLast('.')
+      return when {
+        p.isBlank() || p == "null" || p == "android" -> null
+        p.startsWith("com.storiq.app") -> "Saved by StorIQ"
+        Regex("[a-z]*camera\\d*").matches(last) -> "Camera"
+        Regex("gallery\\d*[a-z]*").matches(last) -> GALLERY_EDIT
+        p == "com.android.providers.downloads" -> "Downloads"
+        "bluetooth" in p -> "Bluetooth"
+        p.startsWith("com.android.providers.") || p == "com.android.shell" || p == "com.android.externalstorage" ||
+          "documentsui" in p || "filemanager" in p || "fileexplorer" in p || "myfiles" in p || p == "com.google.android.apps.nbu.files" ||
+          "backup" in p || "clone" in p -> null
+        else -> appName(pkg)
+      }
     }
 
     private val SCREEN_REC_HINTS = listOf("screenrecord", "screen record", "screen_record", "screen-record", "screencast")

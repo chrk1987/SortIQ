@@ -814,7 +814,8 @@ private fun MiniPlayerContent(onOpen: () -> Unit) {
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        LedVisualizer(mode = VisualMode.SPECTRUM, playing = ui.isPlaying, compact = true, modifier = Modifier.size(width = 30.dp, height = 24.dp))
+        // The playing song's cover (a note tile when it has none).
+        AlbumArt(current, Modifier.size(36.dp), corner = 6.dp)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
           Text(current?.songTitle ?: ui.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -823,12 +824,18 @@ private fun MiniPlayerContent(onOpen: () -> Unit) {
             fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
           )
         }
+        // Six buttons share the row: slightly smaller targets leave room for the song name.
         MuteButton(muted, compact = true)
-        IconButton(onClick = { controller?.let { if (it.isPlaying) it.pause() else it.play() } }) {
-          Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (ui.isPlaying) "Pause" else "Play")
+        IconButton(onClick = { controller?.seekToPrevious() }, enabled = controller != null, modifier = Modifier.size(40.dp)) {
+          Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(22.dp))
         }
-        IconButton(onClick = { controller?.seekToNext() }, enabled = controller != null) { Icon(Icons.Default.SkipNext, contentDescription = "Next") }
-        IconButton(onClick = { AudioHub.stop() }) { Icon(Icons.Default.Close, contentDescription = "Stop and close", modifier = Modifier.size(20.dp)) }
+        IconButton(onClick = { controller?.let { if (it.isPlaying) it.pause() else it.play() } }, modifier = Modifier.size(44.dp)) {
+          Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (ui.isPlaying) "Pause" else "Play", modifier = Modifier.size(26.dp))
+        }
+        IconButton(onClick = { controller?.seekToNext() }, enabled = controller != null, modifier = Modifier.size(40.dp)) {
+          Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(22.dp))
+        }
+        IconButton(onClick = { AudioHub.stop() }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Close, contentDescription = "Stop and close", modifier = Modifier.size(18.dp)) }
       }
     }
   }

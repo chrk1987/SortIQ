@@ -55,4 +55,34 @@ class FileOriginTest {
       keep("DCIM/WhatsApp/media/whatsapp images/Sent/", "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/")
     )
   }
+
+  @Test fun theAppThatSavedIt() {
+    val names = mapOf("com.openai.chatgpt" to "ChatGPT", "com.android.chrome" to "Chrome")
+    fun owner(pkg: String) = StorageScanner.ownerOrigin(pkg) { names[it] }
+    assertEquals("Camera", owner("com.oplus.camera"))
+    assertEquals("Camera", owner("com.android.camera2"))
+    assertEquals("Camera", owner("com.google.android.GoogleCamera"))
+    assertEquals(StorageScanner.GALLERY_EDIT, owner("com.coloros.gallery3d"))
+    assertEquals(StorageScanner.GALLERY_EDIT, owner("com.miui.gallery"))
+    assertEquals("Downloads", owner("com.android.providers.downloads"))
+    assertEquals("ChatGPT", owner("com.openai.chatgpt"))
+    // A video editor whose name starts with "camera" is not the camera; unknown apps say nothing.
+    assertEquals(null, owner("com.camerasideas.instashot"))
+    // File managers, backups and the system only copy or move files.
+    assertEquals(null, owner("com.google.android.apps.nbu.files"))
+    assertEquals(null, owner("com.coloros.filemanager"))
+    assertEquals(null, owner("com.coloros.backuprestore"))
+    assertEquals(null, owner("com.android.shell"))
+    assertEquals(null, owner(""))
+    // The folder still wins when it names the source; the app fills in when it doesn't.
+    val chatGpt = owner("com.openai.chatgpt")
+    assertEquals("ChatGPT", StorageScanner.originOf("Pictures/", "a.png", false, "Phone", chatGpt))
+    assertEquals("WhatsApp", StorageScanner.originOf("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/", "a.jpg", false, "Phone", chatGpt))
+    assertEquals("Chrome", StorageScanner.originOf("Download/", "a.jpg", false, "Phone", owner("com.android.chrome")))
+    assertEquals("Camera", StorageScanner.originOf("DCIM/Pics/", "a.jpg", false, "Phone", null))
+    // Duplicates: an app's copy ranks below your own folders, the gallery's edit with them.
+    assertEquals(5, StorageScanner.keepRank("ChatGPT"))
+    assertEquals(1, StorageScanner.keepRank(StorageScanner.GALLERY_EDIT))
+    assertEquals(1, StorageScanner.keepRank("SanDisk", storage = "SanDisk"))
+  }
 }
