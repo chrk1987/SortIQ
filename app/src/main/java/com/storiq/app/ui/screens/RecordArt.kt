@@ -5,7 +5,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,8 +26,9 @@ import kotlinx.coroutines.isActive
  */
 @Composable
 fun RecordArt(modifier: Modifier, playing: Boolean = false, tonearm: Boolean = false) {
-  val label = MaterialTheme.colorScheme.primary
-  val labelDark = MaterialTheme.colorScheme.tertiary
+  // Fixed orange and amber, so the label reads the same in dark mode (where the theme's colours go grey).
+  val label = Color(0xFFE65100)
+  val labelDark = Color(0xFFFFB300)
   val turn = remember { Animatable(0f) }
   LaunchedEffect(playing) {
     // One turn every 1.8 s, carrying on from wherever the record stopped.
