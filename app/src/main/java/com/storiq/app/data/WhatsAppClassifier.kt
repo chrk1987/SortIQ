@@ -18,7 +18,14 @@ import java.util.concurrent.TimeUnit
  */
 class WhatsAppClassifier {
 
-  data class Features(val faceCount: Int, val textChars: Int, val labels: String)
+  /**
+   * [clues]: comma-separated [PhotoTopics.Clue] tags from the text and any QR code; [seller]: the
+   * first mobile number in the text. Both "" / null for photos with people (not read).
+   */
+  data class Features(val faceCount: Int, val textChars: Int, val labels: String, val clues: String = "", val seller: String? = null)
+
+  /** Text-side signals only, for photos analysed before clues were kept. */
+  data class TextFeatures(val textChars: Int, val clues: String, val seller: String?)
 
   private val faces = FaceDetection.getClient(
     FaceDetectorOptions.Builder()
@@ -30,6 +37,23 @@ class WhatsAppClassifier {
     ImageLabelerOptions.Builder().setConfidenceThreshold(0.6f).build()
   )
   private val ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+  private val qr = com.google.mlkit.vision.barcode.BarcodeScanning.getClient(
+    com.google.mlkit.vision.barcode.BarcodeScannerOptions.Builder()
+      .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
+      .build()
+  )
+
+  /** The text and QR side: character count, clue tags, seller number. */
+  fun readText(bitmap: Bitmap): TextFeatures? = runCatching {
+    readText(InputImage.fromBitmap(bitmap, 0))
+  }.onFailure { Log.w(TAG, "ML Kit text failed: ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
+
+  private fun readText(image: InputImage): TextFeatures {
+    val text = Tasks.await(ocr.process(image), TIMEOUT_S, TimeUnit.SECONDS).text
+    // A missing QR model shouldn't lose the rest.
+    val codes = runCatching { Tasks.await(qr.process(image), TIMEOUT_S, TimeUnit.SECONDS).mapNotNull { it.rawValue } }.getOrDefault(emptyList())
+    return TextFeatures(text.count { it.isLetterOrDigit() }, PhotoTopics.clues(text, codes).joinToString(","), PhotoTopics.seller(text))
+  }
 
   /**
    * Faces first: a photo with people is personal, so text and labels are skipped for it.
@@ -44,13 +68,12 @@ class WhatsAppClassifier {
       .sortedByDescending { it.confidence }
       .take(6)
       .joinToString(",") { "${it.text}:${"%.2f".format(java.util.Locale.US, it.confidence)}" }
-    val text = Tasks.await(ocr.process(image), TIMEOUT_S, TimeUnit.SECONDS)
-    val chars = text.text.count { it.isLetterOrDigit() }
-    Features(0, chars, labels)
+    val t = readText(image)
+    Features(0, t.textChars, labels, t.clues, t.seller)
   }.onFailure { Log.w(TAG, "ML Kit unavailable or failed: ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
 
   fun close() {
-    runCatching { faces.close(); labeler.close(); ocr.close() }
+    runCatching { faces.close(); labeler.close(); ocr.close(); qr.close() }
   }
 
   companion object {

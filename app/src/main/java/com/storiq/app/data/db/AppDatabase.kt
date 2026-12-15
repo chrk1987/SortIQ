@@ -43,7 +43,11 @@ data class AnalysisCacheEntity(
   /** Sharpness of the sharpest part of the photo (in-focus subject with a blurred background). */
   val focusSharpness: Double? = null,
   /** Share of bright pixels (lights in a night photo), 0..1. */
-  val highlightShare: Double? = null
+  val highlightShare: Double? = null,
+  /** Clue tags from the photo's text / QR code (PhotoTopics.Clue), "" = none; null = not read yet. */
+  val textClues: String? = null,
+  /** First mobile number in the photo's text (catalogue seller), digits only. */
+  val seller: String? = null
 )
 
 @Dao
@@ -66,6 +70,10 @@ interface AnalysisCacheDao {
   @Upsert
   suspend fun upsertAll(entries: List<AnalysisCacheEntity>)
 
+  /** Forget text clues (the rules changed), so they're read again; faces and labels stay. */
+  @Query("UPDATE analysis_cache SET textClues = NULL, seller = NULL")
+  suspend fun resetClues()
+
   @Query("DELETE FROM analysis_cache WHERE uri IN (:uris)")
   suspend fun deleteByUris(uris: List<String>)
 
@@ -75,7 +83,7 @@ interface AnalysisCacheDao {
 
 @Database(
   entities = [CleanupHistoryEntity::class, AnalysisCacheEntity::class],
-  version = 4,
+  version = 5,
   exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -101,6 +109,14 @@ abstract class AppDatabase : RoomDatabase() {
       }
     }
 
+    /** v5: text clues and seller number, for forwards by topic. */
+    val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN textClues TEXT")
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN seller TEXT")
+      }
+    }
+
     val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
       override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE analysis_cache ADD COLUMN brightness REAL")
@@ -109,7 +125,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     fun build(context: Context): AppDatabase =
       Room.databaseBuilder(context, AppDatabase::class.java, "storiq.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
   }

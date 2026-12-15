@@ -257,6 +257,37 @@ class StorageScanner(
       if (run.size >= BATCH_MIN) run.forEach { batchKeys += it.key }
     }
 
+    // Catalogue sellers: the same mobile number printed on several forwarded images.
+    // Only forwarded pictures count: a number in chat screenshots, bills or payment receipts is a
+    // person or a shop you paid, not a catalogue.
+    val sellerCounts = (cache.values.asSequence() + updates.values.asSequence())
+      .filter { e ->
+        val l = e.labels.orEmpty()
+        (e.faceCount ?: 1) == 0 && !WhatsAppClassifier.isScreenshot(l) && !WhatsAppClassifier.isDocument(l) &&
+          PhotoTopics.Clue.PAYMENT !in PhotoTopics.parseClues(e.textClues)
+      }
+      .mapNotNull { it.seller?.takeIf { s -> s.isNotBlank() } }.groupingBy { it }.eachCount()
+
+    /** What a photo without people is about (null: not a recognised forward). */
+    fun forwardOf(m: RawMedia): Forward? {
+      val e = entryFor(m)
+      if ((e.faceCount ?: return null) > 0) return null
+      val clues = PhotoTopics.parseClues(e.textClues)
+      val seller = e.seller?.takeIf { (sellerCounts[it] ?: 0) >= SELLER_MIN }
+      val picture = !PhotoTopics.looksLikeCameraPhoto(m.name, m.width, m.height)
+      val topic = PhotoTopics.topicFor(e.labels.orEmpty(), clues, picture) ?: if (seller != null) PhotoTopics.Topic.SALE else return null
+      return Forward(topic, clues, seller)
+    }
+
+    /** Documents, payment QR codes and close-ups of hands or skin stay out, unless plainly an advert. */
+    fun keepAsPersonal(m: RawMedia, labels: String, fwd: Forward?): Boolean {
+      val clues = PhotoTopics.parseClues(entryFor(m).textClues)
+      if (PhotoTopics.Clue.QR_UPI in clues || PhotoTopics.Clue.PAYMENT in clues) return true
+      if (WhatsAppClassifier.isDocument(labels) && !(fwd?.isBrochure ?: false)) return true
+      if (WhatsAppClassifier.isPersonal(labels) && !PhotoTopics.isWornForSale(fwd?.topic, fwd?.clues.orEmpty(), fwd?.seller != null)) return true
+      return false
+    }
+
     /** One bucket per file. A detected face keeps the file out of every bucket except "Sent copies". */
     fun bucketFor(m: RawMedia): Pair<WhatsAppBucket, String>? {
       if (m.isWaSent) return WhatsAppBucket.SENT_COPY to when {
@@ -270,13 +301,12 @@ class StorageScanner(
       if (faces > 0) return null
       if (m.kind == Kind.IMAGE) {
         val labels = e.labels.orEmpty()
-        // Documents (bills, certificates, IDs) are kept out of every bucket, like photos of people.
-        if (WhatsAppClassifier.isDocument(labels) || WhatsAppClassifier.isPersonal(labels)) return null
+        val fwd = forwardOf(m)
+        // Documents (bills, certificates, IDs), payment QR codes and personal close-ups are kept out
+        // of every bucket, like photos of people, unless they're plainly an advert.
+        if (keepAsPersonal(m, labels, fwd)) return null
         if (WhatsAppClassifier.isScreenshot(labels)) return WhatsAppBucket.SCREENSHOTS to "Screenshot someone sent you"
-        if (WhatsAppClassifier.isProduct(labels)) {
-          val names = labels.split(',').map { it.substringBefore(':') }.filter { it.isNotBlank() }.take(2)
-          return WhatsAppBucket.PRODUCTS to "Looks like: ${names.joinToString(", ")}"
-        }
+        if (fwd != null) return WhatsAppBucket.PRODUCTS to fwd.tag
         if (WhatsAppClassifier.isTextHeavy(e.textChars ?: 0)) return WhatsAppBucket.WISHES_MEMES to "Mostly text: wish, quote or meme"
         if (m.key in batchKeys) return WhatsAppBucket.BATCH to "Received with many others at once"
       }
@@ -295,16 +325,16 @@ class StorageScanner(
       val faces = e.faceCount ?: return null
       if (faces > 0) return null
       val labels = e.labels.orEmpty()
-      if (WhatsAppClassifier.isPersonal(labels)) return null
       val text = e.textChars ?: 0
-      if (WhatsAppClassifier.isDocument(labels) || (m.isCamera && text >= DOC_TEXT_CHARS))
+      val fwd = if (m.isCamera) null else forwardOf(m)
+      if (WhatsAppClassifier.isPersonal(labels) && !PhotoTopics.isWornForSale(fwd?.topic, fwd?.clues.orEmpty(), fwd?.seller != null)) return null
+      val clues = PhotoTopics.parseClues(e.textClues)
+      if (PhotoTopics.Clue.QR_UPI in clues || PhotoTopics.Clue.PAYMENT in clues) return null
+      if ((WhatsAppClassifier.isDocument(labels) && !(fwd?.isBrochure ?: false)) || (m.isCamera && text >= DOC_TEXT_CHARS))
         return FileCategory.DOCUMENT_PHOTO to "Photo of a document: bill, receipt, ID or note"
       if (m.isCamera) return null
       if (WhatsAppClassifier.isScreenshot(labels)) return FileCategory.SCREENSHOT to DETECTED_SCREENSHOT_TAG
-      if (WhatsAppClassifier.isProduct(labels)) {
-        val names = labels.split(',').map { it.substringBefore(':') }.filter { it.isNotBlank() }.take(2)
-        return FileCategory.PRODUCT_PHOTO to "Looks like: ${names.joinToString(", ")}"
-      }
+      if (fwd != null) return FileCategory.PRODUCT_PHOTO to fwd.tag
       if (WhatsAppClassifier.isTextHeavy(text)) return FileCategory.MEME_TEXT to "Mostly text: meme, quote or wish"
       return null
     }
@@ -336,7 +366,8 @@ class StorageScanner(
         // Messaging apps recompress media, so quality checks would flag them unfairly.
         m.isWhatsApp -> {
           val b = bucketFor(m)
-          items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = b?.second ?: "WhatsApp image", bucket = b?.first)
+          val fwd = if (b?.first == WhatsAppBucket.PRODUCTS) forwardOf(m) else null
+          items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = b?.second ?: "WhatsApp image", bucket = b?.first, forward = fwd)
         }
         m.otherApp != null -> items += m.toItem(FileCategory.OTHER_APPS_MEDIA, groupTag = "${m.otherApp} image")
         bright != null && bright < DARK_THRESHOLD && lit < NIGHT_LIGHTS_SHARE ->
@@ -347,7 +378,7 @@ class StorageScanner(
           val confidence = (0.5 + 0.5 * (1.0 - focus / FOCUS_THRESHOLD)).toFloat().coerceIn(0.5f, 0.99f)
           items += m.toItem(FileCategory.BLURRY, confidence = confidence, groupTag = "Low sharpness")
         }
-        type != null -> items += m.toItem(type.first, groupTag = type.second)
+        type != null -> items += m.toItem(type.first, groupTag = type.second, forward = if (type.first == FileCategory.PRODUCT_PHOTO) forwardOf(m) else null)
         m.isLowRes && !m.isStorIQOutput ->
           items += m.toItem(FileCategory.LOW_RES, groupTag = "Under 0.3 MP · ${m.width}×${m.height}")
       }
@@ -428,6 +459,12 @@ class StorageScanner(
   suspend fun mlPendingCount(): Int = withContext(Dispatchers.IO) { mlPending().size }
 
   private suspend fun mlPending(): List<RawMedia> {
+    // Clue rules changed since these photos were read: read their text again.
+    val prefs = context.getSharedPreferences("storiq_ml", Context.MODE_PRIVATE)
+    if (prefs.getInt("clues_version", 1) != PhotoTopics.CLUES_VERSION) {
+      cacheDao.resetClues()
+      prefs.edit().putInt("clues_version", PhotoTopics.CLUES_VERSION).apply()
+    }
     val cache = cacheDao.all().associateBy { it.uri }
     return (queryMedia(Kind.IMAGE) + queryMedia(Kind.VIDEO)).filter {
       val wanted = when (it.kind) {
@@ -436,7 +473,9 @@ class StorageScanner(
         Kind.VIDEO -> it.isWhatsApp && !it.isWaSent && it.durationMs in 1..WA_SHORT_VIDEO_MS
         Kind.AUDIO -> false
       }
-      wanted && cache[it.key]?.takeIf { c -> c.sizeBytes == it.size && c.dateModified == it.dateModified }?.faceCount == null
+      val c = cache[it.key]?.takeIf { c -> c.sizeBytes == it.size && c.dateModified == it.dateModified }
+      // Not analysed yet; or a forward-able photo analysed before its text clues were kept.
+      wanted && (c?.faceCount == null || (it.kind == Kind.IMAGE && !it.isCamera && c.faceCount == 0 && c.textClues == null))
     }.sortedWith(compareByDescending<RawMedia> { it.isWhatsApp }.thenByDescending { it.dateMillis }) // WhatsApp first, newest first
   }
 
@@ -460,10 +499,18 @@ class StorageScanner(
           val bmp = ImageAnalyzer.loadThumbnail(resolver, m.uri, WhatsAppClassifier.ML_EDGE)
           if (bmp != null) {
             try {
-              classifier.analyse(bmp)?.let { f ->
-                val base = cache[m.key]?.takeIf { it.sizeBytes == m.size && it.dateModified == m.dateModified }
-                  ?: AnalysisCacheEntity(m.key, m.size, m.dateModified)
-                batch[m.key] = base.copy(faceCount = f.faceCount, textChars = f.textChars, labels = f.labels)
+              val base = cache[m.key]?.takeIf { it.sizeBytes == m.size && it.dateModified == m.dateModified }
+                ?: AnalysisCacheEntity(m.key, m.size, m.dateModified)
+              if (base.faceCount == 0) {
+                // Seen before: only the text and QR side is new.
+                classifier.readText(bmp)?.let { t ->
+                  batch[m.key] = base.copy(textChars = t.textChars, textClues = t.clues, seller = t.seller)
+                }
+              } else classifier.analyse(bmp)?.let { f ->
+                batch[m.key] = base.copy(
+                  faceCount = f.faceCount, textChars = f.textChars, labels = f.labels,
+                  textClues = if (f.faceCount > 0) null else f.clues, seller = f.seller
+                )
               }
             } finally {
               bmp.recycle()
@@ -749,7 +796,8 @@ class StorageScanner(
     isOriginal: Boolean = false,
     groupTag: String = "",
     confidence: Float = 1f,
-    bucket: WhatsAppBucket? = null
+    bucket: WhatsAppBucket? = null,
+    forward: Forward? = null
   ) = FileItem(
     id = key,
     title = name,
@@ -770,6 +818,8 @@ class StorageScanner(
     height = height,
     durationMs = durationMs,
     bucket = bucket,
+    topic = forward?.topic?.label.orEmpty(),
+    seller = forward?.seller.orEmpty(),
     artist = artist,
     album = album,
     folder = path.removeSuffix(name).trimEnd('/').substringAfterLast('/'),
@@ -826,6 +876,8 @@ class StorageScanner(
     private const val SENT_MATCH_HAMMING = 4
     private const val BATCH_GAP_MS = 90_000L
     private const val BATCH_MIN = 8
+    /** The same mobile number on this many forwarded images makes them a seller's catalogue. */
+    private const val SELLER_MIN = 4
     private const val DAY_MS = 86_400_000L
     private const val YEAR_MS = 365L * DAY_MS
     private const val LOW_RES_PIXELS = 300_000L // ≈ 640×480
@@ -887,3 +939,10 @@ class StorageScanner(
 }
 
 enum class MediaAccess { NONE, PARTIAL, FULL }
+
+/** A forward recognised by [PhotoTopics]: its topic, its clue tags and (for a catalogue) the seller's number. */
+internal data class Forward(val topic: PhotoTopics.Topic, val clues: Set<String>, val seller: String?) {
+  /** A paper-like picture that is still a forward: a property brochure or a seller's catalogue page (not a bill). */
+  val isBrochure: Boolean get() = (topic == PhotoTopics.Topic.PROPERTY && PhotoTopics.Clue.PROPERTY in clues) || seller != null
+  val tag: String get() = topic.label + (seller?.let { " · seller ${PhotoTopics.maskPhone(it)}" } ?: "")
+}

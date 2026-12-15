@@ -107,6 +107,7 @@ dependencies {
   implementation(libs.mlkit.text)
   implementation(libs.mlkit.labeling)
   implementation(libs.mlkit.faces)
+  implementation(libs.mlkit.barcode)
   implementation(libs.play.services.auth)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)

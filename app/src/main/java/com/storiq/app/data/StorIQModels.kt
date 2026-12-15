@@ -83,6 +83,10 @@ data class FileItem(
   val remoteThumbnail: String? = null,
   /** For WhatsApp media: which junk bucket it falls in (null = ordinary / personal media). */
   val bucket: WhatsAppBucket? = null,
+  /** Forwards: the topic StorIQ recognised ("Jewellery", "Property"…), "" when none. */
+  val topic: String = "",
+  /** Forwards from a seller's catalogue: the seller's mobile number, "" when none. */
+  val seller: String = "",
   /** Where the file lives: "Phone", "SD card" or "USB drive" (empty for Drive / unknown). */
   val storage: String = "",
   /** Name of the folder the file is in (e.g. "Music", "WhatsApp Audio"); "" when unknown. */
@@ -103,7 +107,7 @@ enum class WhatsAppBucket(val title: String, val hint: String) {
   SENT_COPY("Sent copies", "Photos & videos you sent. Copies of camera photos are marked; the original stays in your gallery."),
   SCREENSHOTS("Shared screenshots", "Screenshots and web pages people sent you: chats, posts, payment screens, news."),
   WISHES_MEMES("Wishes & memes", "Good morning wishes, quotes, memes and other text-heavy forwards."),
-  PRODUCTS("Product forwards", "Jewellery, clothes, bikes, cars, gadgets and other catalogue photos without people."),
+  PRODUCTS("Forwards by topic", "Jewellery, sarees, cars and bikes, property, food, devotional pictures, sale ads and links, without people."),
   BATCH("Batch forwards", "Many images received within a minute or two, typical of forwarded catalogues."),
   STICKERS_GIFS("Stickers & GIFs", "WhatsApp stickers and animated GIFs."),
   SHORT_VIDEOS("Forwarded clips", "Short received videos (under a minute) without people in them."),

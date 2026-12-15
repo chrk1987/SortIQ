@@ -419,8 +419,8 @@ fun HomeScreen(
 
           if (shows(listOf(FileCategory.PRODUCT_PHOTO))) {
             CategoryCard(
-              title = "Shopping & Product Images",
-              subtitle = "${catFiles(FileCategory.PRODUCT_PHOTO).size} jewellery, clothes, vehicles & gadgets$sortingNote",
+              title = "Forwards by Topic",
+              subtitle = "${catFiles(FileCategory.PRODUCT_PHOTO).size} jewellery, sarees, cars, property, sale ads & links$sortingNote",
               sizeText = catSize(FileCategory.PRODUCT_PHOTO),
               icon = Icons.Default.ShoppingBag,
               accentColor = categoryAccent(),

@@ -52,7 +52,7 @@ fun PhotosScreen(
     "Low-res" to FileCategory.LOW_RES,
     "Documents" to FileCategory.DOCUMENT_PHOTO,
     "Memes" to FileCategory.MEME_TEXT,
-    "Products" to FileCategory.PRODUCT_PHOTO,
+    "Forwards" to FileCategory.PRODUCT_PHOTO,
     "WhatsApp" to FileCategory.WHATSAPP_MEDIA,
     "Other apps" to FileCategory.OTHER_APPS_MEDIA,
     "Downloads" to FileCategory.DOWNLOADS_CACHE,
@@ -71,8 +71,12 @@ fun PhotosScreen(
   val storages = files.map { it.storage }.filter { it.isNotBlank() }.distinct().sorted()
   var storageFilter by remember { mutableStateOf<String?>(null) }
   if (storageFilter != null && storageFilter !in storages) storageFilter = null
+  // Forwards (and WhatsApp's forwards bucket): chips narrow the list to one topic or to sellers' catalogues.
+  val topicsShown = activeCategory == FileCategory.PRODUCT_PHOTO || (bucketActive && waBucket == com.storiq.app.data.WhatsAppBucket.PRODUCTS)
+  var topicFilter by remember(activeCategory, waBucket) { mutableStateOf<String?>(null) }
   val filteredFiles = files.filter {
-    it.category == activeCategory && (!bucketActive || it.bucket == waBucket) && (storageFilter == null || it.storage == storageFilter)
+    it.category == activeCategory && (!bucketActive || it.bucket == waBucket) && (storageFilter == null || it.storage == storageFilter) &&
+      (!topicsShown || topicFilter == null || (if (topicFilter == SELLER_CHIP) it.seller.isNotEmpty() else it.topic == topicFilter))
   }
   val selectedCount = files.count { it.isSelected }
   val selectedBytes = files.filter { it.isSelected }.sumOf { it.fileSizeBytes }
@@ -188,6 +192,12 @@ fun PhotosScreen(
         if (activeCategory == FileCategory.WHATSAPP_MEDIA) {
           item { WhatsAppBucketChips(files = files, selected = waBucket, sorting = waSorting, onSelect = { waBucket = it }) }
         }
+        if (topicsShown) {
+          item {
+            val inScope = files.filter { it.category == activeCategory && (!bucketActive || it.bucket == waBucket) && (storageFilter == null || it.storage == storageFilter) }
+            TopicChips(inScope, topicFilter) { topicFilter = it }
+          }
+        }
         if (filteredFiles.isEmpty()) {
           item {
             Box(
@@ -214,7 +224,14 @@ fun PhotosScreen(
             SelectAllRow(
               label = if (bucketActive) waBucket!!.hint else activeCategory.selectAllHint,
               allSelected = allSelected,
-              onSelectAll = { if (bucketActive) onSelectWhatsAppBucket(waBucket!!, it) else onSelectAll(activeCategory, it) }
+              onSelectAll = { on ->
+                when {
+                  // One topic: tick (or untick) just the photos shown.
+                  topicsShown && topicFilter != null -> selectable.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
+                  bucketActive -> onSelectWhatsAppBucket(waBucket!!, on)
+                  else -> onSelectAll(activeCategory, on)
+                }
+              }
             )
           }
 
@@ -473,6 +490,40 @@ fun FileThumbnail(file: FileItem, modifier: Modifier = Modifier) {
 
 /** "All" + one chip per non-empty WhatsApp junk bucket, with counts and sizes. */
 @OptIn(ExperimentalMaterial3Api::class)
+private const val SELLER_CHIP = "\u0000seller"
+
+/** Topic chips for forwards: All · Jewellery · Sarees & clothes · … · From one seller, with counts and sizes. */
+@Composable
+private fun TopicChips(files: List<FileItem>, selected: String?, onSelect: (String?) -> Unit) {
+  val byTopic = files.filter { it.topic.isNotEmpty() }.groupBy { it.topic }
+  val order = com.storiq.app.data.PhotoTopics.Topic.entries.map { it.label }
+  val sellers = files.filter { it.seller.isNotEmpty() }
+  if (byTopic.isEmpty() && sellers.isEmpty()) return
+  Row(
+    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    horizontalArrangement = Arrangement.spacedBy(6.dp)
+  ) {
+    FilterChip(selected = selected == null, onClick = { onSelect(null) }, label = { Text("All (${files.size})", fontSize = 11.sp) }, modifier = Modifier.height(32.dp))
+    order.filter { it in byTopic }.forEach { t ->
+      val list = byTopic.getValue(t)
+      FilterChip(
+        selected = selected == t, onClick = { onSelect(t) },
+        label = { Text("$t ${list.size} · ${com.storiq.app.data.Formatters.size(list.sumOf { it.fileSizeBytes })}", fontSize = 11.sp) },
+        modifier = Modifier.height(32.dp)
+      )
+    }
+    if (sellers.isNotEmpty()) {
+      val n = sellers.map { it.seller }.distinct().size
+      FilterChip(
+        selected = selected == SELLER_CHIP, onClick = { onSelect(SELLER_CHIP) },
+        label = { Text("Sellers' catalogues ${sellers.size}" + if (n > 1) " · $n sellers" else "", fontSize = 11.sp) },
+        leadingIcon = { Icon(Icons.Default.Storefront, null, Modifier.size(15.dp)) },
+        modifier = Modifier.height(32.dp)
+      )
+    }
+  }
+}
+
 @Composable
 private fun WhatsAppBucketChips(
   files: List<FileItem>,
