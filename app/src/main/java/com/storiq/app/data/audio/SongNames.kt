@@ -84,6 +84,58 @@ object SongNames {
     return t
   }
 
+  // ------------------------------------------------------------ display format
+
+  /** Short forms in song tags → the name the singer is known by (letters-only keys). */
+  val ARTIST_ALIASES = mapOf(
+    "spb" to "S. P. Balasubrahmanyam", "balu" to "S. P. Balasubrahmanyam", "spbalu" to "S. P. Balasubrahmanyam",
+    "spbalasubramanyam" to "S. P. Balasubrahmanyam", "spbalasubrahmanyam" to "S. P. Balasubrahmanyam",
+    "spbalasubramaniam" to "S. P. Balasubrahmanyam",
+    "chitra" to "K. S. Chithra", "kschitra" to "K. S. Chithra", "kschithra" to "K. S. Chithra",
+    "kk" to "KK", "arrahman" to "A. R. Rahman", "dsp" to "Devi Sri Prasad", "mmkeeravani" to "M. M. Keeravani",
+    "keeravani" to "M. M. Keeravani", "sidsriram" to "Sid Sriram"
+  )
+
+  /** Letters and digits only, lower case: "K.K" = "KK" = "Kk", "Aadhi(2002)" = "Aadhi (2002)". */
+  fun nameKey(name: String) = name.lowercase().filter { it.isLetterOrDigit() }
+
+  private val glued = Regex("""(?<=[\p{L}\p{N}])\(""")
+  private val yearTail = Regex("""\s*[-_ ]\s*((?:19|20)\d{2})$""")
+  private val word = Regex("""\p{L}[\p{L}'’]*""")
+
+  /**
+   * A name in the usual format: one space before brackets ("Aadhi(2002)" → "Aadhi (2002)"),
+   * words with a capital first letter when the name is all small or ALL CAPS ("animal" → "Animal",
+   * "VEERA" → "Veera"; short forms like "DC", "KK" or "DRGM" stay). Names already written in mixed
+   * case ("WhatsApp Audio", "iPhone") are kept. [years]: a year at the end goes in brackets
+   * ("animal-2023" → "Animal (2023)"), for films and folders.
+   */
+  fun tidy(name: String, years: Boolean = false): String {
+    var t = name.replace('_', ' ').replace(spaces, " ").trim()
+    if (t.isEmpty()) return t
+    if (years && !t.endsWith(")")) t = t.replace(yearTail, " ($1)")
+    t = t.replace(glued, " (").replace(spaces, " ")
+    val letters = t.filter { it.isLetter() && it.lowercaseChar() != it.uppercaseChar() }
+    val allSmall = letters.isNotEmpty() && letters.none { it.isUpperCase() }
+    val allCaps = letters.length > 3 && letters.none { it.isLowerCase() }
+    if (allSmall || allCaps) t = word.replace(t) { m ->
+      val w = m.value
+      // Short forms stay: three letters or fewer ("DC", "SPB"), or no vowel at all ("DRGM").
+      if (allCaps && (w.length <= 3 || w.none { it.lowercaseChar() in "aeiou" })) w else w.lowercase().replaceFirstChar { it.uppercase() }
+    }
+    return t
+  }
+
+  /** Singers in the usual format: known short forms in full, each name tidied, the same singer once. */
+  fun tidyArtist(artist: String): String {
+    if (artist.isBlank()) return artist
+    val seen = HashSet<String>()
+    return artist.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+      .map { ARTIST_ALIASES[nameKey(it)] ?: tidy(it) }
+      .filter { seen.add(nameKey(it)) }
+      .joinToString(", ")
+  }
+
   /** Whether the file name itself carries junk that [rename] would remove. */
   fun needsCleaning(file: FileItem): Boolean {
     val base = file.title.substringBeforeLast('.', file.title)
@@ -154,10 +206,10 @@ object SongNames {
 }
 
 /** Song title for display: the user's own, else the file name without website tags and track numbers. */
-val FileItem.songTitle: String get() = SongTags.of(id)?.title?.takeIf { it.isNotBlank() } ?: SongNames.clean(title)
+val FileItem.songTitle: String get() = SongTags.of(id)?.title?.takeIf { it.isNotBlank() } ?: SongNames.tidy(SongNames.clean(title))
 
 /** Artist for display: the user's own, else the tag without website names. */
-val FileItem.songArtist: String get() = SongTags.of(id)?.artist ?: SongNames.cleanArtist(artist)
+val FileItem.songArtist: String get() = SongTags.of(id)?.artist ?: SongNames.tidyArtist(SongNames.cleanArtist(artist))
 
 /** Album (film) for display: the user's own, else the tag without website names ("" when unknown). */
-val FileItem.songAlbum: String get() = SongTags.of(id)?.album ?: SongNames.cleanAlbum(album, folder)
+val FileItem.songAlbum: String get() = SongTags.of(id)?.album ?: SongNames.tidy(SongNames.cleanAlbum(album, folder), years = true)

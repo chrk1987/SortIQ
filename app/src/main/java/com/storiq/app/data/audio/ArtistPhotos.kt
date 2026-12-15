@@ -43,14 +43,6 @@ object ArtistPhotos {
   fun enabled(context: Context) = init(context).getBoolean("on", false)
   fun setEnabled(context: Context, on: Boolean) { init(context).edit().putBoolean("on", on).apply(); _changes.value++ }
 
-  // Short forms in song tags → the name the singer is listed under.
-  private val aliases = mapOf(
-    "spb" to "S. P. Balasubrahmanyam", "balu" to "S. P. Balasubrahmanyam", "spbalu" to "S. P. Balasubrahmanyam", "spbalasubramanyam" to "S. P. Balasubrahmanyam",
-    "spbalasubrahmanyam" to "S. P. Balasubrahmanyam", "spbalasubramaniam" to "S. P. Balasubrahmanyam",
-    "chitra" to "K. S. Chithra", "kschitra" to "K. S. Chithra", "kschithra" to "K. S. Chithra",
-    "kk" to "KK", "arrahman" to "A. R. Rahman", "dsp" to "Devi Sri Prasad", "mmkeeravani" to "M. M. Keeravani",
-    "keeravani" to "M. M. Keeravani", "sidsriram" to "Sid Sriram"
-  )
   private val split = Regex("""\s*(?:,|&|/|;|\+|\s(?:feat\.?|ft\.?|featuring|and|with)\s)\s*""", RegexOption.IGNORE_CASE)
 
   /** Letters only, for comparing names ("S.P. Balasubrahmanyam" = "S. P. Balasubrahmanyam"). */
@@ -60,7 +52,7 @@ object ArtistPhotos {
   fun mainArtist(group: String): String {
     val first = group.split(split).map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
     if (first.isEmpty() || first.equals("Unknown artist", true)) return ""
-    return aliases[key(first)] ?: first
+    return SongNames.ARTIST_ALIASES[SongNames.nameKey(first)] ?: first
   }
 
   private fun dir(context: Context) = File(context.filesDir, "artists").apply { mkdirs() }

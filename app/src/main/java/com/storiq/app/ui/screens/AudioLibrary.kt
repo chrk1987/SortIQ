@@ -62,7 +62,7 @@ enum class LibraryView(val label: String, val icon: ImageVector, val key: ((File
   SONGS("Songs", Icons.Default.MusicNote),
   ALBUMS("Albums", Icons.Default.Album, { it.songAlbum.ifBlank { "Unknown album" } }),
   ARTISTS("Artists", Icons.Default.Person, { it.songArtist.ifBlank { "Unknown artist" } }),
-  FOLDERS("Folders", Icons.Default.Folder, { it.folder.ifBlank { "Other" } }),
+  FOLDERS("Folders", Icons.Default.Folder, { SongNames.tidy(it.folder, years = true).ifBlank { "Other" } }),
   FAVOURITES("Favourites", Icons.Default.Favorite),
   RECENT("Recently played", Icons.Default.History),
   MOST("Most played", Icons.Default.Whatshot),
@@ -121,9 +121,16 @@ fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): Audi
     }
     LibraryView.ALBUMS, LibraryView.ARTISTS, LibraryView.FOLDERS -> {
       val key = v.key!!
+      // "KK", "Kk" and "K.K" (or "Aadhi(2002)" and "Aadhi (2002)") are one group, named the way most of its songs write it.
+      val merge = { f: FileItem -> SongNames.nameKey(key(f)).ifEmpty { key(f) } }
       val open = lib.open
-      if (open == null) AudioContent(emptyList(), groups = base.groupBy(key).map { (k, l) -> AudioGroup(k, l) }.sortedBy { it.name.lowercase() })
-      else AudioContent(sorted(base.filter { key(it) == open }))
+      if (open == null) AudioContent(emptyList(), groups = base.groupBy(merge).map { (_, l) ->
+        AudioGroup(l.groupingBy(key).eachCount().maxBy { it.value }.key, l)
+      }.sortedBy { it.name.lowercase() })
+      else {
+        val openKey = SongNames.nameKey(open).ifEmpty { open }
+        AudioContent(sorted(base.filter { merge(it) == openKey }))
+      }
     }
     LibraryView.PLAYLISTS -> {
       val byId = allAudio.associateBy { it.id }

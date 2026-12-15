@@ -98,4 +98,33 @@ class SongNamesTest {
     assertFalse(l.synced)
     assertEquals(listOf("Line one", "Line two"), l.lines.map { it.text })
   }
+
+  @Test fun namesInTheUsualFormat() {
+    assertEquals("Aadhi (2002)", SongNames.tidy("Aadhi(2002)", years = true))
+    assertEquals("Animal (2023)", SongNames.tidy("animal-2023", years = true))
+    assertEquals("Hello Brother (1994)", SongNames.tidy("hello brother 1994", years = true))
+    assertEquals("Bommali", SongNames.tidy("bommali"))
+    assertEquals("Veera Veera", SongNames.tidy("VEERA VEERA"))
+    // Short ALL CAPS words, mixed case and other scripts stay as written.
+    assertEquals("DC (2026)", SongNames.tidy("DC (2026)", years = true))
+    assertEquals("DRGM", SongNames.tidy("DRGM"))
+    assertEquals("Hero DSP Songs", SongNames.tidy("HERO DSP SONGS"))
+    assertEquals("WhatsApp Audio", SongNames.tidy("WhatsApp Audio"))
+    assertEquals("ఏమైంది", SongNames.tidy("ఏమైంది"))
+    // A song title isn't given brackets around a number.
+    assertEquals("Song 2005", SongNames.tidy("song 2005"))
+  }
+
+  @Test fun singersInTheUsualFormat() {
+    assertEquals("KK", SongNames.tidyArtist("Kk"))
+    assertEquals("KK", SongNames.tidyArtist("K.K."))
+    assertEquals("KK, Clinton, Tippu", SongNames.tidyArtist("K.K, Clinton, Tippu"))
+    assertEquals("S. P. Balasubrahmanyam, K. S. Chithra", SongNames.tidyArtist("SPB, Chitra"))
+    assertEquals("S. P. Balasubrahmanyam, K. S. Chithra", SongNames.tidyArtist("S.P. Balu, Chitra"))
+    // The same singer written twice appears once.
+    assertEquals("K. S. Chithra, S. P. Balasubrahmanyam", SongNames.tidyArtist("K. S. Chithra, S.P. Balasubrahmanyam, Chitra"))
+    assertEquals("Mahesh Babu, Trisha", SongNames.tidyArtist("mahesh babu, Trisha"))
+    // "K.K" and "KK" are one group.
+    assertEquals(SongNames.nameKey("K.K"), SongNames.nameKey("KK"))
+  }
 }
