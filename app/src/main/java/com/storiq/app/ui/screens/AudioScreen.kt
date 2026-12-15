@@ -6,6 +6,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,6 +50,17 @@ fun AudioScreen(
   var sawBusy by remember { mutableStateOf(false) }
   LaunchedEffect(busy) { if (busy) sawBusy = true }
   val looking = allAudio.isEmpty() && (busy || !sawBusy)
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var classic by remember { mutableStateOf(AudioLayout.classic(context)) }
+  fun useClassic(on: Boolean) { AudioLayout.setClassic(context, on); classic = on }
+
+  if (!classic) {
+    CleanAudioScreen(
+      lib, allAudio, audio, looking, refreshing, onToggleSelection, onPlayAudio, onRenameAudio,
+      onNavigateToCleanup, onRefresh, onClassic = { useClassic(true) }
+    )
+    return
+  }
 
   Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
@@ -67,6 +80,16 @@ fun AudioScreen(
           IconButton(onClick = { onRefresh(true) }, enabled = !refreshing, modifier = Modifier.testTag("audio_refresh")) {
             if (refreshing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             else Icon(Icons.Default.Refresh, contentDescription = "Rescan songs")
+          }
+          var menu by remember { mutableStateOf(false) }
+          Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More options") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+              DropdownMenuItem(
+                text = { Text("Clean layout", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.ViewList, null) },
+                onClick = { menu = false; useClassic(false) }
+              )
+            }
           }
         }
       }

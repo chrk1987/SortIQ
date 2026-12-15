@@ -35,6 +35,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -310,7 +311,7 @@ fun LazyListScope.audioLibraryItems(
 // ============================================================== pieces
 
 @Composable
-private fun SearchField(value: String, onChange: (String) -> Unit, hint: String) {
+internal fun SearchField(value: String, onChange: (String) -> Unit, hint: String, focus: androidx.compose.ui.focus.FocusRequester? = null) {
   // Compact search field (40 dp), matching the app's chips and buttons.
   Surface(
     shape = RoundedCornerShape(10.dp),
@@ -328,7 +329,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit, hint: String)
           singleLine = true,
           textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
           cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-          modifier = Modifier.fillMaxWidth()
+          modifier = Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
         )
       }
       if (value.isNotEmpty()) {
@@ -358,13 +359,13 @@ private fun SortButton(lib: AudioLibraryState) {
 }
 
 @Composable
-private fun EmptyNote(text: String) {
+internal fun EmptyNote(text: String) {
   Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 8.dp))
 }
 
 /** Back arrow, name, Play all and sort for an open album / artist / folder / playlist. */
 @Composable
-private fun OpenGroupHeader(lib: AudioLibraryState, songs: List<FileItem>, onPlayAudio: (List<FileItem>, Int) -> Unit) {
+internal fun OpenGroupHeader(lib: AudioLibraryState, songs: List<FileItem>, onPlayAudio: (List<FileItem>, Int) -> Unit, compact: Boolean = false) {
   val name = lib.open ?: return
   var menu by remember { mutableStateOf(false) }
   var renaming by remember { mutableStateOf(false) }
@@ -388,7 +389,7 @@ private fun OpenGroupHeader(lib: AudioLibraryState, songs: List<FileItem>, onPla
         }
       }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    if (!compact) Row(verticalAlignment = Alignment.CenterVertically) {
       PlayAllButton(enabled = songs.isNotEmpty()) { onPlayAudio(songs, 0) }
       Spacer(Modifier.weight(1f))
       if (lib.view != LibraryView.PLAYLISTS && lib.view != LibraryView.MIXES) SortButton(lib)
@@ -423,43 +424,48 @@ fun SongPicture(file: FileItem?, modifier: Modifier, px: Int = 144, fallback: @C
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun GroupCard(
-  group: AudioGroup, icon: ImageVector, onOpen: () -> Unit, onPlay: () -> Unit, cover: Boolean = false, artist: Boolean = false
+internal fun GroupCard(
+  group: AudioGroup, icon: ImageVector, onOpen: () -> Unit, onPlay: () -> Unit, cover: Boolean = false, artist: Boolean = false,
+  /** Clean layout: a plain row (no card, no play button). */
+  flat: Boolean = false
 ) {
   val context = LocalContext.current
   var askRemove by remember { mutableStateOf(false) }
-  Card(
-    shape = RoundedCornerShape(12.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-    modifier = Modifier.fillMaxWidth().combinedClickable(
-      onClick = onOpen,
-      // Artists: hold to remove a wrong photo.
-      onLongClick = if (artist) ({ if (ArtistPhotos.cached(context, group.name) != null) askRemove = true }) else null
-    )
-  ) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-      val tile = Modifier.size(44.dp).clip(if (artist) CircleShape else RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer)
+  val click = Modifier.fillMaxWidth().combinedClickable(
+    onClick = onOpen,
+    // Artists: hold to remove a wrong photo.
+    onLongClick = if (artist) ({ if (ArtistPhotos.cached(context, group.name) != null) askRemove = true }) else null
+  )
+  val body: @Composable () -> Unit = {
+    Row(Modifier.fillMaxWidth().padding(horizontal = if (flat) 14.dp else 10.dp, vertical = if (flat) 7.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+      val tile = Modifier.size(if (flat) 48.dp else 44.dp).clip(if (artist) CircleShape else RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer)
       // Films, playlists and mixes show the cover of their first song that has one; artists their singer's photo.
       when {
         artist -> ArtistPicture(group.name, tile) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
         cover -> SongPicture(group.files.firstOrNull(), tile) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
         else -> Box(tile, contentAlignment = Alignment.Center) { Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer) }
       }
-      Spacer(Modifier.width(10.dp))
+      Spacer(Modifier.width(if (flat) 12.dp else 10.dp))
       Column(Modifier.weight(1f)) {
-        Text(group.name, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(group.name, fontWeight = if (flat) FontWeight.SemiBold else FontWeight.Bold, fontSize = if (flat) 13.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
           "${group.files.size} ${if (group.files.size == 1) "song" else "songs"} · ${Formatters.size(group.files.sumOf { it.fileSizeBytes })}",
-          fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+          fontSize = if (flat) 11.sp else 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
       }
-      IconButton(onClick = onPlay, enabled = group.files.isNotEmpty()) {
+      if (!flat) IconButton(onClick = onPlay, enabled = group.files.isNotEmpty()) {
         Icon(Icons.Default.PlayCircle, contentDescription = "Play ${group.name}", tint = MaterialTheme.colorScheme.primary)
       }
-      Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+      Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (flat) 0.6f else 1f))
     }
   }
+  if (flat) Box(click) { body() }
+  else Card(
+    shape = RoundedCornerShape(12.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    modifier = click
+  ) { body() }
   if (askRemove) {
     val singer = ArtistPhotos.mainArtist(group.name)
     AlertDialog(
@@ -496,7 +502,7 @@ private fun ArtistPicture(group: String, modifier: Modifier, fallback: @Composab
 
 /** Artists list: offer singers' photos until they're turned on. */
 @Composable
-private fun ArtistPhotosCard() {
+internal fun ArtistPhotosCard() {
   val context = LocalContext.current
   val changes by ArtistPhotos.changes.collectAsStateWithLifecycle()
   val on = remember(changes) { ArtistPhotos.enabled(context) }
@@ -526,7 +532,7 @@ private fun ArtistPhotosCard() {
 }
 
 @Composable
-private fun NewPlaylistRow() {
+internal fun NewPlaylistRow() {
   var creating by remember { mutableStateOf(false) }
   OutlinedButton(onClick = { creating = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
     Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("New playlist", fontSize = 12.sp)
@@ -535,7 +541,7 @@ private fun NewPlaylistRow() {
 }
 
 @Composable
-private fun DuplicateSummary(dups: List<MusicLibrary.DuplicateGroup>, onSelectExtras: () -> Unit) {
+internal fun DuplicateSummary(dups: List<MusicLibrary.DuplicateGroup>, onSelectExtras: () -> Unit) {
   Card(
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)),
     shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
@@ -630,7 +636,7 @@ private fun EditSongDialog(file: FileItem, onDismiss: () -> Unit) {
 val LocalSongDeleter = staticCompositionLocalOf<((FileItem) -> Unit)?> { null }
 
 @Composable
-fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = true) {
+fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = true, quietHeart: Boolean = false) {
   val context = LocalContext.current
   LaunchedEffect(Unit) { MusicLibrary.init(context) }
   val favs by MusicLibrary.favourites.collectAsStateWithLifecycle()
@@ -656,7 +662,8 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
   val deleter = LocalSongDeleter.current
   val btn = if (compact) Modifier.size(36.dp) else Modifier
   val iconSize = if (compact) 20.dp else 24.dp
-  IconButton(onClick = { MusicLibrary.toggleFavourite(file.id) }, modifier = btn) {
+  // Clean layout: the heart shows only on favourites; adding one is in the ⋮ menu.
+  if (!quietHeart || fav) IconButton(onClick = { MusicLibrary.toggleFavourite(file.id) }, modifier = btn) {
     Icon(
       if (fav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
       contentDescription = if (fav) "Remove from favourites" else "Add to favourites",
@@ -669,6 +676,11 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
       Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(iconSize))
     }
     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+      if (quietHeart) DropdownMenuItem(
+        text = { Text(if (fav) "Remove from favourites" else "Add to favourites", fontSize = 13.sp) },
+        leadingIcon = { Icon(if (fav) Icons.Default.FavoriteBorder else Icons.Default.Favorite, null) },
+        onClick = { menu = false; MusicLibrary.toggleFavourite(file.id) }
+      )
       if (file.uri != null && file.id != AudioHub.currentId()) {
         fun queued(r: AudioHub.Enqueued) {
           val msg = when (r) {
@@ -850,7 +862,7 @@ fun AddToPlaylistDialog(ids: List<String>, onDismiss: () -> Unit) {
  * from iTunes (one search per film). Hidden when there's nothing to fix.
  */
 @Composable
-private fun CoverFixCard(allAudio: List<FileItem>) {
+internal fun CoverFixCard(allAudio: List<FileItem>, precomputed: List<FileItem>? = null) {
   val context = LocalContext.current
   val store = com.storiq.app.data.audio.AlbumArtStore
   val fix by store.fix.collectAsStateWithLifecycle()
@@ -858,9 +870,9 @@ private fun CoverFixCard(allAudio: List<FileItem>) {
   val running = fix?.running == true
   // Working out which songs need covers looks at every song's picture once (in the background).
   val needing by produceState<List<FileItem>?>(null, allAudio.size, running) {
-    if (!running) value = withContext(Dispatchers.IO) { store.needingCovers(context, allAudio) }
+    if (!running && precomputed == null) value = withContext(Dispatchers.IO) { store.needingCovers(context, allAudio) }
   }
-  val list = needing.orEmpty()
+  val list = precomputed ?: needing.orEmpty()
   val last = fix
   if (dismissed || (!running && list.isEmpty() && (last == null || last.running))) return
   Card(
@@ -904,7 +916,7 @@ private fun CoverFixCard(allAudio: List<FileItem>) {
 }
 
 @Composable
-private fun NameCleanupCard(messy: List<FileItem>, onRenamed: (Map<String, String>) -> Unit) {
+internal fun NameCleanupCard(messy: List<FileItem>, onRenamed: (Map<String, String>) -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var busy by remember { mutableStateOf(false) }
