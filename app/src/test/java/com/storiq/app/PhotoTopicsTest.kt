@@ -106,3 +106,37 @@ class PhotoTopicsPersonalTest {
     assertEquals(Topic.VEHICLES, PhotoTopics.topicFor("Car:0.90,Wheel:0.80", emptySet()))
   }
 }
+
+class PhotoTopicsJobsTest {
+  @Test fun hiringPosterIsJobAd() {
+    val clues = PhotoTopics.clues("WANTED Receptionist cum Accountant with good communication skills. Contact 9876501234")
+    assertTrue(Clue.JOB in clues)
+    assertFalse(Clue.JOB in PhotoTopics.clues("Wanted: good homes for kittens"))
+    val vacancy = PhotoTopics.clues("JOB VACANCY Sales executive, freshers can apply, salary 15000. Call 9876501234")
+    assertEquals(Topic.JOBS, PhotoTopics.topicFor("Car:0.80,Poster:0.70", vacancy))
+    assertEquals(Topic.JOBS, PhotoTopics.topicFor("Food:0.80", PhotoTopics.clues("We are hiring! 2 years experience")))
+  }
+
+  @Test fun saleTermsAreNotJobs() {
+    val clues = PhotoTopics.clues("Mega sale 50% off, T&C apply. Order now 9876501234")
+    assertFalse(Clue.JOB in clues)
+    assertEquals(Topic.SALE, PhotoTopics.topicFor("", clues))
+  }
+
+  @Test fun wantedWithSkillsIsAJob() {
+    assertTrue(Clue.JOB in PhotoTopics.clues("Wanted: accountant. Qualification B.Com"))
+  }
+}
+
+class PhotoTopicsTextHashTest {
+  @Test fun sameLayoutDifferentAmountsDiffer() {
+    val a = PhotoTopics.textHash("Transaction Details Amount ₹ 5,00,000 Date 05 May 2024 Deposit Transfer")
+    val b = PhotoTopics.textHash("Transaction Details Amount ₹ 3,80,000 Date 03 May 2024 Deposit Transfer")
+    assertTrue(a != 0L && b != 0L && a != b)
+  }
+
+  @Test fun sameTextAfterRecompressionMatches() {
+    assertEquals(PhotoTopics.textHash("Good Morning! Have a blessed day"), PhotoTopics.textHash("good morning  have a blessed day!"))
+    assertEquals(0L, PhotoTopics.textHash("Hi"))
+  }
+}

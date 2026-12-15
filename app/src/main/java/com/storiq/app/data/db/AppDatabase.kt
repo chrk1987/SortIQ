@@ -47,7 +47,9 @@ data class AnalysisCacheEntity(
   /** Clue tags from the photo's text / QR code (PhotoTopics.Clue), "" = none; null = not read yet. */
   val textClues: String? = null,
   /** First mobile number in the photo's text (catalogue seller), digits only. */
-  val seller: String? = null
+  val seller: String? = null,
+  /** Fingerprint of the photo's words and numbers (0 = little text): tells look-alike receipts or posters apart. */
+  val textHash: Long? = null
 )
 
 @Dao
@@ -71,7 +73,7 @@ interface AnalysisCacheDao {
   suspend fun upsertAll(entries: List<AnalysisCacheEntity>)
 
   /** Forget text clues (the rules changed), so they're read again; faces and labels stay. */
-  @Query("UPDATE analysis_cache SET textClues = NULL, seller = NULL")
+  @Query("UPDATE analysis_cache SET textClues = NULL, seller = NULL, textHash = NULL")
   suspend fun resetClues()
 
   @Query("DELETE FROM analysis_cache WHERE uri IN (:uris)")
@@ -83,7 +85,7 @@ interface AnalysisCacheDao {
 
 @Database(
   entities = [CleanupHistoryEntity::class, AnalysisCacheEntity::class],
-  version = 5,
+  version = 6,
   exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -109,6 +111,13 @@ abstract class AppDatabase : RoomDatabase() {
       }
     }
 
+    /** v6: text fingerprint, so look-alike pictures with different text are never taken for repeats. */
+    val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN textHash INTEGER")
+      }
+    }
+
     /** v5: text clues and seller number, for forwards by topic. */
     val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
       override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -125,7 +134,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     fun build(context: Context): AppDatabase =
       Room.databaseBuilder(context, AppDatabase::class.java, "storiq.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
   }

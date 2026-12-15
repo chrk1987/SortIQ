@@ -170,6 +170,8 @@ class StorageScanner(
     val emptyFolders = if (hasAllFilesAccess()) scanEmptyFolders() else emptyList()
 
     val cache = cacheDao.all().associateBy { it.uri }.toMutableMap()
+    // Topics the user chose to always keep: never suggested.
+    val keptTopics = TopicPrefs(context).keptTopics()
     fun cached(m: RawMedia): AnalysisCacheEntity? =
       cache[m.key]?.takeIf { it.sizeBytes == m.size && it.dateModified == m.dateModified }
     val updates = java.util.concurrent.ConcurrentHashMap<String, AnalysisCacheEntity>()
@@ -272,7 +274,8 @@ class StorageScanner(
     fun forwardOf(m: RawMedia): Forward? {
       val e = entryFor(m)
       if ((e.faceCount ?: return null) > 0) return null
-      val clues = PhotoTopics.parseClues(e.textClues)
+      // Text not read yet (or being read again): it might be a payment or a bill, so no topic for now.
+      val clues = PhotoTopics.parseClues(e.textClues ?: return null)
       val seller = e.seller?.takeIf { (sellerCounts[it] ?: 0) >= SELLER_MIN }
       val picture = !PhotoTopics.looksLikeCameraPhoto(m.name, m.width, m.height)
       val topic = PhotoTopics.topicFor(e.labels.orEmpty(), clues, picture) ?: if (seller != null) PhotoTopics.Topic.SALE else return null
@@ -287,6 +290,9 @@ class StorageScanner(
       if (WhatsAppClassifier.isPersonal(labels) && !PhotoTopics.isWornForSale(fwd?.topic, fwd?.clues.orEmpty(), fwd?.seller != null)) return true
       return false
     }
+
+    // Extra copies of the same forward (key → how many times the picture is on the phone); filled in 3c.
+    val repeatOf = HashMap<String, Int>()
 
     /** One bucket per file. A detected face keeps the file out of every bucket except "Sent copies". */
     fun bucketFor(m: RawMedia): Pair<WhatsAppBucket, String>? {
@@ -305,6 +311,8 @@ class StorageScanner(
         // Documents (bills, certificates, IDs), payment QR codes and personal close-ups are kept out
         // of every bucket, like photos of people, unless they're plainly an advert.
         if (keepAsPersonal(m, labels, fwd)) return null
+        repeatOf[m.key]?.let { return WhatsAppBucket.REPEATS to "Came $it times · the clearest copy is kept" }
+        if (fwd != null && fwd.topic.label in keptTopics) return null
         if (WhatsAppClassifier.isScreenshot(labels)) return WhatsAppBucket.SCREENSHOTS to "Screenshot someone sent you"
         if (fwd != null) return WhatsAppBucket.PRODUCTS to fwd.tag
         if (WhatsAppClassifier.isTextHeavy(e.textChars ?: 0)) return WhatsAppBucket.WISHES_MEMES to "Mostly text: wish, quote or meme"
@@ -334,9 +342,50 @@ class StorageScanner(
         return FileCategory.DOCUMENT_PHOTO to "Photo of a document: bill, receipt, ID or note"
       if (m.isCamera) return null
       if (WhatsAppClassifier.isScreenshot(labels)) return FileCategory.SCREENSHOT to DETECTED_SCREENSHOT_TAG
+      if (fwd != null && fwd.topic.label in keptTopics) return null
       if (fwd != null) return FileCategory.PRODUCT_PHOTO to fwd.tag
       if (WhatsAppClassifier.isTextHeavy(text)) return FileCategory.MEME_TEXT to "Mostly text: meme, quote or wish"
       return null
+    }
+
+    // ---- 3c. the same forward saved again: from another chat, another app or days later. WhatsApp
+    // recompresses each time, so bytes differ; compare the picture itself, any time apart.
+    // Camera photos, people, screenshots, documents and payments never count.
+    run {
+      val pool = images.filter { m ->
+        val e = entryFor(m)
+        val h = e.dHash
+        m.key !in duplicateIds && m.key !in similarIds && (!m.isCamera || m.isWhatsApp) && !m.isScreenshot && !m.isWaSent &&
+          !m.isWaStickerOrGif && !m.isStorIQOutput && m.width > 0 && m.height > 0 &&
+          h != null && java.lang.Long.bitCount(h) in 8..56 && e.faceCount == 0 && e.textClues != null && e.textHash != null &&
+          !WhatsAppClassifier.isScreenshot(e.labels.orEmpty()) && !WhatsAppClassifier.isDocument(e.labels.orEmpty()) &&
+          !PhotoTopics.looksLikeCameraPhoto(m.name, m.width, m.height) &&
+          !keepAsPersonal(m, e.labels.orEmpty(), forwardOf(m))
+      }
+      val hashes = pool.map { entryFor(it).dHash!! }
+      val texts = pool.map { entryFor(it).textChars ?: 0 }
+      val textHashes = pool.map { entryFor(it).textHash ?: 0L }
+      fun same(i: Int, j: Int): Boolean {
+        val a = pool[i]; val b = pool[j]
+        val shape = a.width.toDouble() / a.height - b.width.toDouble() / b.height
+        // Pictures with words must say exactly the same thing: same-layout receipts or posters differ only in their text.
+        if (textHashes[i] != textHashes[j]) return false
+        return kotlin.math.abs(shape) < REPEAT_SHAPE &&
+          ImageAnalyzer.hamming(hashes[i], hashes[j]) <= REPEAT_HAMMING
+      }
+      val groups = mutableListOf<MutableList<Int>>()
+      pool.indices.forEach { i ->
+        val g = groups.firstOrNull { g -> same(g.first(), i) }
+        if (g != null) g += i else groups += mutableListOf(i)
+      }
+      groups.filter { it.size > 1 }.forEach { g ->
+        val copies = g.map { pool[it] }
+        // Keep the clearest copy (most pixels, then biggest file), then the first one received.
+        val keep = copies.sortedWith(
+          compareByDescending<RawMedia> { it.width.toLong() * it.height }.thenByDescending { it.size }.thenBy { it.dateMillis }
+        ).first()
+        copies.filter { it !== keep }.forEach { repeatOf[it.key] = copies.size }
+      }
     }
 
     // ---- 4. build categorised items (one category per file, by priority)
@@ -366,10 +415,14 @@ class StorageScanner(
         // Messaging apps recompress media, so quality checks would flag them unfairly.
         m.isWhatsApp -> {
           val b = bucketFor(m)
-          val fwd = if (b?.first == WhatsAppBucket.PRODUCTS) forwardOf(m) else null
+          val fwd = if (b?.first == WhatsAppBucket.PRODUCTS || b?.first == WhatsAppBucket.REPEATS) forwardOf(m) else null
           items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = b?.second ?: "WhatsApp image", bucket = b?.first, forward = fwd)
         }
-        m.otherApp != null -> items += m.toItem(FileCategory.OTHER_APPS_MEDIA, groupTag = "${m.otherApp} image")
+        // Telegram, ShareChat, Instagram…: the same topics as WhatsApp forwards (people, documents and payments excluded).
+        m.otherApp != null -> items += m.toItem(
+          FileCategory.OTHER_APPS_MEDIA, groupTag = "${m.otherApp} image",
+          forward = forwardOf(m)?.takeIf { f -> f.topic.label !in keptTopics && !keepAsPersonal(m, entryFor(m).labels.orEmpty(), f) }
+        )
         bright != null && bright < DARK_THRESHOLD && lit < NIGHT_LIGHTS_SHARE ->
           items += m.toItem(FileCategory.DARK_PHOTO, groupTag = "Very dark · likely accidental")
         bright != null && bright > BRIGHT_THRESHOLD ->
@@ -401,6 +454,7 @@ class StorageScanner(
     }
     // Everything else that plays: browsable in Videos → Audio, never a cleanup suggestion.
     audio.filter { !it.isWhatsApp && it.size > 0 }.forEach { m -> items += m.toItem(FileCategory.AUDIO, groupTag = audioKind(m)) }
+    if (repeatOf.isNotEmpty()) items.replaceAll { if (it.id in repeatOf) it.copy(repeats = repeatOf.getValue(it.id)) else it }
     items += downloads
     items += oldFiles
     items += emptyFolders
@@ -475,7 +529,8 @@ class StorageScanner(
       }
       val c = cache[it.key]?.takeIf { c -> c.sizeBytes == it.size && c.dateModified == it.dateModified }
       // Not analysed yet; or a forward-able photo analysed before its text clues were kept.
-      wanted && (c?.faceCount == null || (it.kind == Kind.IMAGE && !it.isCamera && c.faceCount == 0 && c.textClues == null))
+      // WhatsApp folders copied into DCIM by a phone backup are still forwards: read their text too.
+      wanted && (c?.faceCount == null || (it.kind == Kind.IMAGE && (!it.isCamera || it.isWhatsApp) && c.faceCount == 0 && c.textClues == null))
     }.sortedWith(compareByDescending<RawMedia> { it.isWhatsApp }.thenByDescending { it.dateMillis }) // WhatsApp first, newest first
   }
 
@@ -504,12 +559,14 @@ class StorageScanner(
               if (base.faceCount == 0) {
                 // Seen before: only the text and QR side is new.
                 classifier.readText(bmp)?.let { t ->
-                  batch[m.key] = base.copy(textChars = t.textChars, textClues = t.clues, seller = t.seller)
+                  batch[m.key] = if (t.faceCount > 0) base.copy(faceCount = t.faceCount)
+                  else base.copy(textChars = t.textChars, textClues = t.clues, seller = t.seller, textHash = t.textHash)
                 }
               } else classifier.analyse(bmp)?.let { f ->
                 batch[m.key] = base.copy(
                   faceCount = f.faceCount, textChars = f.textChars, labels = f.labels,
-                  textClues = if (f.faceCount > 0) null else f.clues, seller = f.seller
+                  textClues = if (f.faceCount > 0) null else f.clues, seller = f.seller,
+                  textHash = if (f.faceCount > 0) null else f.textHash
                 )
               }
             } finally {
@@ -878,6 +935,10 @@ class StorageScanner(
     private const val BATCH_MIN = 8
     /** The same mobile number on this many forwarded images makes them a seller's catalogue. */
     private const val SELLER_MIN = 4
+    /** Same forward saved again: dHash bits that may differ after WhatsApp recompresses it. */
+    private const val REPEAT_HAMMING = 4
+    /** …and the width/height ratio must match this closely. */
+    private const val REPEAT_SHAPE = 0.03
     private const val DAY_MS = 86_400_000L
     private const val YEAR_MS = 365L * DAY_MS
     private const val LOW_RES_PIXELS = 300_000L // ≈ 640×480

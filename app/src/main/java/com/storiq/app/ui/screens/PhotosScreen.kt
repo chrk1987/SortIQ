@@ -40,6 +40,9 @@ fun PhotosScreen(
   onSelectAll: (FileCategory, Boolean) -> Unit = { _, _ -> },
   onSelectWhatsAppBucket: (com.storiq.app.data.WhatsAppBucket, Boolean) -> Unit = { _, _ -> },
   waSorting: Pair<Int, Int>? = null,
+  keptTopics: Set<String> = emptySet(),
+  clearedTopics: Map<String, Int> = emptyMap(),
+  onKeepTopic: (String, Boolean) -> Unit = { _, _ -> },
   onNavigateToCleanup: () -> Unit
 ) {
   val categories = listOf(
@@ -72,11 +75,16 @@ fun PhotosScreen(
   var storageFilter by remember { mutableStateOf<String?>(null) }
   if (storageFilter != null && storageFilter !in storages) storageFilter = null
   // Forwards (and WhatsApp's forwards bucket): chips narrow the list to one topic or to sellers' catalogues.
-  val topicsShown = activeCategory == FileCategory.PRODUCT_PHOTO || (bucketActive && waBucket == com.storiq.app.data.WhatsAppBucket.PRODUCTS)
+  val topicsShown = activeCategory == FileCategory.PRODUCT_PHOTO || activeCategory == FileCategory.OTHER_APPS_MEDIA ||
+    (bucketActive && waBucket == com.storiq.app.data.WhatsAppBucket.PRODUCTS)
   var topicFilter by remember(activeCategory, waBucket) { mutableStateOf<String?>(null) }
   val filteredFiles = files.filter {
     it.category == activeCategory && (!bucketActive || it.bucket == waBucket) && (storageFilter == null || it.storage == storageFilter) &&
-      (!topicsShown || topicFilter == null || (if (topicFilter == SELLER_CHIP) it.seller.isNotEmpty() else it.topic == topicFilter))
+      (!topicsShown || topicFilter == null || when (topicFilter) {
+        SELLER_CHIP -> it.seller.isNotEmpty()
+        REPEAT_CHIP -> it.repeats > 0
+        else -> it.topic == topicFilter
+      })
   }
   val selectedCount = files.count { it.isSelected }
   val selectedBytes = files.filter { it.isSelected }.sumOf { it.fileSizeBytes }
@@ -195,7 +203,10 @@ fun PhotosScreen(
         if (topicsShown) {
           item {
             val inScope = files.filter { it.category == activeCategory && (!bucketActive || it.bucket == waBucket) && (storageFilter == null || it.storage == storageFilter) }
-            TopicChips(inScope, topicFilter) { topicFilter = it }
+            TopicChips(inScope, topicFilter, keptTopics, clearedTopics, onKeep = { t, keep ->
+              onKeepTopic(t, keep)
+              if (keep) topicFilter = null
+            }) { topicFilter = it }
           }
         }
         if (filteredFiles.isEmpty()) {
@@ -400,7 +411,11 @@ fun PhotoFileCard(
           if (file.groupTag.isNotEmpty()) {
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = file.groupTag,
+              text = file.groupTag +
+                (if (file.category == FileCategory.OTHER_APPS_MEDIA && file.topic.isNotEmpty()) " · ${file.topic}" else "") +
+                (if (file.repeats > 0 && file.bucket != com.storiq.app.data.WhatsAppBucket.REPEATS) " · came ${file.repeats} times" else ""),
+              maxLines = 1,
+              overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
               style = MaterialTheme.typography.labelSmall,
               fontSize = 9.sp,
               color = MaterialTheme.colorScheme.secondary,
@@ -491,34 +506,77 @@ fun FileThumbnail(file: FileItem, modifier: Modifier = Modifier) {
 /** "All" + one chip per non-empty WhatsApp junk bucket, with counts and sizes. */
 @OptIn(ExperimentalMaterial3Api::class)
 private const val SELLER_CHIP = "\u0000seller"
+private const val REPEAT_CHIP = "\u0000repeat"
 
-/** Topic chips for forwards: All · Jewellery · Sarees & clothes · … · From one seller, with counts and sizes. */
+/**
+ * Topic chips for forwards: All · topics (the ones the user clears most first) · sellers' catalogues ·
+ * came more than once · topics the user always keeps. With one topic chosen, it can be kept for good.
+ */
 @Composable
-private fun TopicChips(files: List<FileItem>, selected: String?, onSelect: (String?) -> Unit) {
+private fun TopicChips(
+  files: List<FileItem>,
+  selected: String?,
+  kept: Set<String>,
+  cleared: Map<String, Int>,
+  onKeep: (String, Boolean) -> Unit,
+  onSelect: (String?) -> Unit
+) {
   val byTopic = files.filter { it.topic.isNotEmpty() }.groupBy { it.topic }
-  val order = com.storiq.app.data.PhotoTopics.Topic.entries.map { it.label }
+  val labels = com.storiq.app.data.PhotoTopics.Topic.entries.map { it.label }
+  // Learnt from the user: topics they clear most come first, then the biggest.
+  val order = labels.filter { it in byTopic }
+    .sortedWith(compareByDescending<String> { cleared[it] ?: 0 }.thenByDescending { byTopic.getValue(it).size })
   val sellers = files.filter { it.seller.isNotEmpty() }
-  if (byTopic.isEmpty() && sellers.isEmpty()) return
-  Row(
-    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-    horizontalArrangement = Arrangement.spacedBy(6.dp)
-  ) {
-    FilterChip(selected = selected == null, onClick = { onSelect(null) }, label = { Text("All (${files.size})", fontSize = 11.sp) }, modifier = Modifier.height(32.dp))
-    order.filter { it in byTopic }.forEach { t ->
-      val list = byTopic.getValue(t)
-      FilterChip(
-        selected = selected == t, onClick = { onSelect(t) },
-        label = { Text("$t ${list.size} · ${com.storiq.app.data.Formatters.size(list.sumOf { it.fileSizeBytes })}", fontSize = 11.sp) },
-        modifier = Modifier.height(32.dp)
-      )
+  val repeats = files.filter { it.repeats > 0 }
+  val keptShown = labels.filter { it in kept }
+  if (files.isEmpty() || (byTopic.isEmpty() && sellers.isEmpty() && repeats.isEmpty() && keptShown.isEmpty())) return
+  fun size(l: List<FileItem>) = Formatters.size(l.sumOf { it.fileSizeBytes })
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+      FilterChip(selected = selected == null, onClick = { onSelect(null) }, label = { Text("All (${files.size})", fontSize = 11.sp) }, modifier = Modifier.height(32.dp))
+      order.forEach { t ->
+        val list = byTopic.getValue(t)
+        FilterChip(
+          selected = selected == t, onClick = { onSelect(t) },
+          label = { Text("$t ${list.size} · ${size(list)}", fontSize = 11.sp) },
+          modifier = Modifier.height(32.dp)
+        )
+      }
+      if (sellers.isNotEmpty()) {
+        val n = sellers.map { it.seller }.distinct().size
+        FilterChip(
+          selected = selected == SELLER_CHIP, onClick = { onSelect(SELLER_CHIP) },
+          label = { Text("Sellers' catalogues ${sellers.size}" + if (n > 1) " · $n sellers" else "", fontSize = 11.sp) },
+          leadingIcon = { Icon(Icons.Default.Storefront, null, Modifier.size(15.dp)) },
+          modifier = Modifier.height(32.dp)
+        )
+      }
+      if (repeats.isNotEmpty()) {
+        FilterChip(
+          selected = selected == REPEAT_CHIP, onClick = { onSelect(REPEAT_CHIP) },
+          label = { Text("Came more than once ${repeats.size} · ${size(repeats)}", fontSize = 11.sp) },
+          modifier = Modifier.height(32.dp)
+        )
+      }
+      keptShown.forEach { t ->
+        FilterChip(
+          selected = false, onClick = { onKeep(t, false) },
+          label = { Text("$t · always kept", fontSize = 11.sp) },
+          leadingIcon = { Icon(Icons.Default.Lock, "Suggest $t again", Modifier.size(14.dp)) },
+          modifier = Modifier.height(32.dp)
+        )
+      }
     }
-    if (sellers.isNotEmpty()) {
-      val n = sellers.map { it.seller }.distinct().size
-      FilterChip(
-        selected = selected == SELLER_CHIP, onClick = { onSelect(SELLER_CHIP) },
-        label = { Text("Sellers' catalogues ${sellers.size}" + if (n > 1) " · $n sellers" else "", fontSize = 11.sp) },
-        leadingIcon = { Icon(Icons.Default.Storefront, null, Modifier.size(15.dp)) },
-        modifier = Modifier.height(32.dp)
+    if (selected != null && selected in labels) {
+      Text(
+        "Always keep $selected · stop suggesting these",
+        fontSize = 11.sp,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.clickable { onKeep(selected, true) }.padding(horizontal = 4.dp, vertical = 4.dp)
       )
     }
   }

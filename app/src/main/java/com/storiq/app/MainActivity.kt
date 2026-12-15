@@ -134,6 +134,8 @@ class MainActivity : FragmentActivity() {
       val volumes by viewModel.volumes.collectAsStateWithLifecycle()
       val optimizable by viewModel.optimizable.collectAsStateWithLifecycle()
       val waSorting by viewModel.waSorting.collectAsStateWithLifecycle()
+      val keptTopics by viewModel.keptTopics.collectAsStateWithLifecycle()
+      val clearedTopics by viewModel.clearedTopics.collectAsStateWithLifecycle()
       val optimizeProgress by viewModel.optimizeProgress.collectAsStateWithLifecycle()
       val audioRefreshing by viewModel.audioRefreshing.collectAsStateWithLifecycle()
       var showDriveScreen by rememberSaveable { mutableStateOf(false) }
@@ -403,6 +405,9 @@ class MainActivity : FragmentActivity() {
                   onSelectAll = { cat, select -> viewModel.selectAllInCategory(cat, select) },
                   onSelectWhatsAppBucket = { b, select -> viewModel.selectAllInBucket(b, select) },
                   waSorting = waSorting,
+                  keptTopics = keptTopics,
+                  clearedTopics = clearedTopics,
+                  onKeepTopic = { t, keep -> viewModel.setTopicKept(t, keep) },
                   onNavigateToCleanup = { showCleanupModal = true }
                 )
                 "videos" -> VideosScreen(

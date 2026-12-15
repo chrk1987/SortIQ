@@ -87,6 +87,8 @@ data class FileItem(
   val topic: String = "",
   /** Forwards from a seller's catalogue: the seller's mobile number, "" when none. */
   val seller: String = "",
+  /** An extra copy of a forward: how many times the same picture is on the phone (0 = not a repeat). */
+  val repeats: Int = 0,
   /** Where the file lives: "Phone", "SD card" or "USB drive" (empty for Drive / unknown). */
   val storage: String = "",
   /** Name of the folder the file is in (e.g. "Music", "WhatsApp Audio"); "" when unknown. */
@@ -111,6 +113,7 @@ enum class WhatsAppBucket(val title: String, val hint: String) {
   BATCH("Batch forwards", "Many images received within a minute or two, typical of forwarded catalogues."),
   STICKERS_GIFS("Stickers & GIFs", "WhatsApp stickers and animated GIFs."),
   SHORT_VIDEOS("Forwarded clips", "Short received videos (under a minute) without people in them."),
+  REPEATS("Came more than once", "The same picture received again, in another chat or later. The clearest copy is kept out of this list."),
   OLD("Older than a year", "Received more than a year ago and not in another group.")
 }
 

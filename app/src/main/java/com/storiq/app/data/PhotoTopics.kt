@@ -8,7 +8,7 @@ package com.storiq.app.data
  */
 object PhotoTopics {
   /** Bump when the clue rules change: photos read with older rules are read again. */
-  const val CLUES_VERSION = 2
+  const val CLUES_VERSION = 5
 
   private val CAMERA_NAME = Regex("""^(img_\d|img\d{8}|dsc|pxl_|mvimg|\d{8}_\d{6}|ar\d{5,}|dcim|photo_\d{4})""", RegexOption.IGNORE_CASE)
 
@@ -24,6 +24,7 @@ object PhotoTopics {
     FOOD("Food"),
     HOME("Home & gadgets"),
     DEVOTIONAL("Devotional"),
+    JOBS("Job ads"),
     SALE("Sale ads"),
     LINKS("Links & QR codes")
   }
@@ -41,6 +42,8 @@ object PhotoTopics {
     const val CLOTH = "cloth"
     const val FOOD = "food"
     const val DEVOTIONAL = "devotional"
+    /** Job vacancy and hiring posters. */
+    const val JOB = "job"
     /** Payment receipts, bank messages, bills: always personal. */
     const val PAYMENT = "payment"
   }
@@ -73,6 +76,8 @@ object PhotoTopics {
   private val cloth = Regex("""(\bsarees?\b|\bsaris?\b|\bsilk\b|\bpattu\b|\bkanchi|\bkanjeevaram|\bbanaras|\bblouse\b|\bcotton\b|\bkurtis?\b|\blehenga|\bfabric\b|\bhandloom|\bdress(es)?\b|\bfree size\b|\bsizes?\s?:|\b(s|m|l|xl|xxl)\s?,\s?(m|l|xl|xxl)\b)""")
   private val food = Regex("""(\brecipe\b|\bbiryani\b|\bmenu\b|\btiffin\b|\bcurry\b|\bsweets?\b|\bpickles?\b|\bmasala\b)""")
   private val devotional = Regex("""(\bom\b|\bjai\b|\bganesh|\bganapati|\bsai\s?baba|\bvenkateswara|\bbalaji\b|\bshiva\b|\bhanuman|\blakshmi|\bdurga\b|\btemple\b|\bblessings?\b|\bgod\b|\bswamy\b|\bdevi\b)""")
+  private val jobStrong = Regex("""(\bvacanc(y|ies)\b|\bhiring\b|\bwalk[- ]?in\b|\brecruitment\b|\bjob openings?\b|\bjob alert\b|\bwe are looking for\b)""")
+  private val jobWeak = Regex("""(\bsalary\b|\d+\s?\+?\s?(years?|yrs?)\s?(of\s)?exp|\bqualification\b|\bfreshers?\b|\binterview\b|\bwanted\b|\bapply\b|\bcandidates?\b|\bjobs?\b|\bresume\b|\bcv\b|\bopenings?\b|\bskills?\b)""")
   // Calibrated on a real phone: UPI receipts, bank SMS photos and expense sheets carry ₹ and numbers too.
   private val payment = Regex("""(\bpaid\b|\bcredited\b|\bdebited\b|\btxn\b|\btransaction|\bneft\b|\bimps\b|\brtgs\b|\bupi\b|@(ybl|okaxis|oksbi|okhdfcbank|okicici|paytm|ibl|axl|apl|upi)\b|\ba/?c\s?(no|x)|\bbal(ance)?\b|\binvoice\b|\bgstin?\b|\bbill no|\breceipt\b|\bref\.?\s?no|\butr\b|\bpayment (successful|received|done))""")
   /** Indian mobile numbers: 10 digits starting 6-9, with or without +91 and spaces. */
@@ -92,6 +97,7 @@ object PhotoTopics {
     if (food.containsMatchIn(t)) out += Clue.FOOD
     if (devotional.containsMatchIn(t)) out += Clue.DEVOTIONAL
     if (payment.containsMatchIn(t)) out += Clue.PAYMENT
+    if (jobStrong.containsMatchIn(t) || jobWeak.findAll(t).map { it.value }.distinct().count() >= 2) out += Clue.JOB
     qr.forEach { v ->
       val q = v.lowercase()
       out += if (q.startsWith("upi:")) Clue.QR_UPI else Clue.QR
@@ -101,6 +107,21 @@ object PhotoTopics {
 
   /** The seller's number on a catalogue image (first mobile number in the text), digits only. */
   fun seller(text: String): String? = phone.find(text)?.let { it.groupValues[1] + it.groupValues[2] }
+
+  /**
+   * 64-bit fingerprint (FNV-1a) of the letters and digits in [text], or 0 when there's too little
+   * text to tell pictures apart. Two receipts with the same layout but other amounts differ here.
+   */
+  fun textHash(text: String): Long {
+    val norm = text.lowercase().filter { it.isLetterOrDigit() }
+    if (norm.length < TEXT_HASH_MIN) return 0L
+    var h = -0x340d631b7bdddcdbL
+    norm.forEach { c -> h = (h xor c.code.toLong()) * 0x100000001b3L }
+    return if (h == 0L) 1L else h
+  }
+
+  /** Fewer letters and digits than this: the picture counts as having no text. */
+  const val TEXT_HASH_MIN = 20
 
   /** "98765 43210" → "98xxxxx210", for showing without spelling out the whole number. */
   fun maskPhone(p: String): String = if (p.length == 10) p.take(2) + "xxxxx" + p.takeLast(3) else p
@@ -127,6 +148,8 @@ object PhotoTopics {
     // What's pictured decides only for a plain forwarded picture: not people, not a trip, not a camera original.
     val pic = pictureCounts && !n.anyIn(PEOPLE_LABELS) && !n.anyIn(PLACE_LABELS)
     return when {
+      // A hiring poster often shows a car, food or a building too: its words decide.
+      Clue.JOB in clues -> Topic.JOBS
       Clue.PROPERTY in clues || (n.anyIn(BUILDING_LABELS) && ad) -> Topic.PROPERTY
       (pic && n.anyIn(VEHICLE_LABELS)) || Clue.VEHICLE in clues && ad || (n.anyIn(VEHICLE_LABELS) && ad) -> Topic.VEHICLES
       (pic && n.anyIn(JEWELLERY_LABELS)) || (Clue.GOLD in clues && (ad || "metal" in n || "pattern" in n)) || (n.anyIn(JEWELLERY_LABELS) && ad) -> Topic.JEWELLERY

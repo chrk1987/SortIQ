@@ -44,6 +44,37 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   private val _files = MutableStateFlow<List<FileItem>>(emptyList())
   val files: StateFlow<List<FileItem>> = _files.asStateFlow()
 
+  // Forwards: topics the user always keeps, and how many of each topic they have cleared (shown first).
+  private val topicPrefs = TopicPrefs(app)
+  private val _keptTopics = MutableStateFlow(topicPrefs.keptTopics())
+  val keptTopics: StateFlow<Set<String>> = _keptTopics.asStateFlow()
+  private val _clearedTopics = MutableStateFlow(topicPrefs.clearedCounts())
+  val clearedTopics: StateFlow<Map<String, Int>> = _clearedTopics.asStateFlow()
+
+  /**
+   * "Always keep" a forwards topic: its pictures leave the suggestions now and on every scan.
+   * Undoing shows them again from the next scan.
+   */
+  fun setTopicKept(topic: String, kept: Boolean) {
+    topicPrefs.setKept(topic, kept)
+    _keptTopics.value = topicPrefs.keptTopics()
+    if (kept) {
+      _files.update { list ->
+        list.mapNotNull { f ->
+          when {
+            f.topic != topic || f.repeats > 0 -> f
+            f.category == FileCategory.PRODUCT_PHOTO -> null
+            f.bucket == WhatsAppBucket.PRODUCTS -> f.copy(bucket = null, groupTag = "WhatsApp image", topic = "", seller = "", isSelected = false)
+            else -> f.copy(topic = "", seller = "")
+          }
+        }
+      }
+      viewModelScope.launch { events.send(UiEvent.Message("$topic pictures won't be suggested again. Undo from the kept chip.")) }
+    } else {
+      viewModelScope.launch { events.send(UiEvent.Message("$topic pictures will be suggested again from the next scan.")) }
+    }
+  }
+
   val cleanupHistory: StateFlow<List<CleanupHistoryEntry>> = historyDao.observeAll()
     .map { list ->
       list.map {
@@ -381,6 +412,8 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     }
     val removedIds = removed.map { it.id }.toSet()
     val bytes = removed.sumOf { it.fileSizeBytes }
+    topicPrefs.addCleared(removed.filter { it.topic.isNotEmpty() }.groupingBy { it.topic }.eachCount())
+    _clearedTopics.value = topicPrefs.clearedCounts()
 
     _files.update { list -> pruneSingletonGroups(list.filter { it.id !in removedIds }) }
     // Deleted songs must not stay in the player's queue (they would show but never play).

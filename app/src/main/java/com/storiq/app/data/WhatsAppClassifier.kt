@@ -22,15 +22,27 @@ class WhatsAppClassifier {
    * [clues]: comma-separated [PhotoTopics.Clue] tags from the text and any QR code; [seller]: the
    * first mobile number in the text. Both "" / null for photos with people (not read).
    */
-  data class Features(val faceCount: Int, val textChars: Int, val labels: String, val clues: String = "", val seller: String? = null)
+  data class Features(
+    val faceCount: Int, val textChars: Int, val labels: String, val clues: String = "", val seller: String? = null, val textHash: Long = 0L
+  )
 
   /** Text-side signals only, for photos analysed before clues were kept. */
-  data class TextFeatures(val textChars: Int, val clues: String, val seller: String?)
+  data class TextFeatures(val textChars: Int, val clues: String, val seller: String?, val textHash: Long, val faceCount: Int = 0)
 
   private val faces = FaceDetection.getClient(
     FaceDetectorOptions.Builder()
       .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
       .setMinFaceSize(0.08f)
+      .build()
+  )
+  /**
+   * Second, careful look for faces before a picture is called a forward: the fast pass misses small
+   * or partly hidden faces (a baby under a mosquito net, people far away).
+   */
+  private val carefulFaces = FaceDetection.getClient(
+    FaceDetectorOptions.Builder()
+      .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+      .setMinFaceSize(0.04f)
       .build()
   )
   private val labeler = ImageLabeling.getClient(
@@ -45,14 +57,18 @@ class WhatsAppClassifier {
 
   /** The text and QR side: character count, clue tags, seller number. */
   fun readText(bitmap: Bitmap): TextFeatures? = runCatching {
-    readText(InputImage.fromBitmap(bitmap, 0))
+    val image = InputImage.fromBitmap(bitmap, 0)
+    val n = carefulFaceCount(image)
+    if (n > 0) TextFeatures(0, "", null, 0L, faceCount = n) else readText(image)
   }.onFailure { Log.w(TAG, "ML Kit text failed: ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
 
   private fun readText(image: InputImage): TextFeatures {
     val text = Tasks.await(ocr.process(image), TIMEOUT_S, TimeUnit.SECONDS).text
     // A missing QR model shouldn't lose the rest.
     val codes = runCatching { Tasks.await(qr.process(image), TIMEOUT_S, TimeUnit.SECONDS).mapNotNull { it.rawValue } }.getOrDefault(emptyList())
-    return TextFeatures(text.count { it.isLetterOrDigit() }, PhotoTopics.clues(text, codes).joinToString(","), PhotoTopics.seller(text))
+    return TextFeatures(
+      text.count { it.isLetterOrDigit() }, PhotoTopics.clues(text, codes).joinToString(","), PhotoTopics.seller(text), PhotoTopics.textHash(text)
+    )
   }
 
   /**
@@ -64,16 +80,20 @@ class WhatsAppClassifier {
     val image = InputImage.fromBitmap(bitmap, 0)
     val faceCount = Tasks.await(faces.process(image), TIMEOUT_S, TimeUnit.SECONDS).size
     if (faceCount > 0) return@runCatching Features(faceCount, 0, "")
+    carefulFaceCount(image).let { if (it > 0) return@runCatching Features(it, 0, "") }
     val labels = Tasks.await(labeler.process(image), TIMEOUT_S, TimeUnit.SECONDS)
       .sortedByDescending { it.confidence }
       .take(6)
       .joinToString(",") { "${it.text}:${"%.2f".format(java.util.Locale.US, it.confidence)}" }
     val t = readText(image)
-    Features(0, t.textChars, labels, t.clues, t.seller)
+    Features(0, t.textChars, labels, t.clues, t.seller, t.textHash)
   }.onFailure { Log.w(TAG, "ML Kit unavailable or failed: ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
 
+  private fun carefulFaceCount(image: InputImage): Int =
+    Tasks.await(carefulFaces.process(image), TIMEOUT_S, TimeUnit.SECONDS).size
+
   fun close() {
-    runCatching { faces.close(); labeler.close(); ocr.close(); qr.close() }
+    runCatching { carefulFaces.close(); faces.close(); labeler.close(); ocr.close(); qr.close() }
   }
 
   companion object {
