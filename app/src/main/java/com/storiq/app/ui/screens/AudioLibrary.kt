@@ -440,8 +440,8 @@ internal fun GroupCard(
     Row(Modifier.fillMaxWidth().padding(horizontal = if (flat) 14.dp else 10.dp, vertical = if (flat) 7.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
       val tile = Modifier.size(if (flat) 48.dp else 44.dp).clip(if (artist) CircleShape else RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.secondaryContainer)
       // Films, playlists and mixes show the cover of their first song that has one; artists their singer's photo.
-      // Albums and artists with no picture: a still record, like songs with no cover.
-      val record = artist || icon == LibraryView.ALBUMS.icon
+      // Albums, artists, folders and playlists with no picture: a still record, like songs with no cover.
+      val record = artist || icon in listOf(LibraryView.ALBUMS.icon, LibraryView.FOLDERS.icon, LibraryView.PLAYLISTS.icon)
       val none: @Composable () -> Unit = {
         if (record) RecordArt(Modifier.fillMaxSize()) else Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
       }
