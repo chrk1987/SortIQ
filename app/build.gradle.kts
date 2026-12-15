@@ -108,6 +108,8 @@ dependencies {
   implementation(libs.mlkit.labeling)
   implementation(libs.mlkit.faces)
   implementation(libs.mlkit.barcode)
+  // Optional smarter photo recognition (CLIP), model downloaded on request
+  implementation(libs.onnxruntime.android)
   implementation(libs.play.services.auth)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
@@ -130,6 +132,8 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   testImplementation(libs.androidx.compose.ui.test.junit4)
+  // Real org.json for JVM tests (Android's copy is only a stub there)
+  testImplementation("org.json:json:20240303")
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)

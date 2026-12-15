@@ -16,7 +16,7 @@ import com.storiq.app.data.db.AppDatabase
 class StorIQApp : Application(), ImageLoaderFactory {
   val database: AppDatabase by lazy { AppDatabase.build(this) }
   val settings: SettingsRepository by lazy { SettingsRepository(this) }
-  val scanner: StorageScanner by lazy { StorageScanner(this, database.analysisCacheDao()) }
+  val scanner: StorageScanner by lazy { StorageScanner(this, database.analysisCacheDao(), database.photoVectorDao()) }
   val deleter: MediaDeleter by lazy { MediaDeleter(this) }
   val optimizer: MediaOptimizer by lazy { MediaOptimizer(this) }
 

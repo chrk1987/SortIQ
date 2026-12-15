@@ -43,6 +43,7 @@ fun PhotosScreen(
   keptTopics: Set<String> = emptySet(),
   clearedTopics: Map<String, Int> = emptyMap(),
   onKeepTopic: (String, Boolean) -> Unit = { _, _ -> },
+  onOpenSearch: (() -> Unit)? = null,
   onNavigateToCleanup: () -> Unit
 ) {
   val categories = listOf(
@@ -105,12 +106,19 @@ fun PhotosScreen(
         verticalAlignment = Alignment.CenterVertically
       ) {
         Text("Photos Cleanup", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        if (selectedCount > 0) {
-          Badge(
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-          ) {
-            Text("$selectedCount selected", modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), fontSize = 11.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          if (selectedCount > 0) {
+            Badge(
+              containerColor = MaterialTheme.colorScheme.primaryContainer,
+              contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            ) {
+              Text("$selectedCount selected", modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), fontSize = 11.sp)
+            }
+          }
+          if (onOpenSearch != null) {
+            IconButton(onClick = onOpenSearch, modifier = Modifier.size(36.dp)) {
+              Icon(Icons.Default.ImageSearch, contentDescription = "Search photos by words", modifier = Modifier.size(22.dp))
+            }
           }
         }
       }

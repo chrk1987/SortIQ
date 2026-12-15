@@ -43,7 +43,8 @@ fun SettingsScreen(
   onNavigateToDrive: () -> Unit = {},
   onNavigateToPremium: () -> Unit,
   onNavigateToHistory: () -> Unit,
-  onNavigateToCrashes: () -> Unit = {}
+  onNavigateToCrashes: () -> Unit = {},
+  smartCard: @Composable () -> Unit = {}
 ) {
   var showThemeDialog by remember { mutableStateOf(false) }
   var showColorThemeDialog by remember { mutableStateOf(false) }
@@ -303,6 +304,9 @@ fun SettingsScreen(
         }
       }
 
+      // Optional smarter photo recognition (downloaded models)
+      item { smartCard() }
+
       // About & Legal
       item {
         Card(
@@ -350,6 +354,7 @@ fun SettingsScreen(
           "• StorIQ analyses photos, videos and files entirely on your device. Duplicate, similarity and blur detection never upload your media.\n\n" +
             "• Files are only deleted after you confirm in StorIQ and in the Android system dialog.\n\n" +
             "• StorIQ has no accounts, ads or analytics, and collects no personal identifiers.\n\n" +
+            "• Smarter photo recognition is optional. Only the AI model is downloaded (from Hugging Face); your photos are read on the phone and never uploaded.\n\n" +
             "• The optional AI assistant sends only text you type plus anonymous storage totals (counts and sizes, never file names or images) to Google Gemini via Firebase."
         )
       },

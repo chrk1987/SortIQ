@@ -136,6 +136,9 @@ class MainActivity : FragmentActivity() {
       val waSorting by viewModel.waSorting.collectAsStateWithLifecycle()
       val keptTopics by viewModel.keptTopics.collectAsStateWithLifecycle()
       val clearedTopics by viewModel.clearedTopics.collectAsStateWithLifecycle()
+      val smartModels by viewModel.smartModels.collectAsStateWithLifecycle()
+      val smartIndexing by viewModel.smartIndexing.collectAsStateWithLifecycle()
+      var showPhotoSearch by rememberSaveable { mutableStateOf(false) }
       val optimizeProgress by viewModel.optimizeProgress.collectAsStateWithLifecycle()
       val audioRefreshing by viewModel.audioRefreshing.collectAsStateWithLifecycle()
       var showDriveScreen by rememberSaveable { mutableStateOf(false) }
@@ -408,6 +411,7 @@ class MainActivity : FragmentActivity() {
                   keptTopics = keptTopics,
                   clearedTopics = clearedTopics,
                   onKeepTopic = { t, keep -> viewModel.setTopicKept(t, keep) },
+                  onOpenSearch = { showPhotoSearch = true },
                   onNavigateToCleanup = { showCleanupModal = true }
                 )
                 "videos" -> VideosScreen(
@@ -488,7 +492,16 @@ class MainActivity : FragmentActivity() {
                     currentScreen = "ai_curator"
                   },
                   onNavigateToHistory = { showHistoryScreen = true },
-                  onNavigateToCrashes = { showCrashScreen = true }
+                  onNavigateToCrashes = { showCrashScreen = true },
+                  smartCard = {
+                    com.storiq.app.ui.screens.SmartRecognitionCard(
+                      state = smartModels,
+                      indexing = smartIndexing,
+                      onDownload = { viewModel.downloadSmart(it) },
+                      onCancel = { viewModel.cancelSmart(it) },
+                      onRemove = { viewModel.removeSmart(it) }
+                    )
+                  }
                 )
               }
             }
@@ -499,6 +512,20 @@ class MainActivity : FragmentActivity() {
           ScanProgressModal(progress = scanProgress, onHide = { showScanModal = false })
         }
 
+        if (showPhotoSearch) {
+          val rec = smartModels[com.storiq.app.data.smart.SmartRecognition.Feature.RECOGNITION] ?: com.storiq.app.data.smart.SmartRecognition.FeatureState()
+          val search = smartModels[com.storiq.app.data.smart.SmartRecognition.Feature.SEARCH] ?: com.storiq.app.data.smart.SmartRecognition.FeatureState()
+          com.storiq.app.ui.screens.PhotoSearchDialog(
+            ready = rec.ready && search.ready,
+            rec = rec,
+            search = search,
+            indexing = smartIndexing,
+            onDownload = { viewModel.downloadSmart(it) },
+            onSearch = { q -> viewModel.searchPhotos(q) },
+            onDelete = { viewModel.deleteFiles(it) },
+            onDismiss = { showPhotoSearch = false }
+          )
+        }
         if (showCleanupModal) {
           val selectedFiles = files.filter { it.isSelected }
           CleanupConfirmationModal(

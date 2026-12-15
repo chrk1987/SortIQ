@@ -1,6 +1,7 @@
 package com.storiq.app.data.db
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -84,13 +85,14 @@ interface AnalysisCacheDao {
 }
 
 @Database(
-  entities = [CleanupHistoryEntity::class, AnalysisCacheEntity::class],
-  version = 6,
+  entities = [CleanupHistoryEntity::class, AnalysisCacheEntity::class, PhotoVectorEntity::class],
+  version = 7,
   exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
   abstract fun historyDao(): CleanupHistoryDao
   abstract fun analysisCacheDao(): AnalysisCacheDao
+  abstract fun photoVectorDao(): PhotoVectorDao
 
   companion object {
     /** v2 adds per-photo brightness for dark / pocket-shot detection. Keeps cleanup history intact. */
@@ -112,6 +114,13 @@ abstract class AppDatabase : RoomDatabase() {
     }
 
     /** v6: text fingerprint, so look-alike pictures with different text are never taken for repeats. */
+    /** v7: picture fingerprints from the optional smarter recognition model. */
+    val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `photo_vectors` (`uri` TEXT NOT NULL, `sizeBytes` INTEGER NOT NULL, `dateModified` INTEGER NOT NULL, `vec` BLOB NOT NULL, PRIMARY KEY(`uri`))")
+      }
+    }
+
     val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
       override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE analysis_cache ADD COLUMN textHash INTEGER")
@@ -134,8 +143,39 @@ abstract class AppDatabase : RoomDatabase() {
 
     fun build(context: Context): AppDatabase =
       Room.databaseBuilder(context, AppDatabase::class.java, "storiq.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
   }
+}
+
+/**
+ * A photo's fingerprint from the optional smarter recognition model (CLIP): 512 numbers, stored
+ * compactly (see [com.storiq.app.data.smart.ClipVectors]). Used to spot people the face check missed,
+ * to double-check forward topics and to search photos by words. Stays on the phone.
+ */
+@Entity(tableName = "photo_vectors")
+data class PhotoVectorEntity(
+  @PrimaryKey val uri: String,
+  val sizeBytes: Long,
+  val dateModified: Long,
+  @ColumnInfo(typeAffinity = ColumnInfo.BLOB) val vec: ByteArray
+) {
+  override fun equals(other: Any?) = other is PhotoVectorEntity && other.uri == uri && other.sizeBytes == sizeBytes && other.dateModified == dateModified
+  override fun hashCode() = uri.hashCode()
+}
+
+@Dao
+interface PhotoVectorDao {
+  @Query("SELECT * FROM photo_vectors")
+  suspend fun all(): List<PhotoVectorEntity>
+
+  @Upsert
+  suspend fun upsertAll(entries: List<PhotoVectorEntity>)
+
+  @Query("DELETE FROM photo_vectors WHERE uri IN (:uris)")
+  suspend fun deleteByUris(uris: List<String>)
+
+  @Query("DELETE FROM photo_vectors")
+  suspend fun clear()
 }

@@ -208,7 +208,14 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     sortJob = viewModelScope.launch {
       try {
         val analysed = scanner.sortMedia { done, total -> _waSorting.value = done to total }
-        if (analysed > 0 && scanJob?.isActive != true) applyScan(scanner.scan { })
+        _waSorting.value = null
+        // Optional smarter recognition: fingerprints for new photos, then the lists use them.
+        val smart = try {
+          scanner.smartIndex { done, total -> _smartIndexing.value = done to total }
+        } finally {
+          _smartIndexing.value = null
+        }
+        if ((analysed > 0 || smart > 0) && scanJob?.isActive != true) applyScan(scanner.scan { })
       } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -218,6 +225,54 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
       }
     }
   }
+
+  // ---------------------------------------------------------------- smarter photo recognition (optional)
+
+  /** (done, total) while the smarter model reads photos; null when idle. */
+  private val _smartIndexing = MutableStateFlow<Pair<Int, Int>?>(null)
+  val smartIndexing: StateFlow<Pair<Int, Int>?> = _smartIndexing.asStateFlow()
+  val smartModels = com.storiq.app.data.smart.SmartRecognition.state
+
+  init {
+    com.storiq.app.data.smart.SmartRecognition.refresh(app)
+  }
+
+  fun downloadSmart(feature: com.storiq.app.data.smart.SmartRecognition.Feature) {
+    com.storiq.app.data.smart.SmartRecognition.download(getApplication(), feature) {
+      // The picture model is here: read the photos with it, then rebuild the lists.
+      if (feature == com.storiq.app.data.smart.SmartRecognition.Feature.RECOGNITION) {
+        viewModelScope.launch(Dispatchers.Main) { startWhatsAppSorting() }
+      }
+    }
+  }
+
+  fun cancelSmart(feature: com.storiq.app.data.smart.SmartRecognition.Feature) =
+    com.storiq.app.data.smart.SmartRecognition.cancel(feature)
+
+  /** Deletes a model. Without the picture model, search can't work either, so both go with it. */
+  fun removeSmart(feature: com.storiq.app.data.smart.SmartRecognition.Feature) {
+    val sr = com.storiq.app.data.smart.SmartRecognition
+    viewModelScope.launch {
+      sortJob?.cancel()
+      if (feature == com.storiq.app.data.smart.SmartRecognition.Feature.RECOGNITION) {
+        sr.remove(getApplication(), com.storiq.app.data.smart.SmartRecognition.Feature.SEARCH)
+        sr.remove(getApplication(), com.storiq.app.data.smart.SmartRecognition.Feature.RECOGNITION)
+        withContext(Dispatchers.IO) { deps.database.photoVectorDao().clear() }
+        if (scanJob?.isActive != true) applyScan(scanner.scan { })
+      } else sr.remove(getApplication(), feature)
+    }
+  }
+
+  /** Photos matching typed words, best first; null when the search model isn't downloaded. */
+  suspend fun searchPhotos(query: String): List<FileItem>? = withContext(Dispatchers.Default) {
+    val text = com.storiq.app.data.smart.ClipText.get(getApplication()) ?: return@withContext null
+    val q = query.trim()
+    if (q.isEmpty()) return@withContext emptyList()
+    scanner.searchPhotos(text.embed("a photo of $q"))
+  }
+
+  /** Delete (or move to trash) files picked outside the cleanup lists, e.g. from photo search. */
+  fun deleteFiles(items: List<FileItem>) = executeCleanupItems(items)
 
   private val _audioRefreshing = MutableStateFlow(false)
   val audioRefreshing: StateFlow<Boolean> = _audioRefreshing.asStateFlow()
@@ -443,6 +498,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
       )
     )
     deps.database.analysisCacheDao().deleteByUris(removed.mapNotNull { it.uri?.toString() })
+    deps.database.photoVectorDao().deleteByUris(removed.mapNotNull { it.uri?.toString() })
     val failed = requested.size - removed.size
     val msg = buildString {
       append(if (trash) "Moved ${removed.size} items to trash (${Formatters.size(bytes)}). Space is freed when the trash is emptied."

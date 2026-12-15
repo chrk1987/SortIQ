@@ -15,6 +15,11 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.storiq.app.data.db.AnalysisCacheDao
 import com.storiq.app.data.db.AnalysisCacheEntity
+import com.storiq.app.data.db.PhotoVectorEntity
+import com.storiq.app.data.smart.ClipImage
+import com.storiq.app.data.smart.ClipScores
+import com.storiq.app.data.smart.ClipVectors
+import com.storiq.app.data.smart.SmartRecognition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -41,7 +46,8 @@ data class StorageVolumeInfo(
 
 class StorageScanner(
   private val context: Context,
-  private val cacheDao: AnalysisCacheDao
+  private val cacheDao: AnalysisCacheDao,
+  private val vectorDao: com.storiq.app.data.db.PhotoVectorDao
 ) {
   private val resolver = context.contentResolver
   /** MediaStore volume name → "Phone" / "SD card" / "USB drive"; refreshed at every scan. */
@@ -172,6 +178,17 @@ class StorageScanner(
     val cache = cacheDao.all().associateBy { it.uri }.toMutableMap()
     // Topics the user chose to always keep: never suggested.
     val keptTopics = TopicPrefs(context).keptTopics()
+    // Optional smarter recognition (downloaded by the user): fingerprints made by smartIndex().
+    val clip = if (SmartRecognition.isReady(context, SmartRecognition.Feature.RECOGNITION)) ClipScores.get(context) else null
+    val vectorRows = if (clip == null) emptyMap() else vectorDao.all().associateBy { it.uri }
+    val vectors = HashMap<String, FloatArray?>()
+    fun vectorOf(m: RawMedia): FloatArray? = vectors.getOrPut(m.key) {
+      vectorRows[m.key]?.takeIf { it.sizeBytes == m.size && it.dateModified == m.dateModified }?.let { ClipVectors.unpack(it.vec) }
+    }
+    val personMemo = HashMap<String, Boolean>()
+    /** The model sees a person (the face check can miss small, turned or hidden faces): treat like a face. */
+    fun personLike(m: RawMedia): Boolean = clip != null && m.kind == Kind.IMAGE &&
+      personMemo.getOrPut(m.key) { vectorOf(m)?.let { clip.personProb(it) >= ClipScores.PERSON_MIN } ?: false }
     fun cached(m: RawMedia): AnalysisCacheEntity? =
       cache[m.key]?.takeIf { it.sizeBytes == m.size && it.dateModified == m.dateModified }
     val updates = java.util.concurrent.ConcurrentHashMap<String, AnalysisCacheEntity>()
@@ -274,16 +291,25 @@ class StorageScanner(
     fun forwardOf(m: RawMedia): Forward? {
       val e = entryFor(m)
       if ((e.faceCount ?: return null) > 0) return null
+      if (personLike(m)) return null
       // Text not read yet (or being read again): it might be a payment or a bill, so no topic for now.
       val clues = PhotoTopics.parseClues(e.textClues ?: return null)
       val seller = e.seller?.takeIf { (sellerCounts[it] ?: 0) >= SELLER_MIN }
       val picture = !PhotoTopics.looksLikeCameraPhoto(m.name, m.width, m.height)
-      val topic = PhotoTopics.topicFor(e.labels.orEmpty(), clues, picture) ?: if (seller != null) PhotoTopics.Topic.SALE else return null
+      var topic = PhotoTopics.topicFor(e.labels.orEmpty(), clues, picture)
+      // Topic from picture labels alone (no deciding words): the smarter model may drop or correct it.
+      val personal = PhotoTopics.Clue.PAYMENT in clues || PhotoTopics.Clue.QR_UPI in clues
+      if (clip != null && !personal && PhotoTopics.topicFor("", clues) == null) vectorOf(m)?.let { v ->
+        val (kind, sure) = clip.kind(v)
+        topic = ClipScores.secondOpinion(topic, kind, sure, picture)
+      }
+      topic = topic ?: if (seller != null && !personal) PhotoTopics.Topic.SALE else return null
       return Forward(topic, clues, seller)
     }
 
     /** Documents, payment QR codes and close-ups of hands or skin stay out, unless plainly an advert. */
     fun keepAsPersonal(m: RawMedia, labels: String, fwd: Forward?): Boolean {
+      if (personLike(m)) return true
       val clues = PhotoTopics.parseClues(entryFor(m).textClues)
       if (PhotoTopics.Clue.QR_UPI in clues || PhotoTopics.Clue.PAYMENT in clues) return true
       if (WhatsAppClassifier.isDocument(labels) && !(fwd?.isBrochure ?: false)) return true
@@ -304,7 +330,7 @@ class StorageScanner(
       if (m.isWaStickerOrGif) return WhatsAppBucket.STICKERS_GIFS to "Sticker or GIF"
       val e = entryFor(m)
       val faces = e.faceCount ?: return null // not analysed (yet): treat as personal
-      if (faces > 0) return null
+      if (faces > 0 || personLike(m)) return null
       if (m.kind == Kind.IMAGE) {
         val labels = e.labels.orEmpty()
         val fwd = forwardOf(m)
@@ -331,7 +357,7 @@ class StorageScanner(
     fun typeFor(m: RawMedia): Pair<FileCategory, String>? {
       val e = entryFor(m)
       val faces = e.faceCount ?: return null
-      if (faces > 0) return null
+      if (faces > 0 || personLike(m)) return null
       val labels = e.labels.orEmpty()
       val text = e.textChars ?: 0
       val fwd = if (m.isCamera) null else forwardOf(m)
@@ -507,6 +533,72 @@ class StorageScanner(
         .thenByDescending { it.isOriginal }
     )
     ScanResult(ordered, summary, optimizable)
+  }
+
+  // ---------------------------------------------------------------- smarter recognition (optional model)
+
+  /** Photos with no fingerprint yet (or changed since): forward candidates first, then the rest, newest first. */
+  private suspend fun smartPending(): List<RawMedia> {
+    val have = vectorDao.all().associateBy { it.uri }
+    val cache = cacheDao.all().associateBy { it.uri }
+    val images = queryMedia(Kind.IMAGE).filter { it.size > 0 && !it.isStorIQOutput && !it.isWaStickerOrGif && it.mime != "image/gif" }
+    // Fingerprints of photos that are gone.
+    val present = images.map { it.key }.toHashSet()
+    have.keys.filter { it !in present }.chunked(500).forEach { vectorDao.deleteByUris(it) }
+    return images.filter { m -> have[m.key]?.let { it.sizeBytes == m.size && it.dateModified == m.dateModified } != true }
+      .sortedWith(
+        compareByDescending<RawMedia> { m -> cache[m.key]?.faceCount == 0 && (!m.isCamera || m.isWhatsApp) }
+          .thenByDescending { it.isWhatsApp }
+          .thenByDescending { it.dateMillis }
+      )
+  }
+
+  suspend fun smartPendingCount(): Int = withContext(Dispatchers.IO) {
+    if (!SmartRecognition.isReady(context, SmartRecognition.Feature.RECOGNITION)) 0 else smartPending().size
+  }
+
+  /**
+   * Background pass with the optional picture model: one fingerprint per photo, saved every
+   * [SAVE_EVERY] so it resumes after the phone locks. Returns how many photos were done.
+   */
+  suspend fun smartIndex(onProgress: (done: Int, total: Int) -> Unit): Int = withContext(Dispatchers.IO) {
+    val model = ClipImage.get(context) ?: return@withContext 0
+    val pending = smartPending()
+    if (pending.isEmpty()) return@withContext 0
+    var done = 0
+    var saved = 0
+    pending.chunked(SAVE_EVERY).forEach { chunk ->
+      coroutineContext.ensureActive()
+      val batch = chunk.mapNotNull { m ->
+        val bmp = ImageAnalyzer.loadThumbnail(resolver, m.uri, SMART_EDGE)
+        val row = bmp?.let {
+          try {
+            runCatching { PhotoVectorEntity(m.key, m.size, m.dateModified, ClipVectors.pack(model.embed(it))) }.getOrNull()
+          } finally {
+            it.recycle()
+          }
+        }
+        onProgress(++done, pending.size)
+        row
+      }
+      if (batch.isNotEmpty()) vectorDao.upsertAll(batch)
+      saved += batch.size
+    }
+    saved
+  }
+
+  /**
+   * Photos that best match words typed by the user (search needs both models). Every photo with a
+   * fingerprint is searched, people included: this is for finding, not for suggesting.
+   */
+  suspend fun searchPhotos(query: FloatArray, limit: Int = SEARCH_LIMIT): List<FileItem> = withContext(Dispatchers.IO) {
+    val byKey = queryMedia(Kind.IMAGE).associateBy { it.key }
+    // Only photos still on the phone take part, so gone files don't skew the average.
+    val rows = vectorDao.all().filter { it.uri in byKey }
+    val scores = FloatArray(rows.size) { ClipScores.match(query, ClipVectors.unpack(rows[it].vec)) }
+    ClipScores.pickMatches(scores, limit).mapNotNull { i ->
+      byKey[rows[i].uri]?.toItem(FileCategory.SIMILAR, groupTag = "Search match")
+    }
   }
 
   /** Photos (any storage) and received WhatsApp clips that still need on-device ML analysis. */
@@ -930,6 +1022,9 @@ class StorageScanner(
     private const val BRIGHT_THRESHOLD = 245.0 // near-white frame
     private const val WA_SHORT_VIDEO_MS = 60_000L
     private const val SAVE_EVERY = 50
+    /** Thumbnail size for the smarter model (it looks at 224×224). */
+    private const val SMART_EDGE = 320
+    private const val SEARCH_LIMIT = 120
     private const val SENT_MATCH_HAMMING = 4
     private const val BATCH_GAP_MS = 90_000L
     private const val BATCH_MIN = 8
