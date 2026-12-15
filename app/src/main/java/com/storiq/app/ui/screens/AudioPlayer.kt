@@ -992,6 +992,17 @@ private fun LedVisualizer(
             Canvas(Modifier.padding(4.dp).aspectRatio(2f)) { tick; drawArc(meter[i], voice) }
           }
         }
+        VisualMode.SCANNER -> Canvas(Modifier.fillMaxSize().padding(top = 18.dp, bottom = if (big) 8.dp else 2.dp)) {
+          tick; drawScanner(anim.sweep, maxOf(meter[0], meter[1]), voice, leds = if (big) 16 else 28)
+        }
+        VisualMode.RAIN -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawCodeRain(shown, anim.rain, voice, rows = if (big) 26 else 9) }
+        VisualMode.RIPPLES -> Canvas(Modifier.fillMaxSize().padding(top = 16.dp)) { tick; drawRipples(anim.history, voice, rings = if (big) 16 else 6) }
+        VisualMode.SKYLINE -> Canvas(Modifier.fillMaxSize().padding(top = if (big) 14.dp else 20.dp)) { tick; drawSkyline(shown, peaks, maxOf(meter[0], meter[1]), voice, big) }
+        VisualMode.HEARTBEAT -> Canvas(Modifier.fillMaxSize().padding(top = 16.dp)) { tick; drawHeartbeat(anim.history, shown, voice) }
+        VisualMode.FIREWORKS -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawFireworks(anim.history, anim.firstRow, voice, big) }
+        VisualMode.WARP -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawWarp(anim.clock, maxOf(meter[0], meter[1]), voice, big) }
+        VisualMode.LAVA -> Canvas(Modifier.fillMaxSize().padding(top = 16.dp)) { tick; drawLava(shown, anim.clock, voice, big) }
+        VisualMode.PIANO -> Canvas(Modifier.fillMaxSize().padding(top = 18.dp)) { tick; drawPiano(shown, voice) }
         VisualMode.NAME -> Canvas(Modifier.fillMaxSize().padding(top = 17.dp)) {
           tick
           drawName(name, nameStyle, shown, maxOf(meter[0], meter[1]), tick / 1e9f, playing)
@@ -1064,6 +1075,14 @@ private class LedMotion {
   /** Recent spectrum lines for the waterfall, oldest first; one every [ROW_SEC]. */
   val history = ArrayList<FloatArray>()
   private var sinceRow = 0f
+  /** Scanner: sweeps so far (0..1 = there and back); faster when louder. */
+  var sweep = 0f
+  /** Code rain: how far each band's stream has fallen, in rows; faster when that band is louder. */
+  val rain = FloatArray(Spectrum.BANDS) { it * 2.7f }
+  /** Warp speed and lava lamp: a clock that runs faster when the music is louder. */
+  var clock = 0f
+  /** How many lines the history has ever had: numbers its oldest line, so fireworks keep their place. */
+  var firstRow = 0L
 
   /** Advances by [dt] seconds toward [s]; false once everything has settled at zero. */
   fun step(s: Spectrum, dt: Float): Boolean {
@@ -1097,11 +1116,17 @@ private class LedMotion {
     val wanted = (0.8f / peak.coerceAtLeast(0.05f)).coerceIn(1f, 16f)
     scopeGain += (wanted - scopeGain) * (1f - kotlin.math.exp(-dt / 0.5f))
     if (s.kind != kind) kind = s.kind
+    val loud = maxOf(meter[0], meter[1])
+    if (loud > 0.001f) {
+      sweep = (sweep + dt * (0.3f + 1.4f * loud)) % 1000f
+      for (i in rain.indices) rain[i] = (rain[i] + dt * (3f + 14f * shown[i])) % 10_000f
+      clock = (clock + dt * (0.25f + 1.8f * loud)) % 100_000f
+    }
     sinceRow += dt
     if (sinceRow >= ROW_SEC) {
       sinceRow = 0f
       history.add(shown.copyOf())
-      if (history.size > HISTORY) history.removeAt(0)
+      if (history.size > HISTORY) { history.removeAt(0); firstRow++ }
     }
     if (history.any { line -> line.any { it > 0.01f } }) moving = true
     return moving

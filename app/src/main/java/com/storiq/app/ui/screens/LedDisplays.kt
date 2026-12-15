@@ -57,6 +57,15 @@ internal enum class VisualMode(val label: String) {
   BUBBLES("Pulse dots"),
   CURVE("Spectrum line"),
   ARCS("LED arcs"),
+  SCANNER("Scanner"),
+  RAIN("Code rain"),
+  RIPPLES("Ripples"),
+  SKYLINE("Skyline"),
+  HEARTBEAT("Heartbeat"),
+  FIREWORKS("Fireworks"),
+  WARP("Warp speed"),
+  LAVA("Lava lamp"),
+  PIANO("Piano keys"),
   NAME("Name"),
   OFF("Off")
 }
