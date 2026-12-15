@@ -252,7 +252,10 @@ fun AudioFileCard(file: FileItem, onToggle: () -> Unit, onPlay: () -> Unit, badg
   ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
       SongPicture(file, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer)) {
-        Icon(
+        // A song with no cover: the still record (calls, recordings and tones keep their own icons).
+        if (file.groupTag !in setOf(com.storiq.app.data.StorageScanner.AUDIO_CALL, com.storiq.app.data.StorageScanner.AUDIO_RECORDING, com.storiq.app.data.StorageScanner.AUDIO_TONE)) {
+          RecordArt(Modifier.fillMaxSize())
+        } else Icon(
           when (file.groupTag) {
             com.storiq.app.data.StorageScanner.AUDIO_CALL -> Icons.Default.Call
             com.storiq.app.data.StorageScanner.AUDIO_RECORDING -> Icons.Default.Mic
