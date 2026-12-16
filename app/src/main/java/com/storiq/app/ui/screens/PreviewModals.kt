@@ -76,6 +76,7 @@ import com.storiq.app.data.FileCategory
 import com.storiq.app.data.FileItem
 import com.storiq.app.data.FileSource
 import com.storiq.app.data.Formatters
+import com.storiq.app.data.VideoResume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -465,18 +466,29 @@ private fun VideoPlayer(
 ) {
   val context = LocalContext.current
   // Player with Auto volume (lifts quiet downloads) and Noise boost on its own audio session.
+  // Picks up where this video was last left.
+  val resumeKey = file.uri.toString()
+  val resumedAt = remember(file.id) { VideoResume.position(context, resumeKey, file.durationMs) }
   val sound = remember(file.id) {
     VideoSound(context).apply {
-      player.setMediaItem(MediaItem.fromUri(file.uri!!))
+      player.setMediaItem(MediaItem.fromUri(file.uri!!), resumedAt)
       player.prepare()
       player.playWhenReady = true
     }
   }
   val player = sound.player
-  DisposableEffect(sound) { onDispose { sound.release() } }
+  fun savePlace() {
+    if (player.playbackState == Player.STATE_ENDED) VideoResume.clear(context, resumeKey)
+    else VideoResume.save(context, resumeKey, player.currentPosition, player.duration.takeIf { it > 0 } ?: file.durationMs)
+  }
+  DisposableEffect(sound) { onDispose { savePlace(); sound.release() } }
+  var showResumed by remember(file.id) { mutableStateOf(resumedAt > 0) }
+  LaunchedEffect(showResumed) { if (showResumed) { delay(5_000); showResumed = false } }
   LaunchedEffect(sound) {
     SmartVolume.ensureListening(context)
+    var ticks = 0
     while (true) {
+      if (++ticks % 50 == 0 && player.isPlaying) savePlace()
       SmartVolume.videoPlaying = player.isPlaying
       sound.leveler.tick(0.1f)
       com.storiq.app.data.audio.HearingCare.tick(0.1f, player.isPlaying, sound.leveler.recentDb, sound.leveler.appliedDb, player.volume == 0f)
@@ -552,52 +564,68 @@ private fun VideoPlayer(
     }
   }
 
-  val controls: @Composable (Modifier) -> Unit = { modifier ->
+  // Extra controls sit on the picture (top right), coming and going with the player's own.
+  var menuOpen by remember { mutableStateOf(false) }
+  var flash by remember { mutableStateOf<Pair<androidx.compose.ui.graphics.vector.ImageVector, String>?>(null) }
+  LaunchedEffect(flash) { if (flash != null) { delay(900); flash = null } }
+  fun poke() { playerView?.showController() } // keep everything up while these are being used
+  val overlay: @Composable (Modifier) -> Unit = { modifier ->
     Row(
-      modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
-      horizontalArrangement = Arrangement.spacedBy(2.dp),
+      modifier
+        .fillMaxWidth()
+        .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)))
+        .padding(horizontal = 6.dp, vertical = 4.dp),
+      horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
       verticalAlignment = Alignment.CenterVertically
     ) {
-      VideoControl(
-        icon = if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-        label = if (muted) "Muted" else "Sound",
-        active = muted
-      ) { muted = !muted; player.volume = if (muted) 0f else 1f }
-      VideoControl(
-        icon = Icons.Default.AutoFixHigh,
-        label = if (autoLevel && gain.autoDb > 0) "+${gain.autoDb} dB" else "Auto vol",
-        active = autoLevel
-      ) { SmartVolume.setAutoLevel(context, !autoLevel) }
-      VideoControl(
-        icon = Icons.Default.Hearing,
-        label = if (noiseBoost && gain.noiseDb > 0) "Noise +${gain.noiseDb}" else "Noise",
-        active = noiseBoost,
-        onClick = toggleNoise
-      )
-      VideoControl(
-        icon = Icons.Default.HealthAndSafety,
-        label = hearing.levelDb?.takeIf { it >= 85 }?.let { "$it dB" } ?: "Ears ${(hearing.dose * 100).toInt()}%",
-        active = (hearing.levelDb ?: 0) >= 85 || hearing.limitOn
-      ) { showHearing = true }
-      VideoControl(icon = Icons.Default.Speed, label = "${speed}×", active = speed != 1f) {
-        speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; 0.5f -> 0.75f; else -> 1f }
-        player.setPlaybackSpeed(speed)
+      OverlayIcon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp, if (muted) "Unmute" else "Mute", muted) {
+        poke(); muted = !muted; player.volume = if (muted) 0f else 1f
       }
-      VideoControl(icon = Icons.Default.Repeat, label = "Loop", active = looping) {
-        looping = !looping
-        player.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+      Surface(
+        onClick = {
+          poke()
+          speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; 0.5f -> 0.75f; else -> 1f }
+          player.setPlaybackSpeed(speed)
+          flash = Icons.Default.Speed to "Speed ${speed}×"
+        },
+        shape = RoundedCornerShape(8.dp),
+        color = Color.White.copy(alpha = 0.15f),
+        modifier = Modifier.height(28.dp).padding(horizontal = 4.dp)
+      ) {
+        Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+          Text("${speed}×", color = if (speed != 1f) MaterialTheme.colorScheme.primary else Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        }
       }
-      VideoControl(icon = Icons.Default.AspectRatio, label = fit.label, active = fit != VideoFit.FIT) {
+      OverlayIcon(Icons.Default.AspectRatio, "Picture: ${fit.label}", fit != VideoFit.FIT) {
+        poke()
         fit = VideoFit.entries[(fit.ordinal + 1) % VideoFit.entries.size]
         lastFit = fit
+        flash = Icons.Default.AspectRatio to fit.label
       }
-      VideoControl(
-        icon = if (fullView) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-        label = if (fullView) "Exit full" else "Full view",
-        active = fullView,
-        onClick = onFullView
-      )
-      VideoControl(icon = Icons.Default.Lock, label = "Lock", active = false, onClick = onLock)
+      OverlayIcon(if (fullView) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, if (fullView) "Exit full view" else "Full view", fullView) {
+        poke(); onFullView()
+      }
+      OverlayIcon(Icons.Default.Lock, "Lock touches", false) { onLock() }
+      Box {
+        OverlayIcon(Icons.Default.MoreVert, "More", menuOpen || autoLevel || noiseBoost || looping) { poke(); menuOpen = true }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+          ChoiceItem(if (autoLevel && gain.autoDb > 0) "Auto volume · +${gain.autoDb} dB" else "Auto volume", autoLevel) {
+            menuOpen = false; SmartVolume.setAutoLevel(context, !autoLevel)
+          }
+          ChoiceItem(if (noiseBoost && gain.noiseDb > 0) "Noise boost · +${gain.noiseDb} dB" else "Noise boost", noiseBoost) {
+            menuOpen = false; toggleNoise()
+          }
+          ChoiceItem("Loop this video", looping) {
+            menuOpen = false
+            looping = !looping
+            player.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+          }
+          ChoiceItem(
+            "Ear care · " + (hearing.levelDb?.takeIf { it >= 85 }?.let { "$it dB now" } ?: "${(hearing.dose * 100).toInt()}% today"),
+            (hearing.levelDb ?: 0) >= 85 || hearing.limitOn
+          ) { menuOpen = false; showHearing = true }
+        }
+      }
     }
   }
 
@@ -715,6 +743,22 @@ private fun VideoPlayer(
             modifier = Modifier.align(if (s < 0) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 24.dp)
           )
         }
+        if (showResumed) {
+          Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color.Black.copy(alpha = 0.7f),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (fullView) 120.dp else 96.dp)
+          ) {
+            Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+              Text("Resumed at ${Formatters.duration(resumedAt)}", color = Color.White, fontSize = 11.sp)
+              TextButton(
+                onClick = { player.seekTo(0); VideoResume.clear(context, resumeKey); showResumed = false },
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                modifier = Modifier.height(32.dp)
+              ) { Text("Start over", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) }
+            }
+          }
+        }
         if (boosted) {
           GestureBadge(
             icon = Icons.Default.FastForward,
@@ -723,18 +767,17 @@ private fun VideoPlayer(
             modifier = Modifier.align(Alignment.TopCenter).padding(top = if (fullView) 64.dp else 12.dp)
           )
         }
-      }
-      if (!fullView) controls(Modifier)
-    }
-    // In full view the extra controls float over the picture, coming and going with the player's own.
-    if (fullView) {
-      AnimatedVisibility(
-        visible = controlsShown && !locked,
-        enter = fadeIn(),
-        exit = fadeOut(),
-        modifier = Modifier.align(Alignment.TopCenter)
-      ) {
-        controls(Modifier.background(Color.Black.copy(alpha = 0.55f)).windowInsetsPadding(WindowInsets.displayCutout))
+        flash?.let { (icon, text) ->
+          GestureBadge(icon = icon, text = text, level = null, modifier = Modifier.align(Alignment.TopCenter).padding(top = 52.dp))
+        }
+        androidx.compose.animation.AnimatedVisibility(
+          visible = (controlsShown || menuOpen) && !locked,
+          enter = fadeIn(),
+          exit = fadeOut(),
+          modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+          overlay(if (fullView) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier)
+        }
       }
     }
     if (locked) LockShield(onUnlock = onLock)
@@ -806,12 +849,11 @@ private fun GestureBadge(icon: androidx.compose.ui.graphics.vector.ImageVector, 
   }
 }
 
+/** A bare icon on the picture; tinted when its setting is on. */
 @Composable
-private fun VideoControl(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
-  val tint = if (active) MaterialTheme.colorScheme.primary else Color.White
-  Column(horizontalAlignment = Alignment.CenterHorizontally) {
-    IconButton(onClick = onClick, modifier = Modifier.size(36.dp)) { Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp)) }
-    Text(label, color = tint, fontSize = 9.sp, lineHeight = 11.sp)
+private fun OverlayIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+  IconButton(onClick = onClick, modifier = Modifier.size(36.dp)) {
+    Icon(icon, contentDescription = label, tint = if (active) MaterialTheme.colorScheme.primary else Color.White, modifier = Modifier.size(20.dp))
   }
 }
 
