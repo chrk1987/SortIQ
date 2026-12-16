@@ -1,6 +1,24 @@
 package com.storiq.app.ui.screens
 
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.VideoSize
+import androidx.media3.ui.TimeBar
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import android.content.Intent
 import android.os.Build
 import android.provider.MediaStore
@@ -86,11 +104,32 @@ fun PhotoFullscreenPreview(
   var chromeVisible by remember { mutableStateOf(true) }
   var zoomed by remember { mutableStateOf(false) }
   var showInfo by remember { mutableStateOf(false) }
+  // Video full view (no bars, landscape for wide videos) and touch lock.
+  var fullView by remember { mutableStateOf(false) }
+  var locked by remember { mutableStateOf(false) }
+  val scope = rememberCoroutineScope()
+  fun videoNear(from: Int, step: Int): Int? {
+    var i = from + step
+    while (i in files.indices) { if (files[i].isVideo && files[i].uri != null) return i; i += step }
+    return null
+  }
 
-  BackHandler { if (showInfo) showInfo = false else onDismiss() }
-  LaunchedEffect(pager.currentPage) { zoomed = false }
+  // Back steps out one layer at a time: details, lock, full view, then the viewer itself.
+  fun back() {
+    when {
+      showInfo -> showInfo = false
+      locked -> locked = false
+      fullView -> fullView = false
+      else -> onDismiss()
+    }
+  }
+  BackHandler { back() }
+  LaunchedEffect(pager.currentPage) {
+    zoomed = false
+    if (!activeFile.isVideo) { fullView = false; locked = false }
+  }
 
-  Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+  Dialog(onDismissRequest = { back() }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
     Box(
       modifier = Modifier
         .fillMaxSize()
@@ -99,7 +138,7 @@ fun PhotoFullscreenPreview(
       // Media: swipe left/right between files (disabled while zoomed so panning works).
       HorizontalPager(
         state = pager,
-        userScrollEnabled = !zoomed,
+        userScrollEnabled = !zoomed && !locked,
         key = { files[it].id },
         modifier = Modifier.fillMaxSize()
       ) { page ->
@@ -108,7 +147,17 @@ fun PhotoFullscreenPreview(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
           when {
             file.isVideo && file.uri != null && isCurrent ->
-              Box(Modifier.fillMaxSize().padding(top = 72.dp, bottom = 120.dp)) { VideoPlayer(file) }
+              Box(Modifier.fillMaxSize().then(if (fullView) Modifier else Modifier.padding(top = 72.dp, bottom = 120.dp))) {
+                VideoPlayer(
+                  file = file,
+                  fullView = fullView,
+                  locked = locked,
+                  onPrevious = videoNear(page, -1)?.let { i -> { scope.launch { pager.animateScrollToPage(i) } } },
+                  onNext = videoNear(page, 1)?.let { i -> { scope.launch { pager.animateScrollToPage(i) } } },
+                  onFullView = { fullView = !fullView },
+                  onLock = { locked = !locked }
+                )
+              }
             file.isImage && file.uri != null -> ZoomableImage(
               file = file,
               onZoomChanged = { if (isCurrent) zoomed = it },
@@ -127,7 +176,7 @@ fun PhotoFullscreenPreview(
 
       // Top bar
       AnimatedVisibility(
-        visible = chromeVisible,
+        visible = chromeVisible && !fullView && !locked,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.align(Alignment.TopCenter)
@@ -173,7 +222,7 @@ fun PhotoFullscreenPreview(
 
       // Bottom: details panel + selection bar
       AnimatedVisibility(
-        visible = chromeVisible,
+        visible = chromeVisible && !fullView && !locked,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.align(Alignment.BottomCenter)
@@ -327,11 +376,93 @@ private fun ZoomableImage(file: FileItem, onZoomChanged: (Boolean) -> Unit, onTa
   }
 }
 
-/** Media3 player: built-in seek bar, ±10 s, playback speed (gear menu), plus mute, loop and fit/fill. */
+/** How the picture sits in the frame: letterboxed, cropped to fill, stretched, or forced to a ratio. */
+@OptIn(UnstableApi::class)
+private enum class VideoFit(val label: String, val ratio: Float?, val mode: Int) {
+  FIT("Fit", null, AspectRatioFrameLayout.RESIZE_MODE_FIT),
+  CROP("Crop", null, AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
+  STRETCH("Stretch", null, AspectRatioFrameLayout.RESIZE_MODE_FILL),
+  WIDE("16:9", 16f / 9f, AspectRatioFrameLayout.RESIZE_MODE_FILL),
+  CLASSIC("4:3", 4f / 3f, AspectRatioFrameLayout.RESIZE_MODE_FILL)
+}
+
+/** Kept while the app runs, so the next video opens the way the last one was watched. */
+private var lastFit = VideoFit.FIT
+
+/** Offers ⏮ ⏭ in the stock controls, moving to the previous / next video in the list. */
+@OptIn(UnstableApi::class)
+private class SkipPlayer(
+  player: Player,
+  private val toPrevious: () -> (() -> Unit)?,
+  private val toNext: () -> (() -> Unit)?
+) : ForwardingPlayer(player) {
+  override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon().apply {
+    if (toNext() != null) addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+    if (toPrevious() != null) addAll(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+  }.build()
+
+  override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
+
+  override fun seekToNext() { val go = toNext(); if (go != null) go() else super.seekToNext() }
+  override fun seekToNextMediaItem() = seekToNext()
+
+  /** Like a music player: past the first 3 s, ⏮ restarts this video; otherwise it goes back one. */
+  override fun seekToPrevious() {
+    val go = toPrevious()
+    if (go == null || currentPosition > 3_000) seekTo(0) else go()
+  }
+  override fun seekToPreviousMediaItem() = seekToPrevious()
+}
+
+/** The phone's own brightness as 0–1; some phones use a scale far above the standard 0–255. */
+@android.annotation.SuppressLint("DiscouragedApi")
+private fun systemBrightness(context: Context): Float {
+  val raw = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
+  if (raw < 0) return 0.5f
+  val res = android.content.res.Resources.getSystem()
+  val id = res.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+  val max = if (id != 0) runCatching { res.getInteger(id) }.getOrDefault(255) else 255
+  return if (raw <= max) raw / max.toFloat() else 0.5f
+}
+
+/** Remembers taps between gestures, for double-tap seeking. */
+private class TapMemory { var at = 0L; var side = 0; var streak = 0 }
+
+/** Whether a touch at ([x], [y]) lands on one of the player's own buttons or its seek bar. */
+private fun hitsControl(root: View, x: Float, y: Float): Boolean {
+  val base = IntArray(2).also { root.getLocationOnScreen(it) }
+  val at = IntArray(2)
+  fun walk(v: View): Boolean {
+    if (!v.isShown) return false
+    val large = v.width > root.width * 0.9f && v.height > root.height * 0.5f
+    if (v !== root && !large && (v.isClickable || v is TimeBar)) {
+      v.getLocationOnScreen(at)
+      val lx = x + base[0] - at[0]
+      val ly = y + base[1] - at[1]
+      if (lx >= 0 && ly >= 0 && lx < v.width && ly < v.height) return true
+    }
+    return v is ViewGroup && (0 until v.childCount).any { walk(v.getChildAt(it)) }
+  }
+  return walk(root)
+}
+
+/**
+ * Media3 player: seek bar, ±10 s, ⏮ ⏭ between videos, speed (gear menu), subtitles when present;
+ * swipe up/down on the left for brightness and on the right for volume, double-tap the sides to
+ * jump 10 s (the middle to pause), hold for 2× speed; plus mute, loop, picture fit, full view and lock.
+ */
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VideoPlayer(file: FileItem) {
+private fun VideoPlayer(
+  file: FileItem,
+  fullView: Boolean,
+  locked: Boolean,
+  onPrevious: (() -> Unit)?,
+  onNext: (() -> Unit)?,
+  onFullView: () -> Unit,
+  onLock: () -> Unit
+) {
   val context = LocalContext.current
   // Player with Auto volume (lifts quiet downloads) and Noise boost on its own audio session.
   val sound = remember(file.id) {
@@ -361,30 +492,70 @@ private fun VideoPlayer(file: FileItem) {
 
   var muted by remember(file.id) { mutableStateOf(false) }
   var looping by remember(file.id) { mutableStateOf(false) }
-  var fill by remember(file.id) { mutableStateOf(false) }
+  var fit by remember { mutableStateOf(lastFit) }
   var speed by remember(file.id) { mutableFloatStateOf(1f) }
 
-  Column(Modifier.fillMaxSize()) {
-    AndroidView(
-      factory = { ctx ->
-        PlayerView(ctx).apply {
-          this.player = player
-          setShowNextButton(false)
-          setShowPreviousButton(false)
-          setShowRewindButton(true)
-          setShowFastForwardButton(true)
-          controllerShowTimeoutMs = 3_000
-        }
-      },
-      update = { view ->
-        view.resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-      },
-      modifier = Modifier.weight(1f).fillMaxWidth()
-    )
-    // Extra controls the stock player doesn't expose.
+  // ⏮ ⏭ read the latest neighbours, which change as the list scrolls.
+  val previousNow by rememberUpdatedState(onPrevious)
+  val nextNow by rememberUpdatedState(onNext)
+  val shown = remember(player) { SkipPlayer(player, { previousNow }, { nextNow }) }
+
+  // Gesture feedback.
+  val window = currentWindow()
+  val audio = remember { context.getSystemService(AudioManager::class.java) }
+  val maxVolume = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+  var adjusting by remember { mutableStateOf<Pair<Boolean, Float>?>(null) } // brightness? to level
+  var dragging by remember { mutableStateOf(false) }
+  var seekHint by remember { mutableStateOf<Int?>(null) }
+  var boosted by remember { mutableStateOf(false) }
+  var playerView by remember { mutableStateOf<PlayerView?>(null) }
+  var controlsShown by remember { mutableStateOf(true) }
+  val taps = remember { TapMemory() }
+  LaunchedEffect(dragging) { if (!dragging) { delay(600); adjusting = null } }
+  LaunchedEffect(seekHint) { if (seekHint != null) { delay(700); seekHint = null } }
+
+  fun brightness(): Float = window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: systemBrightness(context)
+  fun setBrightness(v: Float) {
+    window?.let { w -> w.attributes = w.attributes.apply { screenBrightness = v.coerceIn(0.01f, 1f) } }
+  }
+  fun volume(): Float = audio.getStreamVolume(AudioManager.STREAM_MUSIC) / maxVolume.toFloat()
+  fun setVolume(v: Float) = runCatching {
+    audio.setStreamVolume(AudioManager.STREAM_MUSIC, (v * maxVolume).roundToInt().coerceIn(0, maxVolume), 0)
+  }
+
+  // Full view: hide the system bars and turn sideways for wide videos.
+  var videoSize by remember(file.id) { mutableStateOf(player.videoSize) }
+  DisposableEffect(player) {
+    val listener = object : Player.Listener { override fun onVideoSizeChanged(size: VideoSize) { videoSize = size } }
+    player.addListener(listener)
+    onDispose { player.removeListener(listener) }
+  }
+  val wide = videoSize.width > 0 && videoSize.width * videoSize.pixelWidthHeightRatio > videoSize.height
+  DisposableEffect(fullView, wide, window) {
+    val activity = context.findActivity()
+    val bars = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+    // The dialog keeps to the area between the bars; black out what lies beyond it.
+    val dim = window?.attributes?.dimAmount
+    if (fullView) {
+      window?.setDimAmount(1f)
+      bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      bars?.hide(WindowInsetsCompat.Type.systemBars())
+      activity?.requestedOrientation =
+        if (wide) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+    onDispose {
+      if (fullView) {
+        dim?.let { window.setDimAmount(it) }
+        bars?.show(WindowInsetsCompat.Type.systemBars())
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+      }
+    }
+  }
+
+  val controls: @Composable (Modifier) -> Unit = { modifier ->
     Row(
-      Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-      horizontalArrangement = Arrangement.SpaceEvenly,
+      modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       VideoControl(
@@ -409,22 +580,229 @@ private fun VideoPlayer(file: FileItem) {
         active = (hearing.levelDb ?: 0) >= 85 || hearing.limitOn
       ) { showHearing = true }
       VideoControl(icon = Icons.Default.Speed, label = "${speed}×", active = speed != 1f) {
-        speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
+        speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; 0.5f -> 0.75f; else -> 1f }
         player.setPlaybackSpeed(speed)
       }
       VideoControl(icon = Icons.Default.Repeat, label = "Loop", active = looping) {
         looping = !looping
         player.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
       }
+      VideoControl(icon = Icons.Default.AspectRatio, label = fit.label, active = fit != VideoFit.FIT) {
+        fit = VideoFit.entries[(fit.ordinal + 1) % VideoFit.entries.size]
+        lastFit = fit
+      }
       VideoControl(
-        icon = if (fill) Icons.Default.FitScreen else Icons.Default.ZoomOutMap,
-        label = if (fill) "Fit" else "Fill",
-        active = fill
-      ) { fill = !fill }
+        icon = if (fullView) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+        label = if (fullView) "Exit full" else "Full view",
+        active = fullView,
+        onClick = onFullView
+      )
+      VideoControl(icon = Icons.Default.Lock, label = "Lock", active = false, onClick = onLock)
     }
+  }
+
+  Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
+      Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        AndroidView(
+          factory = { ctx ->
+            PlayerView(ctx).apply {
+              this.player = shown
+              setShowNextButton(true)
+              setShowPreviousButton(true)
+              setShowRewindButton(true)
+              setShowFastForwardButton(true)
+              setShowSubtitleButton(true)
+              keepScreenOn = true
+              controllerShowTimeoutMs = 3_000
+              setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { controlsShown = it == View.VISIBLE })
+              playerView = this
+            }
+          },
+          update = { view ->
+            view.resizeMode = fit.mode
+            view.useController = !locked
+          },
+          modifier = (fit.ratio?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize())
+            .pointerInput(file.id) {
+              awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val view = playerView
+                // The down itself is always handed to the player view first; the moves after it are ours to claim.
+                if (view != null && view.isControllerFullyVisible && hitsControl(view, down.position.x, down.position.y)) return@awaitEachGesture
+                val w = size.width.toFloat()
+                val h = size.height.toFloat()
+                val leftHalf = down.position.x < w / 2
+                val slop = viewConfiguration.touchSlop
+                // 0 undecided · 1 brightness/volume drag · 2 held for 2× · 3 held still (not playing) · -1 not ours
+                var mode = 0
+                var start = 0f
+                var up: PointerInputChange? = null
+                while (true) {
+                  val remaining = if (mode == 0) 450L - (SystemClock.uptimeMillis() - down.uptimeMillis) else Long.MAX_VALUE
+                  val event = if (remaining <= 0) null else withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                  if (event == null) {
+                    if (player.isPlaying) {
+                      mode = 2; boosted = true; player.setPlaybackSpeed(2f)
+                    } else mode = 3
+                    continue
+                  }
+                  if (event.changes.count { it.pressed } > 1) { mode = if (mode == 0 || mode == 3) -1 else mode; break }
+                  val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                  if (!change.pressed) { up = change; break }
+                  val d = change.position - down.position
+                  when (mode) {
+                    0, 3 -> if (!change.isConsumed && abs(d.y) > slop && abs(d.y) > abs(d.x) * 1.5f) {
+                      mode = 1
+                      start = if (leftHalf) brightness() else volume()
+                      dragging = true
+                      adjusting = leftHalf to start
+                      change.consume()
+                    } else if (abs(d.x) > slop || change.isConsumed) mode = -1
+                    1 -> {
+                      val level = (start - d.y / (h * 0.6f)).coerceIn(0f, 1f)
+                      if (leftHalf) setBrightness(level) else setVolume(level)
+                      adjusting = leftHalf to level
+                      change.consume()
+                    }
+                    2 -> change.consume()
+                  }
+                  if (mode == -1) break
+                }
+                when (mode) {
+                  1 -> { dragging = false; up?.consume() }
+                  2 -> { player.setPlaybackSpeed(speed); boosted = false; up?.consume() }
+                  0 -> if (up != null) {
+                    val x = up.position.x
+                    val side = when { x < w * 0.35f -> -1; x > w * 0.65f -> 1; else -> 0 }
+                    if (up.uptimeMillis - taps.at < 320 && side == taps.side) {
+                      if (side == 0) {
+                        if (player.isPlaying) player.pause() else player.play()
+                        taps.at = 0L
+                      } else {
+                        taps.streak++
+                        val target = (player.currentPosition + side * 10_000L).coerceIn(0L, player.duration.coerceAtLeast(0L))
+                        player.seekTo(target)
+                        seekHint = side * 10 * taps.streak
+                        taps.at = up.uptimeMillis
+                      }
+                    } else {
+                      taps.at = up.uptimeMillis; taps.side = side; taps.streak = 0
+                    }
+                  }
+                }
+              }
+            }
+        )
+        // Feedback badges over the picture.
+        adjusting?.let { (isBrightness, level) ->
+          GestureBadge(
+            icon = when {
+              isBrightness -> Icons.Default.BrightnessMedium
+              level <= 0f -> Icons.AutoMirrored.Filled.VolumeOff
+              else -> Icons.AutoMirrored.Filled.VolumeUp
+            },
+            text = "${if (isBrightness) "Brightness" else "Volume"} ${(level * 100).roundToInt()}%",
+            level = level,
+            modifier = Modifier.align(Alignment.Center)
+          )
+        }
+        seekHint?.let { s ->
+          GestureBadge(
+            icon = if (s < 0) Icons.Default.FastRewind else Icons.Default.FastForward,
+            text = "${if (s < 0) "−" else "+"}${abs(s)} s",
+            level = null,
+            modifier = Modifier.align(if (s < 0) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 24.dp)
+          )
+        }
+        if (boosted) {
+          GestureBadge(
+            icon = Icons.Default.FastForward,
+            text = "2× speed",
+            level = null,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = if (fullView) 64.dp else 12.dp)
+          )
+        }
+      }
+      if (!fullView) controls(Modifier)
+    }
+    // In full view the extra controls float over the picture, coming and going with the player's own.
+    if (fullView) {
+      AnimatedVisibility(
+        visible = controlsShown && !locked,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.align(Alignment.TopCenter)
+      ) {
+        controls(Modifier.background(Color.Black.copy(alpha = 0.55f)).windowInsetsPadding(WindowInsets.displayCutout))
+      }
+    }
+    if (locked) LockShield(onUnlock = onLock)
   }
   if (showHearing) {
     ModalBottomSheet(onDismissRequest = { showHearing = false }) { HearingPanel() }
+  }
+}
+
+/** Swallows every touch while the screen is locked; a tap shows the unlock button for a moment. */
+@Composable
+private fun BoxScope.LockShield(onUnlock: () -> Unit) {
+  var hint by remember { mutableStateOf(true) }
+  LaunchedEffect(hint) { if (hint) { delay(2_500); hint = false } }
+  Box(
+    Modifier
+      .matchParentSize()
+      .pointerInput(Unit) {
+        awaitEachGesture {
+          awaitFirstDown().consume()
+          hint = true
+          do {
+            val event = awaitPointerEvent()
+            event.changes.forEach { it.consume() }
+          } while (event.changes.any { it.pressed })
+        }
+      }
+  ) {
+    AnimatedVisibility(
+      visible = hint,
+      enter = fadeIn(),
+      exit = fadeOut(),
+      modifier = Modifier.align(Alignment.TopCenter).padding(top = 48.dp)
+    ) {
+      Surface(
+        onClick = onUnlock,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.Black.copy(alpha = 0.7f)
+      ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Default.LockOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Locked · tap to unlock", color = Color.White, fontSize = 11.sp)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun GestureBadge(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, level: Float?, modifier: Modifier) {
+  Surface(shape = RoundedCornerShape(12.dp), color = Color.Black.copy(alpha = 0.65f), modifier = modifier) {
+    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = Color.White, fontSize = 11.sp)
+      }
+      if (level != null) {
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(
+          progress = { level },
+          modifier = Modifier.width(110.dp).height(3.dp),
+          color = MaterialTheme.colorScheme.primary,
+          trackColor = Color.White.copy(alpha = 0.25f)
+        )
+      }
+    }
   }
 }
 

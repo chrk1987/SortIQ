@@ -59,7 +59,7 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
 
 /** The window this composable is drawn in: a dialog's own window, else the activity's. */
 @Composable
-private fun currentWindow(): Window? {
+internal fun currentWindow(): Window? {
   val view = LocalView.current
   val context = LocalContext.current
   return (view.parent as? DialogWindowProvider)?.window ?: context.findActivity()?.window
