@@ -651,6 +651,7 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
   var addTo by remember { mutableStateOf(false) }
   var confirmDelete by remember { mutableStateOf(false) }
   var editing by remember { mutableStateOf(false) }
+  var trimming by remember { mutableStateOf(false) }
   // Album art lookups started from this menu report back here (not from every song row).
   var askedCover by remember { mutableStateOf(false) }
   val coverSearch by AudioHub.coverSearch.collectAsStateWithLifecycle()
@@ -745,6 +746,11 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
         )
       }
       HorizontalDivider()
+      if (file.uri != null && file.durationMs >= 5_000) DropdownMenuItem(
+        text = { Text("Trim & set as ringtone", fontSize = 13.sp) },
+        leadingIcon = { Icon(Icons.Default.ContentCut, null) },
+        onClick = { menu = false; trimming = true }
+      )
       MusicLibrary.ToneType.entries.forEach { tone ->
         DropdownMenuItem(
           text = { Text("Set as ${tone.label.lowercase()}", fontSize = 13.sp) },
@@ -783,6 +789,7 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
   }
   if (addTo) AddToPlaylistDialog(listOf(file.id)) { addTo = false }
   if (editing) EditSongDialog(file) { editing = false }
+  if (trimming) RingtoneTrimSheet(file) { trimming = false }
   if (confirmDelete && deleter != null) {
     val playlists by MusicLibrary.playlists.collectAsStateWithLifecycle()
     val inLists = playlists.filterValues { file.id in it }.keys
