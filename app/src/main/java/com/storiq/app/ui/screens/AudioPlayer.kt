@@ -2247,12 +2247,16 @@ private fun SearchLyricsDialog(onDismiss: () -> Unit) {
       Column {
         OutlinedTextField(
           value = title, onValueChange = { title = it }, singleLine = true,
+          keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+          keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { search() }),
           label = { Text("Song name", fontSize = 11.sp) }, textStyle = MaterialTheme.typography.bodySmall,
           modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(4.dp))
         OutlinedTextField(
           value = artist, onValueChange = { artist = it }, singleLine = true,
+          keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+          keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { search() }),
           label = { Text("Singer or film (optional)", fontSize = 11.sp) }, textStyle = MaterialTheme.typography.bodySmall,
           modifier = Modifier.fillMaxWidth()
         )
@@ -2261,6 +2265,8 @@ private fun SearchLyricsDialog(onDismiss: () -> Unit) {
           SmallChip("Search", Icons.Default.Search) { search() }
           Spacer(Modifier.width(8.dp))
           if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+          Spacer(Modifier.weight(1f))
+          if (durationMs > 0) Text("Your song: ${Formatters.duration(durationMs)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
         val list = results
@@ -2272,26 +2278,82 @@ private fun SearchLyricsDialog(onDismiss: () -> Unit) {
             "Nothing found. Try fewer words, another spelling (Raagale / Ragale), or the film name as the singer.",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
           )
-          list != null -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
-            itemsIndexed(list) { _, f ->
-              Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable {
-                  if (AudioHub.useFoundLyrics(f)) {
-                    AudioHub.setLyricsOffset(0)
-                    onDismiss()
-                  } else Toast.makeText(context, "Couldn't use those lyrics", Toast.LENGTH_SHORT).show()
-                }.padding(horizontal = 6.dp, vertical = 6.dp)
-              ) {
-                Text(f.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                  listOf(f.artist, f.album).filter { it.isNotBlank() }.joinToString(" · "),
-                  fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                  (if (f.durationSec > 0) Formatters.duration(f.durationSec * 1000L) + " · " else "") +
-                    if (f.synced != null) "scrolls with the song" else "words only",
-                  fontSize = 10.sp, color = if (f.synced != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+          list != null -> {
+            val sec = durationMs / 1000
+            fun sameLength(f: com.storiq.app.data.audio.LyricsStore.Found) = sec > 0 && f.durationSec > 0 && kotlin.math.abs(f.durationSec - sec) <= 6
+            // None as long as the song: it's probably not listed; these are only near matches (often the film's other songs).
+            if (sec > 0 && list.none { sameLength(it) }) {
+              Surface(color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                Column(Modifier.padding(8.dp)) {
+                  Text(
+                    "None of these is as long as your song (${Formatters.duration(durationMs)}), so it may not be listed. They may be other songs.",
+                    fontSize = 11.sp, lineHeight = 14.sp
+                  )
+                  Spacer(Modifier.height(4.dp))
+                  SmallChip("Search Google", Icons.Default.Search) {
+                    val q = listOf(title.trim(), artist.trim(), "lyrics").filter { it.isNotBlank() }.joinToString(" ")
+                    runCatching {
+                      context.startActivity(
+                        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/search?q=" + android.net.Uri.encode(q)))
+                          .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                      )
+                    }
+                  }
+                }
+              }
+            }
+            var open by remember(list) { mutableStateOf<Int?>(null) }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+              itemsIndexed(list) { i, f ->
+                val same = sameLength(f)
+                Column(
+                  Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                    .background(if (open == i) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f) else Color.Transparent)
+                    .clickable { open = if (open == i) null else i }
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                ) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(f.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (same) {
+                      Spacer(Modifier.width(6.dp))
+                      Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(4.dp)) {
+                        Text("Same length", fontSize = 9.sp, color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                      }
+                    }
+                  }
+                  Text(
+                    listOf(f.artist, f.album).filter { it.isNotBlank() }.joinToString(" · "),
+                    fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant
+                  )
+                  val gap = f.durationSec - sec
+                  Text(
+                    buildString {
+                      if (f.durationSec > 0) {
+                        append(Formatters.duration(f.durationSec * 1000L))
+                        if (sec > 0 && !same) append(if (gap > 0) " (${Formatters.duration(gap * 1000)} longer)" else " (${Formatters.duration(-gap * 1000)} shorter)")
+                        append(" · ")
+                      }
+                      append(if (f.synced != null) "scrolls with the song" else "words only")
+                    },
+                    fontSize = 10.sp, color = if (f.synced != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                  )
+                  // Tap to look before using: the first lines, then "Use these lyrics".
+                  if (open == i) {
+                    val firstLines = remember(f) {
+                      (f.plain ?: f.synced.orEmpty().lines().joinToString("\n") { it.replace(Regex("^(\\[[^\\]]*\\])+"), "").trim() })
+                        .lines().map { it.trim() }.filter { it.isNotBlank() }.take(4)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    firstLines.forEach { Text(it, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    Spacer(Modifier.height(4.dp))
+                    SmallChip("Use these lyrics", Icons.Default.Check) {
+                      if (AudioHub.useFoundLyrics(f)) {
+                        AudioHub.setLyricsOffset(0)
+                        onDismiss()
+                      } else Toast.makeText(context, "Couldn't use those lyrics", Toast.LENGTH_SHORT).show()
+                    }
+                  }
+                }
               }
             }
           }
