@@ -652,6 +652,8 @@ private fun PlayerTools(
   val toggleNoise = rememberNoiseBoostToggle()
   val hearing by HearingCare.state.collectAsStateWithLifecycle()
   val fade by AudioHub.fadeSec.collectAsStateWithLifecycle()
+  val overlap by AudioHub.overlap.collectAsStateWithLifecycle()
+  var fadeMenu by remember { mutableStateOf(false) }
   val onConnect by AudioHub.playOnConnect.collectAsStateWithLifecycle()
   val karaoke by com.storiq.app.data.audio.Karaoke.on.collectAsStateWithLifecycle()
   val place by SmartVolume.currentPlace.collectAsStateWithLifecycle()
@@ -738,12 +740,35 @@ private fun PlayerTools(
         },
         selected = ambient, onClick = toggleNoise
       )
-      ToolIcon(
-        Icons.Default.Waves, if (fade > 0) "Fade ${fade}s" else "Fade",
-        if (fade > 0) "Fade between songs: $fade s. Tap to change" else "Fade between songs: off. Tap to turn on", selected = fade > 0
-      ) {
-        val c = AudioHub.FADE_CHOICES
-        AudioHub.setFade(context, c[(c.indexOf(fade).coerceAtLeast(0) + 1) % c.size])
+      Box {
+        ToolIcon(
+          Icons.Default.Waves, if (fade > 0) (if (overlap) "Mix ${fade}s" else "Fade ${fade}s") else "Fade",
+          when {
+            fade == 0 -> "Between songs: off. Tap to choose a fade or crossfade"
+            overlap -> "Crossfade: the next song starts under the last $fade s"
+            else -> "Fade between songs: $fade s out, then in"
+          },
+          selected = fade > 0
+        ) { fadeMenu = true }
+        DropdownMenu(expanded = fadeMenu, onDismissRequest = { fadeMenu = false }) {
+          Text(
+            "Fade: one song fades out, the next fades in. Crossfade: they overlap, like a DJ mix",
+            fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).widthIn(max = 200.dp)
+          )
+          @Composable
+          fun option(label: String, sec: Int, mix: Boolean) = DropdownMenuItem(
+            text = { Text(label, fontSize = 13.sp, fontWeight = if (fade == sec && (sec == 0 || overlap == mix)) FontWeight.SemiBold else FontWeight.Normal) },
+            leadingIcon = {
+              if (fade == sec && (sec == 0 || overlap == mix)) Icon(Icons.Default.Check, null, Modifier.size(18.dp)) else Spacer(Modifier.size(18.dp))
+            },
+            onClick = { AudioHub.setFade(context, sec, mix); fadeMenu = false },
+            modifier = Modifier.height(40.dp)
+          )
+          option("Off", 0, false)
+          AudioHub.FADE_CHOICES.filter { it > 0 }.forEach { option("Fade $it s", it, false) }
+          AudioHub.FADE_CHOICES.filter { it > 0 }.forEach { option("Crossfade $it s", it, true) }
+        }
       }
       Box {
         ToolIcon(
@@ -835,7 +860,7 @@ private fun CleanControls(ui: PlayerUiState, p: Player?) {
 }
 
 @Composable
-private fun SmallChip(label: String, icon: ImageVector, selected: Boolean = false, onClick: () -> Unit) {
+internal fun SmallChip(label: String, icon: ImageVector, selected: Boolean = false, onClick: () -> Unit) {
   FilterChip(
     selected = selected,
     onClick = onClick,
@@ -846,6 +871,18 @@ private fun SmallChip(label: String, icon: ImageVector, selected: Boolean = fals
 }
 
 // ============================================================== mini player
+
+/** Makes a picture of [words] with the playing song's cover and details, and opens the share sheet. */
+private fun shareLyricCard(context: android.content.Context, scope: kotlinx.coroutines.CoroutineScope, words: List<String>) {
+  val song = AudioHub.currentSongItem() ?: return
+  val cover = AudioHub.cover.value?.takeIf { it.id == song.id }?.bytes
+  Toast.makeText(context, "Making a lyrics card…", Toast.LENGTH_SHORT).show()
+  scope.launch {
+    val uri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.storiq.app.data.audio.LyricCard.make(context, song, words, cover) }
+    if (uri == null) Toast.makeText(context, "Couldn't make the card", Toast.LENGTH_SHORT).show()
+    else com.storiq.app.data.audio.LyricCard.share(context, uri)
+  }
+}
 
 /** Slim bar above the bottom navigation while something is queued; tap to open the full player. */
 @Composable
@@ -1404,6 +1441,7 @@ fun CompactSlider(
 // ============================================================== lyrics
 
 /** Lyrics in place of the album art: synced lines highlight and scroll along (tap a line to jump). */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun LyricsView(
   lyrics: Lyrics?,
@@ -1420,6 +1458,7 @@ private fun LyricsView(
   onSeek: (Long) -> Unit
 ) {
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
   val lookup by AudioHub.lyricsLookup.collectAsStateWithLifecycle()
   val offset by AudioHub.lyricsOffset.collectAsStateWithLifecycle()
   var pasting by remember { mutableStateOf(false) }
@@ -1538,7 +1577,15 @@ private fun LyricsView(
         val english = latin?.getOrNull(i)
         Column(
           Modifier.fillMaxWidth()
-            .then(if (lyrics.synced) Modifier.clickable { onSeek((line.timeMs - offset).coerceAtLeast(0)) } else Modifier)
+            // Tap: play from this line. Hold: share it as a picture.
+            .combinedClickable(
+              onClick = { if (lyrics.synced) onSeek((line.timeMs - offset).coerceAtLeast(0)) },
+              onLongClick = {
+                val words = listOfNotNull(line.text, lyrics.lines.getOrNull(i + 1)?.text)
+                  .map { w -> if (script == AudioHub.SCRIPT_LATIN) com.storiq.app.data.audio.Transliteration.toLatin(w) ?: w else w }
+                shareLyricCard(context, scope, words)
+              }
+            )
             .padding(vertical = if (large) 8.dp else 4.dp),
           horizontalAlignment = Alignment.CenterHorizontally
         ) {

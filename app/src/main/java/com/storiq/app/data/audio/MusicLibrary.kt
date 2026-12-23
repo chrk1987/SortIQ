@@ -164,7 +164,8 @@ object MusicLibrary {
   /**
    * Same song saved more than once: identical size and length (a straight copy), or the same title
    * (ignoring "(1)", "- Copy", "_2"…) and artist with lengths within 2 seconds (e.g. two downloads
-   * at different quality). Very short sounds are ignored.
+   * at different quality), or a title spelled another way from the same film and as long.
+   * Very short sounds are ignored.
    */
   fun findDuplicates(audio: List<FileItem>): List<DuplicateGroup> {
     val songs = audio.filter { it.durationMs >= 10_000 }.sortedBy { it.durationMs }
@@ -178,7 +179,11 @@ object MusicLibrary {
         val sameCopy = a.fileSizeBytes == b.fileSizeBytes && abs(a.durationMs - b.durationMs) <= 1_000
         val sameArtist = a.songArtist.isBlank() || b.songArtist.isBlank() || a.songArtist.equals(b.songArtist, ignoreCase = true)
         val sameSong = titles[i].length >= 3 && titles[i] == titles[j] && sameArtist
-        if (sameCopy || sameSong) parent[find(i)] = find(j)
+        // Spelled differently ("Priyuraali" / "Priyuralli"), same film and length.
+        val sameFilm = a.songAlbum.isNotBlank() && LyricsQuery.cleanAlbum(a.songAlbum).equals(LyricsQuery.cleanAlbum(b.songAlbum), ignoreCase = true)
+        val spelling = !sameSong && sameFilm && abs(a.durationMs - b.durationMs) <= 2_000 &&
+          titles[i].length >= 3 && titles[j].length >= 3 && LyricsQuery.soundsAlike(a.songTitle, b.songTitle)
+        if (sameCopy || sameSong || spelling) parent[find(i)] = find(j)
         j++
       }
     }

@@ -43,6 +43,7 @@ import com.storiq.app.data.audio.SongNames
 import com.storiq.app.data.audio.songArtist
 import com.storiq.app.data.audio.songTitle
 import kotlinx.coroutines.Dispatchers
+import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
 
 /** The id of the song playing (or paused) now, kept up to date. */
@@ -64,7 +65,7 @@ internal fun rememberPlayingId(): String? {
 
 private val TAB_ORDER = listOf(
   LibraryView.SONGS, LibraryView.ALBUMS, LibraryView.ARTISTS, LibraryView.FOLDERS, LibraryView.FAVOURITES,
-  LibraryView.PLAYLISTS, LibraryView.RECENT, LibraryView.MOST, LibraryView.MIXES, LibraryView.DUPLICATES, LibraryView.LOW_QUALITY
+  LibraryView.PLAYLISTS, LibraryView.RECENT, LibraryView.MOST, LibraryView.MIXES, LibraryView.DUPLICATES, LibraryView.LOW_QUALITY, LibraryView.QUIET
 )
 
 private fun LibraryView.tabLabel() = when (this) {
@@ -74,7 +75,7 @@ private fun LibraryView.tabLabel() = when (this) {
 }
 
 private fun AudioLibraryState.sortable() = when (view) {
-  LibraryView.RECENT, LibraryView.MOST, LibraryView.DUPLICATES -> false
+  LibraryView.RECENT, LibraryView.MOST, LibraryView.DUPLICATES, LibraryView.QUIET -> false
   LibraryView.PLAYLISTS, LibraryView.MIXES -> false
   LibraryView.ALBUMS, LibraryView.ARTISTS, LibraryView.FOLDERS -> open != null
   else -> true
@@ -159,6 +160,8 @@ private fun TitleBar(
   onSearch: () -> Unit, onSelect: () -> Unit, onRefresh: () -> Unit, onClassic: () -> Unit
 ) {
   var menu by remember { mutableStateOf(false) }
+  var tool by remember { mutableStateOf<MusicTool?>(null) }
+  tool?.let { MusicToolSheet(it, allAudio) { tool = null } }
   Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
     Text("Audio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
     if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -192,6 +195,20 @@ private fun TitleBar(
             .forEach { k -> choice("$k (${kinds[k]})", lib.kind == k) { lib.kind = k } }
           HorizontalDivider()
         }
+        heading("Music tools")
+        DropdownMenuItem(
+          text = { Text("Earlier lists", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.History, null) },
+          onClick = { menu = false; tool = MusicTool.EARLIER }
+        )
+        DropdownMenuItem(
+          text = { Text("Lyrics for offline", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) },
+          onClick = { menu = false; tool = MusicTool.OFFLINE_LYRICS }
+        )
+        DropdownMenuItem(
+          text = { Text("Back up music data", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Backup, null) },
+          onClick = { menu = false; tool = MusicTool.BACKUP }
+        )
+        HorizontalDivider()
         DropdownMenuItem(
           text = { Text("Select songs", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Checklist, null) },
           onClick = { menu = false; onSelect() }
@@ -377,6 +394,8 @@ private fun LazyListScope.cleanAudioItems(
   }
 
   // ---- songs
+  if (lib.view == LibraryView.QUIET) item(key = "c_quiet_note") { QuietSongsNote(allAudio, content.songs.size) }
+  if (lib.view == LibraryView.QUIET && content.songs.isEmpty()) return
   if (open == null) item(key = "c_count") { CountRow(lib, songsText, content.songs, onPlayAudio) }
   if (content.songs.isEmpty()) {
     item(key = "c_empty") {
@@ -411,6 +430,10 @@ private fun LazyListScope.cleanAudioItems(
       onClick = { if (selecting) onToggle(f) else onPlayAudio(content.songs, i) }, onHold = { onHold(f) },
       badge = when {
         lowQuality -> "≈ ${MusicLibrary.kbps(f)} kbps · low quality"
+        lib.view == LibraryView.QUIET -> com.storiq.app.data.audio.Loudness.let { L ->
+          val d = L.typicalDb() - L.level(f.id)
+          if (d.isNaN()) null else "${d.roundToInt()} dB quieter than your usual"
+        }
         history -> stats[f.id]?.let { st ->
           val times = if (st.count == 1) "Played once" else "Played ${st.count} times"
           "$times · " + android.text.format.DateUtils.getRelativeTimeSpanString(st.lastMillis, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)

@@ -75,7 +75,33 @@ object LyricsStore {
       if (movie.isNotBlank()) search("q=${enc("$t $movie")}")?.let { return it }
       search("q=${enc(t)}")?.let { return it }
     }
+    // 4. Last: the film's own songs, for titles listed under a very different spelling. Only a song
+    //    almost exactly as long (±3 s) is taken, and only when every song that close is the same one.
+    if (movie.isNotBlank() && sec > 0) {
+      budget = maxOf(budget, 1)
+      attempt("$API/search?q=${enc(movie)}") { pickByLength(it, sec) }?.let { filmMatched = true; return it }
+    }
     return null
+  }
+
+  /** Set by the last [fetchOnline] when its lyrics came from step 4 (the film's song of the same length). */
+  @Volatile var filmMatched = false
+    private set
+
+  /** Resets [filmMatched]; call before [fetchOnline]. */
+  fun beginFetch() { filmMatched = false }
+
+  private fun pickByLength(body: String, sec: Long): String? {
+    val results = runCatching { JSONArray(body) }.getOrNull() ?: return null
+    val close = (0 until results.length()).map { results.getJSONObject(it) }
+      .filter { !it.optBoolean("instrumental", false) }
+      .filter { abs(it.optDouble("duration", 0.0) - sec) <= 3 }
+    if (close.isEmpty()) return null
+    val first = close.first().optString("trackName")
+    // Two different songs of the film this long: can't tell which, so leave it to the user.
+    if (close.any { !LyricsQuery.soundsAlike(it.optString("trackName"), first) }) return null
+    return close.sortedBy { if (it.isNull("syncedLyrics") || it.optString("syncedLyrics").isBlank()) 1 else 0 }
+      .firstNotNullOfOrNull { pick(it) }
   }
 
   /** One song from a search by name: what the list shows, and its lyrics. */

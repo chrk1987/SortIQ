@@ -179,6 +179,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   fun refreshDeviceStorage() {
     viewModelScope.launch(Dispatchers.IO) {
       val (total, free) = scanner.deviceStorage()
+      StorageTrend.record(getApplication(), total, free)
       _storageSummary.update { it.copy(totalBytes = total, freeBytes = free) }
       _volumes.value = scanner.storageVolumes()
     }

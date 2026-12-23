@@ -166,14 +166,31 @@ object SmartVolume {
     fun feed(rmsDb: Float, sec: Float) {
       recentDb += (rmsDb.coerceAtLeast(-100f) - recentDb) * (sec / 0.5f).coerceAtMost(1f)
       if (rmsDb < GATE_DB) return
+      songPower += Math.pow(10.0, rmsDb / 10.0) * sec
+      songSec += sec
       val tau = if (measuredSec < 3f) 0.8f else 5f
       measuredSec += sec
       val c = contentDb
       contentDb = if (c.isNaN()) rmsDb else c + (rmsDb - c) * (sec / tau).coerceAtMost(1f)
     }
 
-    /** New song or video: re-measure quickly (the previous level is kept as a starting point). */
-    fun newTrack() { measuredSec = 0f }
+    /**
+     * New song or video: re-measure quickly (the previous level is kept as a starting point).
+     * [knownDb]: the song's level measured before, so Auto volume is right from the first second.
+     */
+    fun newTrack(knownDb: Float = Float.NaN) {
+      songPower = 0.0
+      songSec = 0f
+      measuredSec = if (knownDb.isNaN()) 0f else 3f
+      if (!knownDb.isNaN()) contentDb = knownDb
+    }
+
+    @Volatile private var songPower = 0.0
+    @Volatile private var songSec = 0f
+
+    /** The song's average level so far (all of it heard, not just the last seconds); NaN under [minSec]. */
+    fun measuredDb(minSec: Float = 20f): Float =
+      if (songSec >= minSec && songPower > 0) (10 * kotlin.math.log10(songPower / songSec)).toFloat() else Float.NaN
 
     /** Main thread, ~10 times a second. */
     fun tick(dtSec: Float) {

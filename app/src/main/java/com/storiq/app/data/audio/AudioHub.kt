@@ -74,10 +74,90 @@ object AudioHub {
   private var fadingIn = false
   val FADE_CHOICES = listOf(0, 3, 6, 10)
 
-  fun setFade(context: Context, seconds: Int) {
+  /** Crossfade: the next song starts under the end of this one (true), or plays after it fades out (false). */
+  private val _overlap = MutableStateFlow(false)
+  val overlap: StateFlow<Boolean> = _overlap.asStateFlow()
+
+  fun setFade(context: Context, seconds: Int, overlap: Boolean = _overlap.value) {
     _fadeSec.value = seconds
-    context.getSharedPreferences("storiq_audio_fade", Context.MODE_PRIVATE).edit().putInt("sec", seconds).apply()
+    _overlap.value = overlap && seconds > 0
+    context.getSharedPreferences("storiq_audio_fade", Context.MODE_PRIVATE).edit().putInt("sec", seconds).putBoolean("overlap", overlap).apply()
+    if (seconds == 0 || !overlap) Crossfade.cancel()
     if (seconds == 0) { fadingIn = false; applyVolume(1f) }
+  }
+
+  /**
+   * True crossfade: a second, plain player starts the next song quietly while this one fades out;
+   * when this player moves on to that song it jumps to the same spot and takes over, then the
+   * helper stops. The next song's sound settings apply once the main player has it (a second or so).
+   */
+  private object Crossfade {
+    private var helper: ExoPlayer? = null
+    /** Song the helper is playing, and when the main player took it over (0: not yet). */
+    private var helperId: String? = null
+    private var handoffAt = 0L
+
+    val active get() = helper != null
+    val handingOver get() = handoffAt != 0L
+
+    fun start(context: Context, p: ExoPlayer) {
+      if (helper != null) return
+      val nextIndex = p.nextMediaItemIndex.takeIf { it != androidx.media3.common.C.INDEX_UNSET } ?: return
+      val item = p.getMediaItemAt(nextIndex)
+      if (item.mediaId == p.currentMediaItem?.mediaId) return // repeating one song
+      val h = ExoPlayer.Builder(context.applicationContext)
+        // No audio focus: taking it would pause the main player.
+        .setAudioAttributes(androidx.media3.common.AudioAttributes.Builder().setUsage(androidx.media3.common.C.USAGE_MEDIA).setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
+        .build()
+      h.volume = 0f
+      h.setMediaItem(item)
+      h.playbackParameters = androidx.media3.common.PlaybackParameters(p.playbackParameters.speed, SoundLab.loadKey(item.mediaId))
+      h.prepare()
+      h.play()
+      helper = h
+      helperId = item.mediaId
+      handoffAt = 0L
+      Log.i(TAG, "Crossfade: next song starts underneath")
+    }
+
+    /** Volume of the helper while this song fades out ([out] 1 → 0). */
+    fun mix(out: Float, muted: Boolean) {
+      val h = helper ?: return
+      if (handoffAt == 0L) h.volume = if (muted) 0f else (1f - out).let { it * it * (3 - 2 * it) }
+    }
+
+    /** The main player moved to [id]: true when it's the helper's song, which then hands over. */
+    fun onTransition(p: ExoPlayer, id: String?, natural: Boolean): Boolean {
+      val h = helper ?: return false
+      if (!natural || id != helperId) { cancel(); return false }
+      // Seeking takes a moment: aim a little ahead so both are at the same place when it plays.
+      p.seekTo(h.currentPosition + 250)
+      handoffAt = SystemClock.elapsedRealtime()
+      return true
+    }
+
+    /** Called by the ticker: once the main player plays the song again, the helper bows out. */
+    fun tick(p: ExoPlayer, muted: Boolean): Boolean {
+      val h = helper ?: return false
+      if (handoffAt == 0L) return false
+      val ready = p.playbackState == Player.STATE_READY && p.isPlaying && SystemClock.elapsedRealtime() - handoffAt > 300
+      if (ready || SystemClock.elapsedRealtime() - handoffAt > 4_000) {
+        cancel()
+        return false
+      }
+      h.volume = if (muted) 0f else 1f
+      return true // still handing over: keep the main player silent
+    }
+
+    fun pause() { helper?.pause() }
+    fun resume() { helper?.play() }
+
+    fun cancel() {
+      helper?.let { runCatching { it.stop(); it.release() } }
+      helper = null
+      helperId = null
+      handoffAt = 0L
+    }
   }
 
   private fun applyVolume(level: Float) {
@@ -90,7 +170,11 @@ object AudioHub {
     if (fadeMs <= 0 || p.duration <= 0) return 1f
     val pos = p.currentPosition
     val left = p.duration - pos
-    val out = if (p.hasNextMediaItem() && !p.pauseAtEndOfMediaItems && left < fadeMs) left.toFloat() / fadeMs else 1f
+    val out = if (p.hasNextMediaItem() && !p.pauseAtEndOfMediaItems && p.repeatMode != Player.REPEAT_MODE_ONE && left < fadeMs) left.toFloat() / fadeMs else 1f
+    if (_overlap.value && out < 1f) {
+      appContext?.let { Crossfade.start(it, p) }
+      Crossfade.mix(out.coerceIn(0f, 1f), _muted.value)
+    } else if (Crossfade.active && !Crossfade.handingOver) Crossfade.cancel() // seeked back out of the fade
     val inn = if (fadingIn && pos < fadeMs) pos.toFloat() / fadeMs else { fadingIn = false; 1f }
     val f = minOf(out, inn).coerceIn(0f, 1f)
     return f * f * (3 - 2 * f) // smooth curve: no sudden drop at the start or end
@@ -200,7 +284,9 @@ object AudioHub {
       if (++volumeTicks % 10 == 0) appContext?.let { c ->
         (c.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.let { am ->
           val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-          SoundLab.volume = am.getStreamVolume(AudioManager.STREAM_MUSIC) / max.toFloat()
+          val v = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+          SoundLab.volume = v / max.toFloat()
+          rememberDeviceVolume(v)
         }
       }
       player?.let { p ->
@@ -215,7 +301,8 @@ object AudioHub {
         duck += (target - duck) * (if (target < duck) 0.35f else 0.12f)
         if (kotlin.math.abs(target - duck) < 0.005f) duck = target
         val ducking = duck < 0.999f
-        if (_fadeSec.value > 0 || sleep < 1f || sleepFading || ducking || wasDucking) applyVolume(fadeLevel(p) * sleep * duck)
+        if (Crossfade.tick(p, _muted.value)) applyVolume(0f)
+        else if (_fadeSec.value > 0 || sleep < 1f || sleepFading || ducking || wasDucking) applyVolume(fadeLevel(p) * sleep * duck)
         wasDucking = ducking
         sleepFading = sleep < 1f
       }
@@ -242,13 +329,17 @@ object AudioHub {
     HearingCare.init(context)
     watchRoute(context)
     p.volume = if (_muted.value) 0f else 1f
-    _fadeSec.value = context.getSharedPreferences("storiq_audio_fade", Context.MODE_PRIVATE).getInt("sec", 0)
+    context.getSharedPreferences("storiq_audio_fade", Context.MODE_PRIVATE).let { sp ->
+      _fadeSec.value = sp.getInt("sec", 0)
+      _overlap.value = sp.getBoolean("overlap", false) && _fadeSec.value > 0
+    }
     prefs = context.getSharedPreferences("storiq_audio_resume", Context.MODE_PRIVATE)
     optionPrefs = context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE)
     _playOnConnect.value = optionPrefs?.getBoolean("play_on_connect", false) == true
     _lyricsScript.value = optionPrefs?.getInt("lyrics_script", 0) ?: 0
     _lyricsOnLock.value = optionPrefs?.getBoolean("lyrics_on_lock", true) != false
     MusicLibrary.init(context)
+    Loudness.init(context)
     HandsFree.init(context)
     ScreenCare.init(context)
     SoundLab.init(context)
@@ -266,6 +357,7 @@ object AudioHub {
       }
       override fun onIsPlayingChanged(isPlaying: Boolean) {
         isPlayingNow = isPlaying
+        if (isPlaying) Crossfade.resume() else if (p.playbackState != Player.STATE_BUFFERING) Crossfade.pause()
         Ambience.onMusic(isPlaying)
         HandsFree.Motion.update(context)
         PlayerWidget.refresh(context)
@@ -291,6 +383,8 @@ object AudioHub {
         if (p.playbackParameters.pitch != pitch) p.playbackParameters = androidx.media3.common.PlaybackParameters(p.playbackParameters.speed, pitch)
         // Only the song's details changed (lyric line / cover on the lock screen): not a new song.
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem?.mediaId != null && mediaItem.mediaId == shownId) return
+        // Remember how loud the song just heard was (for quiet songs and a quick Auto volume next time).
+        shownId?.let { prev -> Loudness.record(prev, leveler.measuredDb()) }
         shownId = mediaItem?.mediaId
         countedPlay = false
         _cover.value = null
@@ -305,11 +399,14 @@ object AudioHub {
         serial++
         PlayerWidget.refresh(context)
         saveLastPlace()
+        // Crossfade: the helper already plays this song; the main player catches up and takes over.
+        val handing = Crossfade.onTransition(p, mediaItem?.mediaId, natural)
         // Fade the new song in when the previous one faded out by itself.
-        fadingIn = natural && _fadeSec.value > 0
-        if (_fadeSec.value > 0) applyVolume(if (fadingIn) 0f else 1f)
+        fadingIn = natural && _fadeSec.value > 0 && !handing
+        if (handing) applyVolume(0f)
+        else if (_fadeSec.value > 0) applyVolume(if (fadingIn) 0f else 1f)
         if (!natural) lastJumpAt = SystemClock.elapsedRealtime()
-        leveler.newTrack()
+        leveler.newTrack(Loudness.level(mediaItem?.mediaId))
         _lyrics.value = null
         _lyricsLookup.value = LyricsLookup.IDLE
         loadLyricsOffset(mediaItem?.mediaId)
@@ -359,6 +456,9 @@ object AudioHub {
     main.removeCallbacks(saver)
     main.removeCallbacks(sleepRunnable)
     main.removeCallbacks(resumeOnConnect)
+    main.removeCallbacks(restoreDeviceVolume)
+    Crossfade.cancel()
+    shownId?.let { prev -> Loudness.record(prev, leveler.measuredDb()) }
     sleepFading = false
     savePosition()
     saveLastPlace()
@@ -412,9 +512,7 @@ object AudioHub {
     if (_lyricsLookup.value == LyricsLookup.SEARCHING) return
     _lyricsLookup.value = LyricsLookup.SEARCHING
     lyricsThread.execute {
-      val online = runCatching { LyricsStore.fetchOnline(song.songTitle, song.songArtist, song.songAlbum, song.durationMs) }.getOrNull()
-      val parsed = LyricsReader.parse(online, "online (LRCLIB)")
-      if (parsed != null) LyricsStore.save(ctx, song.id, online!!)
+      val (online, parsed) = fetchAndSave(ctx, song)
       main.post {
         if (currentSong()?.id != song.id) return@post
         if (parsed != null) {
@@ -427,6 +525,57 @@ object AudioHub {
     }
   }
 
+  /** Looks [song] up online and keeps what it finds. Runs on [lyricsThread] (one network user at a time). */
+  private fun fetchAndSave(ctx: Context, song: FileItem): Pair<String?, Lyrics?> {
+    LyricsStore.beginFetch()
+    val online = runCatching { LyricsStore.fetchOnline(song.songTitle, song.songArtist, song.songAlbum, song.durationMs) }.getOrNull()
+    // Found only as "the film's song of the same length": said so, in case it's the wrong one.
+    val parsed = LyricsReader.parse(online, if (LyricsStore.filmMatched) "online (LRCLIB, the film's song of the same length)" else "online (LRCLIB)")
+    if (parsed != null) LyricsStore.save(ctx, song.id, online!!)
+    return online to parsed
+  }
+
+  // ---- lyrics kept for offline: favourites and playlist songs fetched ahead of time
+
+  /** Progress of "Save lyrics for offline": songs done, songs in all, lyrics found; null when idle. */
+  data class OfflineLyrics(val done: Int, val total: Int, val found: Int, val already: Int, val finished: Boolean = false, val offline: Boolean = false)
+  private val _offlineLyrics = MutableStateFlow<OfflineLyrics?>(null)
+  val offlineLyrics: StateFlow<OfflineLyrics?> = _offlineLyrics.asStateFlow()
+  @Volatile private var offlineStop = false
+
+  /**
+   * Fetches lyrics for [songs] that have none saved yet, one after another (a short pause between
+   * songs keeps it gentle on the free lyrics service). Songs with lyrics in the file are skipped.
+   */
+  fun saveLyricsForOffline(context: Context, songs: List<FileItem>) {
+    if (_offlineLyrics.value?.finished == false) return
+    val ctx = context.applicationContext
+    appContext = appContext ?: ctx
+    offlineStop = false
+    val list = songs.distinctBy { it.id }
+    _offlineLyrics.value = OfflineLyrics(0, list.size, 0, 0)
+    lyricsThread.execute {
+      var found = 0
+      var already = 0
+      for ((i, song) in list.withIndex()) {
+        if (offlineStop) break
+        if (!isOnline(ctx)) { _offlineLyrics.value = OfflineLyrics(i, list.size, found, already, finished = true, offline = true); return@execute }
+        if (LyricsStore.load(ctx, song.id) != null || song.uri?.let { LyricsReader.sidecar(ctx, it) } != null) already++
+        else {
+          if (fetchAndSave(ctx, song).second != null) found++
+          Thread.sleep(400)
+        }
+        _offlineLyrics.value = OfflineLyrics(i + 1, list.size, found, already)
+      }
+      _offlineLyrics.value = _offlineLyrics.value?.copy(finished = true)
+      // The song playing now may have just got its lyrics.
+      main.post { player?.let { p -> if (_lyrics.value == null) loadLyrics(p, p.currentTracks) } }
+    }
+  }
+
+  fun stopOfflineLyrics() { offlineStop = true }
+  fun clearOfflineLyricsResult() { if (_offlineLyrics.value?.finished == true) _offlineLyrics.value = null }
+
   /** Saves pasted / imported lyrics (LRC or plain text) for the current song. */
   fun saveLyrics(text: String): Boolean {
     val ctx = appContext ?: return false
@@ -437,6 +586,9 @@ object AudioHub {
     _lyricsLookup.value = LyricsLookup.IDLE
     return true
   }
+
+  /** The song playing now (main thread). */
+  fun currentSongItem(): FileItem? = currentSong()
 
   /** Title and artist of the current song, to start a search by name with. */
   fun lyricsSearchStart(): Pair<String, String>? = currentSong()?.let { it.songTitle to it.songArtist }
@@ -535,10 +687,47 @@ object AudioHub {
       main.removeCallbacks(resumeOnConnect)
       main.postDelayed(resumeOnConnect, 1_500)
     }
+    // Each named pair of headphones keeps its own volume (Android only keeps one per kind).
+    val named = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in NAMED_OUTPUTS }
+      ?.let { "${it.type}:${it.productName}" }
+    if (named != outputName) {
+      outputName = named
+      volumeHoldUntil = SystemClock.elapsedRealtime() + 2_500 // don't save the new pair's level before it's restored
+      main.removeCallbacks(restoreDeviceVolume)
+      if (named != null && !first) main.postDelayed(restoreDeviceVolume, 1_200)
+    }
     if (speaker != _onSpeaker.value) Log.i(TAG, if (speaker) "Phone speaker: speaker sound settings" else "Headphones: headphone sound settings")
     ToneControl.useSpeakerProfile(speaker)
     effects?.useSpeakerProfile(speaker)
     _onSpeaker.value = speaker
+  }
+
+  /** Bluetooth, USB and LE headphones / speakers: outputs that can differ from one pair to the next. */
+  private val NAMED_OUTPUTS = setOf(8, 11, 12, 22, 26, 27)
+  /** "type:name" of the named headphones in use (null: speaker or wired). */
+  @Volatile private var outputName: String? = null
+
+  private fun deviceVolumePrefs() = appContext?.getSharedPreferences("storiq_device_volume", Context.MODE_PRIVATE)
+
+  /** Called with the music volume while playing: remembered for the headphones in use. */
+  private var volumeHoldUntil = 0L
+
+  private fun rememberDeviceVolume(index: Int) {
+    val name = outputName ?: return
+    if (SystemClock.elapsedRealtime() < volumeHoldUntil) return
+    val sp = deviceVolumePrefs() ?: return
+    if (sp.getInt(name, -1) != index) sp.edit().putInt(name, index).apply()
+  }
+
+  private val restoreDeviceVolume = Runnable {
+    val name = outputName ?: return@Runnable
+    val am = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@Runnable
+    val saved = deviceVolumePrefs()?.getInt(name, -1) ?: -1
+    if (saved < 0 || am.isVolumeFixed) return@Runnable
+    if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != saved) {
+      Log.i(TAG, "Headphones ${name.substringAfter(':')}: volume back to $saved")
+      runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, saved, 0) }
+    }
   }
 
   private fun watchRoute(context: Context) {
@@ -602,8 +791,60 @@ object AudioHub {
     val p = player ?: return
     if (p.mediaItemCount == 0) return // keep the last real queue after Stop
     val ids = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
-    lastPrefs?.edit()?.putString("ids", ids.joinToString("\n"))?.apply()
+    val sp = lastPrefs ?: return
+    val old = sp.getString("ids", null)?.split("\n")?.filter { it.isNotBlank() }.orEmpty()
+    // A different list replaced it (not a song added or removed): keep the old one to go back to.
+    if (old.size >= 2 && isNewList(old, ids)) {
+      val cur = sp.getString("current", null)?.takeIf { it in old }
+      pushEarlierQueue(sp, old, cur, if (cur == null) 0L else sp.getLong("pos", 0L))
+    }
+    sp.edit().putString("ids", ids.joinToString("\n")).apply()
     saveLastPlace()
+  }
+
+  private fun isNewList(old: List<String>, now: List<String>): Boolean {
+    val shared = now.toSet().intersect(old.toSet()).size
+    return shared < minOf(old.size, now.size) / 2 + 1
+  }
+
+  // ---- earlier queues: the last few lists you played, to go back to after starting another
+
+  /** A list played before the current one, as saved. */
+  data class EarlierQueue(val ids: List<String>, val currentId: String?, val positionMs: Long, val savedAt: Long)
+
+  private const val EARLIER_MAX = 5
+
+  private fun pushEarlierQueue(sp: SharedPreferences, ids: List<String>, current: String?, pos: Long) {
+    val list = earlierQueues(sp).filter { it.ids != ids }.toMutableList()
+    list.add(0, EarlierQueue(ids, current, pos, System.currentTimeMillis()))
+    val arr = org.json.JSONArray()
+    list.take(EARLIER_MAX).forEach { q ->
+      arr.put(org.json.JSONObject().put("ids", org.json.JSONArray(q.ids)).put("current", q.currentId ?: "").put("pos", q.positionMs).put("at", q.savedAt))
+    }
+    sp.edit().putString("earlier", arr.toString()).apply()
+  }
+
+  private fun earlierQueues(sp: SharedPreferences): List<EarlierQueue> = runCatching {
+    val arr = org.json.JSONArray(sp.getString("earlier", "[]"))
+    (0 until arr.length()).map { i ->
+      val o = arr.getJSONObject(i)
+      val ids = o.getJSONArray("ids").let { a -> (0 until a.length()).map { a.getString(it) } }
+      EarlierQueue(ids, o.optString("current").ifBlank { null }, o.optLong("pos"), o.optLong("at"))
+    }
+  }.getOrDefault(emptyList())
+
+  /** Lists played before the current one, newest first (the one playing now is not included). */
+  fun earlierQueues(context: Context): List<EarlierQueue> =
+    earlierQueues(context.getSharedPreferences("storiq_audio_last", Context.MODE_PRIVATE))
+
+  /** Forgets one earlier list. */
+  fun forgetEarlierQueue(context: Context, q: EarlierQueue) {
+    val sp = context.getSharedPreferences("storiq_audio_last", Context.MODE_PRIVATE)
+    val arr = org.json.JSONArray()
+    earlierQueues(sp).filter { it.savedAt != q.savedAt }.forEach { e ->
+      arr.put(org.json.JSONObject().put("ids", org.json.JSONArray(e.ids)).put("current", e.currentId ?: "").put("pos", e.positionMs).put("at", e.savedAt))
+    }
+    sp.edit().putString("earlier", arr.toString()).apply()
   }
 
   /** Saves which song and where in it; cheap, so it runs with the 5 s saver too. */

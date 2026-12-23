@@ -70,7 +70,8 @@ enum class LibraryView(val label: String, val icon: ImageVector, val key: ((File
   MIXES("Mixes", Icons.Default.AutoAwesome),
   PLAYLISTS("Playlists", Icons.AutoMirrored.Filled.QueueMusic),
   DUPLICATES("Duplicates", Icons.Default.ContentCopy),
-  LOW_QUALITY("Low quality", Icons.Default.GraphicEq)
+  LOW_QUALITY("Low quality", Icons.Default.GraphicEq),
+  QUIET("Quiet songs", Icons.Default.VolumeMute)
 }
 
 /** What the Audio tab is showing: view, open album / artist / folder / playlist, filters and sort. */
@@ -98,6 +99,8 @@ fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): Audi
   val favs by MusicLibrary.favourites.collectAsStateWithLifecycle()
   val lists by MusicLibrary.playlists.collectAsStateWithLifecycle()
   val plays by MusicLibrary.plays.collectAsStateWithLifecycle()
+  LaunchedEffect(Unit) { com.storiq.app.data.audio.Loudness.init(context) }
+  val levels by com.storiq.app.data.audio.Loudness.levels.collectAsStateWithLifecycle()
   val q = lib.query.trim()
   fun matches(f: FileItem) = q.isEmpty() || listOf(f.title, f.songTitle, f.songArtist, f.songAlbum, f.folder).any { it.contains(q, ignoreCase = true) }
   val base = allAudio.filter { (lib.kind == null || it.groupTag == lib.kind) && matches(it) }
@@ -144,6 +147,7 @@ fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): Audi
       AudioContent(d.flatMap { it.all }, duplicates = d)
     }
     LibraryView.LOW_QUALITY -> AudioContent(MusicLibrary.findLowQuality(allAudio.filter(::matches)))
+    LibraryView.QUIET -> AudioContent(com.storiq.app.data.audio.Loudness.quietSongs(allAudio.filter(::matches), levels))
   }
 }
 
@@ -175,7 +179,7 @@ fun LazyListScope.audioLibraryItems(
     }
   }
 
-  if (lib.view != LibraryView.DUPLICATES && lib.view != LibraryView.PLAYLISTS && lib.view != LibraryView.LOW_QUALITY && allAudio.map { it.groupTag }.distinct().size > 1) {
+  if (lib.view != LibraryView.DUPLICATES && lib.view != LibraryView.PLAYLISTS && lib.view != LibraryView.LOW_QUALITY && lib.view != LibraryView.QUIET && allAudio.map { it.groupTag }.distinct().size > 1) {
     item(key = "lib_kinds") {
       val kinds = allAudio.groupBy { it.groupTag }
       Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -44,9 +44,35 @@ object CleanupReminder {
 
   private fun prefs(context: Context) = context.getSharedPreferences("storiq_reminder", Context.MODE_PRIVATE)
 
+  /**
+   * Weekly auto-clean (off by default): with the same weekly check, files nobody needs are removed
+   * without asking: installers of apps already installed (or older than the version installed) and
+   * downloads that never finished (left for 2 days or more). Photos, videos and songs are never
+   * removed this way; they still wait for your review.
+   */
+  private val _autoClean = MutableStateFlow(false)
+  val autoClean: StateFlow<Boolean> = _autoClean.asStateFlow()
+
+  fun setAutoClean(context: Context, on: Boolean) {
+    _autoClean.value = on
+    prefs(context).edit().putBoolean("auto_clean", on).apply()
+    schedule(context)
+  }
+
+  private const val AUTO_MIN_AGE_MS = 2L * 24 * 60 * 60 * 1000
+
+  /** Files the weekly auto-clean may remove on its own. */
+  fun autoCleanable(item: FileItem, now: Long = System.currentTimeMillis()): Boolean =
+    item.source == FileSource.FILE_SYSTEM && item.category == FileCategory.DOWNLOADS_CACHE && when (item.groupTag) {
+      StorageScanner.INSTALLER_INSTALLED, StorageScanner.INSTALLER_OLDER -> true
+      "Incomplete download" -> item.dateMillis > 0 && now - item.dateMillis > AUTO_MIN_AGE_MS
+      else -> false
+    }
+
   /** Call on app start: restores the setting and (re)schedules the weekly check. */
   fun init(context: Context) {
     _enabled.value = prefs(context).getBoolean("enabled", true)
+    _autoClean.value = prefs(context).getBoolean("auto_clean", false)
     schedule(context)
   }
 
@@ -71,7 +97,7 @@ object CleanupReminder {
 
   private fun schedule(context: Context) {
     val wm = WorkManager.getInstance(context)
-    if (!_enabled.value) {
+    if (!_enabled.value && !_autoClean.value) {
       wm.cancelUniqueWork(WORK)
       return
     }
@@ -109,12 +135,62 @@ object CleanupReminder {
       .onFailure { Log.w(TAG, "Notify failed", it) }
   }
 
+  private fun notifyAutoClean(context: Context, bytes: Long, count: Int) {
+    if (!canNotify(context)) return
+    val nm = context.getSystemService(NotificationManager::class.java)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      nm.createNotificationChannel(
+        NotificationChannel(CHANNEL, "Weekly cleanup reminder", NotificationManager.IMPORTANCE_DEFAULT).apply {
+          description = "Tells you when there's space you can free safely"
+        }
+      )
+    }
+    val open = PendingIntent.getActivity(
+      context, 3, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+    val n = NotificationCompat.Builder(context, CHANNEL)
+      .setSmallIcon(R.drawable.ic_stat_storiq)
+      .setContentTitle("Auto-clean freed ${Formatters.size(bytes)}")
+      .setContentText("Removed $count used installers and unfinished downloads. Nothing else was touched.")
+      .setAutoCancel(true)
+      .setContentIntent(open)
+      .build()
+    runCatching { NotificationManagerCompat.from(context).notify(NOTIFICATION_ID + 1, n) }
+  }
+
   class Worker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-      if (!_enabled.value && !prefs(applicationContext).getBoolean("enabled", true)) return Result.success()
+      val p = prefs(applicationContext)
+      val remind = p.getBoolean("enabled", true)
+      val auto = p.getBoolean("auto_clean", false)
+      if (!remind && !auto) return Result.success()
       return runCatching {
-        val result = (applicationContext as StorIQApp).scanner.scan { }
-        val safe = result.files.filter { StorageScanner.isSafeSuggestion(it) }
+        val app = applicationContext as StorIQApp
+        val result = app.scanner.scan { }
+        app.scanner.deviceStorage().let { (total, free) -> StorageTrend.record(applicationContext, total, free) }
+        var files = result.files
+        if (auto) {
+          val junk = files.filter { autoCleanable(it) }
+          if (junk.isNotEmpty()) {
+            val removed = MediaDeleter(applicationContext).deleteDirect(junk, mediaAlreadyHandled = false)
+            if (removed.isNotEmpty()) {
+              val bytes = removed.sumOf { it.fileSizeBytes }
+              app.database.historyDao().insert(
+                com.storiq.app.data.db.CleanupHistoryEntity(
+                  timestampMillis = System.currentTimeMillis(), itemsCount = removed.size, bytesFreed = bytes,
+                  description = "Weekly auto-clean: used installers, unfinished downloads"
+                )
+              )
+              Log.i(TAG, "Auto-clean removed ${removed.size} files, $bytes bytes")
+              notifyAutoClean(applicationContext, bytes, removed.size)
+              val gone = removed.map { it.id }.toSet()
+              files = files.filter { it.id !in gone }
+            }
+          }
+        }
+        if (!remind) return@runCatching Result.success()
+        val safe = files.filter { StorageScanner.isSafeSuggestion(it) }
         val bytes = safe.sumOf { it.fileSizeBytes }
         Log.i(TAG, "Weekly check: ${safe.size} files, $bytes bytes can be freed")
         if (bytes >= MIN_BYTES) notify(applicationContext, bytes, safe.size)

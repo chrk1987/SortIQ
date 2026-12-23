@@ -469,14 +469,24 @@ private fun VideoPlayer(
   // Picks up where this video was last left.
   val resumeKey = file.uri.toString()
   val resumedAt = remember(file.id) { VideoResume.position(context, resumeKey, file.durationMs) }
+  // Subtitles saved beside the video with the same name come on by themselves.
+  val besideSubs = remember(file.id) { com.storiq.app.data.VideoSubtitles.beside(context, file) }
   val sound = remember(file.id) {
     VideoSound(context).apply {
-      player.setMediaItem(MediaItem.fromUri(file.uri!!), resumedAt)
+      player.setMediaItem(
+        MediaItem.Builder().setUri(file.uri!!)
+          .setSubtitleConfigurations(besideSubs.mapIndexed { i, u -> com.storiq.app.data.VideoSubtitles.track(u, first = i == 0) })
+          .build(),
+        resumedAt
+      )
       player.prepare()
       player.playWhenReady = true
     }
   }
   val player = sound.player
+  // Repeat A–B: plays the part between two marks again and again.
+  var markA by remember(file.id) { mutableStateOf<Long?>(null) }
+  var markB by remember(file.id) { mutableStateOf<Long?>(null) }
   fun savePlace() {
     if (player.playbackState == Player.STATE_ENDED) VideoResume.clear(context, resumeKey)
     else VideoResume.save(context, resumeKey, player.currentPosition, player.duration.takeIf { it > 0 } ?: file.durationMs)
@@ -489,6 +499,8 @@ private fun VideoPlayer(
     var ticks = 0
     while (true) {
       if (++ticks % 50 == 0 && player.isPlaying) savePlace()
+      val a = markA; val b = markB
+      if (a != null && b != null && player.currentPosition >= b) player.seekTo(a)
       SmartVolume.videoPlaying = player.isPlaying
       sound.leveler.tick(0.1f)
       com.storiq.app.data.audio.HearingCare.tick(0.1f, player.isPlaying, sound.leveler.recentDb, sound.leveler.appliedDb, player.volume == 0f)
@@ -504,6 +516,24 @@ private fun VideoPlayer(
 
   var muted by remember(file.id) { mutableStateOf(false) }
   var looping by remember(file.id) { mutableStateOf(false) }
+  var subtitleName by remember(file.id) { mutableStateOf(besideSubs.firstOrNull()?.lastPathSegment) }
+  val pickSubtitles = androidx.activity.compose.rememberLauncherForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+  ) { uri ->
+    if (uri == null) return@rememberLauncherForActivityResult
+    val name = com.storiq.app.data.VideoSubtitles.nameOf(context, uri)
+    val at = player.currentPosition
+    val playing = player.playWhenReady
+    player.setMediaItem(
+      MediaItem.Builder().setUri(file.uri!!)
+        .setSubtitleConfigurations(listOf(com.storiq.app.data.VideoSubtitles.track(uri, name)))
+        .build(),
+      at
+    )
+    player.prepare()
+    player.playWhenReady = playing
+    subtitleName = name
+  }
   var fit by remember { mutableStateOf(lastFit) }
   var speed by remember(file.id) { mutableFloatStateOf(1f) }
 
@@ -605,6 +635,9 @@ private fun VideoPlayer(
       OverlayIcon(if (fullView) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, if (fullView) "Exit full view" else "Full view", fullView) {
         poke(); onFullView()
       }
+      if (markA != null) OverlayIcon(Icons.Default.Repeat, if (markB == null) "A marked: mark B in ⋮" else "Stop repeat A–B", true) {
+        poke(); markA = null; markB = null; flash = Icons.Default.Repeat to "Repeat A–B off"
+      }
       OverlayIcon(Icons.Default.Lock, "Lock touches", false) { onLock() }
       Box {
         OverlayIcon(Icons.Default.MoreVert, "More", menuOpen || autoLevel || noiseBoost || looping) { poke(); menuOpen = true }
@@ -614,6 +647,28 @@ private fun VideoPlayer(
           }
           ChoiceItem(if (noiseBoost && gain.noiseDb > 0) "Noise boost · +${gain.noiseDb} dB" else "Noise boost", noiseBoost) {
             menuOpen = false; toggleNoise()
+          }
+          ChoiceItem(
+            when {
+              markA == null -> "Repeat A–B: mark A here"
+              markB == null -> "Repeat A–B: mark B here"
+              else -> "Repeat A–B · ${Formatters.duration(markA!!)}–${Formatters.duration(markB!!)} (tap to stop)"
+            },
+            markA != null
+          ) {
+            menuOpen = false
+            val now = player.currentPosition
+            when {
+              markA == null -> { markA = now; flash = Icons.Default.Flag to "A at ${Formatters.duration(now)} · now mark B" }
+              markB == null -> if (now > markA!! + 1_000) {
+                markB = now; player.seekTo(markA!!); flash = Icons.Default.Repeat to "Repeating ${Formatters.duration(markA!!)}–${Formatters.duration(now)}"
+              } else flash = Icons.Default.Flag to "B must come after A"
+              else -> { markA = null; markB = null; flash = Icons.Default.Repeat to "Repeat A–B off" }
+            }
+          }
+          ChoiceItem(subtitleName?.let { "Subtitles · $it" } ?: "Add subtitles (.srt)…", subtitleName != null) {
+            menuOpen = false
+            pickSubtitles.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "application/octet-stream", "*/*"))
           }
           ChoiceItem("Loop this video", looping) {
             menuOpen = false

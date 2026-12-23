@@ -16,6 +16,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import com.storiq.app.data.FileCategory
 import com.storiq.app.data.FileItem
 import com.storiq.app.data.Formatters
@@ -61,6 +66,7 @@ fun InsightsScreen(summary: StorageSummary, files: List<FileItem> = emptyList())
         .padding(horizontal = 10.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+      item { StorageTrendCard(summary) }
       item {
         Card(
           shape = RoundedCornerShape(16.dp),
@@ -186,3 +192,113 @@ fun RecommendationItem(
     }
   }
 }
+
+/**
+ * Space used over the weeks: one line, a reading a day. The headline says how much it grew;
+ * touch or drag along the line to read any day.
+ */
+@Composable
+private fun StorageTrendCard(summary: StorageSummary) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val points = androidx.compose.runtime.remember(summary.freeBytes) { com.storiq.app.data.StorageTrend.history(context) }
+  var range by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(30) }
+  var picked by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Int?>(null) }
+  val shown = points.filter { it.day > (points.lastOrNull()?.day ?: 0) - range }
+  val line = MaterialTheme.colorScheme.primary
+  val grid = MaterialTheme.colorScheme.outlineVariant
+  val ink = MaterialTheme.colorScheme.onSurfaceVariant
+  val ring = MaterialTheme.colorScheme.surface
+  val dateFmt = androidx.compose.runtime.remember { java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()) }
+  fun date(day: Long) = dateFmt.format(java.util.Date(com.storiq.app.data.StorageTrend.dayMillis(day)))
+  Card(
+    shape = RoundedCornerShape(16.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(Modifier.padding(14.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.ShowChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Storage over time", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      }
+      if (points.size >= 2) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(30 to "30 days", 90 to "90 days", 190 to "6 months").forEach { (d, label) ->
+          FilterChip(
+            selected = range == d, onClick = { range = d; picked = null },
+            label = { Text(label, fontSize = 11.sp) }, modifier = Modifier.height(32.dp)
+          )
+        }
+      }
+      if (shown.size < 2) {
+        Text(
+          "StorIQ notes how much space is used once a day. Come back in a few days to see the trend.",
+          fontSize = 11.sp, color = ink, modifier = Modifier.padding(top = 8.dp)
+        )
+        return@Column
+      }
+      val first = shown.first()
+      val last = shown.last()
+      val p = picked?.let { shown.getOrNull(it) }
+      val grew = last.usedBytes - first.usedBytes
+      // Headline: the change over the range, or the touched day's reading.
+      Text(
+        if (p != null) "${Formatters.size(p.usedBytes)} used on ${date(p.day)}"
+        else (if (grew >= 0) "+" else "−") + Formatters.size(kotlin.math.abs(grew)) + " since ${date(first.day)}",
+        fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp)
+      )
+      Text(
+        if (p != null) "${Formatters.size((p.totalBytes - p.usedBytes).coerceAtLeast(0))} free that day"
+        else "${Formatters.size(last.usedBytes)} used of ${Formatters.size(last.totalBytes)} now",
+        fontSize = 11.sp, color = ink
+      )
+      val minY = shown.minOf { it.usedBytes }
+      val maxY = shown.maxOf { it.usedBytes }
+      val pad = ((maxY - minY) * 0.15).toLong().coerceAtLeast(256L * 1024 * 1024)
+      val lo = (minY - pad).coerceAtLeast(0)
+      val hi = maxY + pad
+      val days = (last.day - first.day).coerceAtLeast(1)
+      androidx.compose.foundation.Canvas(
+        Modifier.fillMaxWidth().height(120.dp).padding(top = 10.dp)
+          .touchAlong { x, w ->
+            val day = first.day + ((x / w) * days).toLong()
+            picked = shown.indices.minByOrNull { kotlin.math.abs(shown[it].day - day) }
+          }
+      ) {
+        fun px(day: Long) = (day - first.day).toFloat() / days * size.width
+        fun py(b: Long) = size.height - (b - lo).toFloat() / (hi - lo) * size.height
+        // Recessive guides: top and bottom of the range.
+        listOf(0f, size.height).forEach { y ->
+          drawLine(grid, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), strokeWidth = 1f)
+        }
+        val path = androidx.compose.ui.graphics.Path()
+        shown.forEachIndexed { i, pt -> if (i == 0) path.moveTo(px(pt.day), py(pt.usedBytes)) else path.lineTo(px(pt.day), py(pt.usedBytes)) }
+        drawPath(path, line, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+        val mark = p ?: last
+        val c = androidx.compose.ui.geometry.Offset(px(mark.day), py(mark.usedBytes))
+        if (p != null) drawLine(grid, androidx.compose.ui.geometry.Offset(c.x, 0f), androidx.compose.ui.geometry.Offset(c.x, size.height), strokeWidth = 1.dp.toPx())
+        drawCircle(ring, radius = 6.dp.toPx(), center = c)
+        drawCircle(line, radius = 4.dp.toPx(), center = c)
+      }
+      Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Text(date(first.day), fontSize = 10.sp, color = ink, modifier = Modifier.weight(1f))
+        Text("${Formatters.size(lo)} – ${Formatters.size(hi)}", fontSize = 10.sp, color = ink)
+        Spacer(Modifier.weight(1f))
+        Text(date(last.day), fontSize = 10.sp, color = ink)
+      }
+    }
+  }
+}
+
+/** Touch or drag across the chart: reports x and the width. */
+private fun Modifier.touchAlong(onX: (Float, Float) -> Unit): Modifier = this.then(
+  Modifier.pointerInput(Unit) {
+    awaitEachGesture {
+      val down = awaitFirstDown()
+      onX(down.position.x, size.width.toFloat())
+      do {
+        val e = awaitPointerEvent()
+        e.changes.firstOrNull()?.let { if (it.pressed) { onX(it.position.x, size.width.toFloat()); it.consume() } }
+      } while (e.changes.any { it.pressed })
+    }
+  }
+)

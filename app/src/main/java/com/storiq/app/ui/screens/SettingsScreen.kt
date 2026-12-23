@@ -240,6 +240,8 @@ fun SettingsScreen(
 
             WeeklyReminderRow()
 
+            AutoCleanRow()
+
             GoldenPlayerRow()
 
             SettingsItem(
@@ -530,6 +532,31 @@ private fun GoldenPlayerRow() {
       Text("Walnut and brass, like an old hi-fi amplifier. Turn off for the earlier look.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     com.storiq.app.ui.components.AppSwitch(checked = on, onCheckedChange = { com.storiq.app.ui.theme.PlayerLook.setVintage(context, it) })
+  }
+}
+
+/** "Weekly auto-clean" switch: removes used installers and unfinished downloads by itself. */
+@Composable
+private fun AutoCleanRow() {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val on by com.storiq.app.data.CleanupReminder.autoClean.collectAsState()
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { com.storiq.app.data.CleanupReminder.setAutoClean(context, !on) }
+      .padding(horizontal = 14.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Icon(Icons.Default.AutoDelete, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+    Spacer(modifier = Modifier.width(12.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text("Weekly auto-clean", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+      Text(
+        "While charging, removes installers of apps you already have and downloads that never finished. Photos, videos and songs are never touched. Needs All files access.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+      )
+    }
+    com.storiq.app.ui.components.AppSwitch(checked = on, onCheckedChange = { com.storiq.app.data.CleanupReminder.setAutoClean(context, it) })
   }
 }
 
