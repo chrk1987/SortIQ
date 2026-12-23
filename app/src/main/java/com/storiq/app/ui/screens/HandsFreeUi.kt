@@ -224,7 +224,7 @@ fun DrivingMode(current: FileItem?, title: String, isPlaying: Boolean, player: P
   val voice = rememberVoiceCommand()
   Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-      Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      Column(Modifier.fillMaxSize().systemBarsPadding().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
           Icon(Icons.Default.DirectionsCar, null, tint = MaterialTheme.colorScheme.primary)
           Spacer(Modifier.width(8.dp))

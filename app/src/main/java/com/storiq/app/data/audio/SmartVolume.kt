@@ -122,7 +122,7 @@ object SmartVolume {
     return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
       it.type in setOf(
         AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
-        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_USB_HEADSET, 26 /* TYPE_BLE_HEADSET */
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, 26 /* TYPE_BLE_HEADSET */
       )
     }
   }

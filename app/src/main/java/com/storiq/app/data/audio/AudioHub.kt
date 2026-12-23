@@ -442,8 +442,14 @@ object AudioHub {
   fun lyricsSearchStart(): Pair<String, String>? = currentSong()?.let { it.songTitle to it.songArtist }
 
   /** Songs on LRCLIB matching a name the user typed. Blocking network call: run off the main thread. */
-  fun searchLyricsByName(title: String, artist: String): List<LyricsStore.Found>? =
-    LyricsStore.searchByName(title, artist, currentSong()?.durationMs ?: 0L)
+  fun searchLyricsByName(title: String, artist: String, durationMs: Long): List<LyricsStore.Found>? =
+    LyricsStore.searchByName(title, artist, durationMs)
+
+  /** Length of the current song (main thread: the player can't be read from a background thread). */
+  fun currentSongDurationMs(): Long = currentSong()?.durationMs ?: 0L
+
+  /** True when the phone has a connection that reaches the internet. */
+  fun hasInternet(): Boolean = appContext?.let { isOnline(it) } ?: false
 
   /** Uses lyrics the user picked from a search for the current song (and keeps them). */
   fun useFoundLyrics(found: LyricsStore.Found): Boolean {

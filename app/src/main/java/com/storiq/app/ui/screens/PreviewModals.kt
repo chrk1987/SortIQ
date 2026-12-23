@@ -148,7 +148,7 @@ fun PhotoFullscreenPreview(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
           when {
             file.isVideo && file.uri != null && isCurrent ->
-              Box(Modifier.fillMaxSize().then(if (fullView) Modifier else Modifier.padding(top = 72.dp, bottom = 120.dp))) {
+              Box(Modifier.fillMaxSize().then(if (fullView) Modifier else Modifier.statusBarsPadding().navigationBarsPadding().padding(top = 72.dp, bottom = 120.dp))) {
                 VideoPlayer(
                   file = file,
                   fullView = fullView,

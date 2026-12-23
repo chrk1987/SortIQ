@@ -212,7 +212,7 @@ fun BedsideClock(current: FileItem?, title: String, lyrics: Lyrics?, isPlaying: 
     DarkBehindWhenSideways()
     Box(Modifier.fillMaxSize().background(Color.Black).then(touch)) {
       Column(
-        Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp),
+        Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
       ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

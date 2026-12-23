@@ -290,7 +290,8 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
       color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground
     ) {
       Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 10.dp),
+        // Android 15+ draws dialogs under the status and navigation bars: keep the player clear of them.
+        modifier = Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
       ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -342,7 +343,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
           mode = visual,
           playing = ui.isPlaying,
           onFullScreen = { fullLed = true },
-          modifier = Modifier.fillMaxWidth().height(if (clean) 60.dp else 74.dp).combinedClickable(
+          modifier = Modifier.fillMaxWidth().height(74.dp).combinedClickable(
             onClick = { visual = LedPrefs.next(visual) },
             onLongClick = { showDisplaySettings = true },
             onLongClickLabel = "Display settings"
@@ -1010,7 +1011,7 @@ private fun LedVisualizer(
         VisualMode.METER -> Column(Modifier.fillMaxSize().padding(top = 16.dp), verticalArrangement = Arrangement.SpaceEvenly) {
           listOf("L", "R").forEach { ch ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-              Text(ch, fontSize = 10.sp, color = com.storiq.app.ui.theme.Vintage.PanelText, modifier = Modifier.width(14.dp))
+              Text(ch, fontSize = 10.sp, lineHeight = 10.sp, color = com.storiq.app.ui.theme.Vintage.PanelText, modifier = Modifier.width(14.dp))
               Canvas(Modifier.weight(1f).height(if (big) 36.dp else 12.dp)) { tick; drawMeter(meter[if (ch == "L") 0 else 1], voice) }
             }
           }
@@ -1681,10 +1682,20 @@ private fun FullScreenHeader(title: String, artist: String, onClose: () -> Unit,
 @Composable
 private fun FullScreenControls(ui: PlayerUiState, player: Player?) {
   Column(horizontalAlignment = Alignment.CenterHorizontally) {
-    val fraction = if (ui.duration > 0) (ui.position.toFloat() / ui.duration).coerceIn(0f, 1f) else 0f
-    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(3.dp), drawStopIndicator = {})
+    // Drag anywhere along the bar to move in the song; the time follows the finger, the jump happens on release.
+    var scrubbing by remember { mutableStateOf<Float?>(null) }
+    val fraction = if (ui.duration > 0) (scrubbing ?: (ui.position.toFloat() / ui.duration)).coerceIn(0f, 1f) else 0f
+    CompactSlider(
+      value = fraction,
+      onValueChange = { scrubbing = it },
+      onValueChangeFinished = { scrubbing?.let { player?.seekTo((it * ui.duration).toLong()) }; scrubbing = null },
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+    )
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-      Text(Formatters.duration(ui.position).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Text(
+        Formatters.duration((fraction * ui.duration).toLong()).ifBlank { "0:00" }, fontSize = 11.sp,
+        color = if (scrubbing != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+      )
       Spacer(Modifier.weight(1f))
       Text(Formatters.duration(ui.duration).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -1714,7 +1725,7 @@ private fun FullScreenLed(
     val touch = rememberKeepAwake(active = true, isPlaying = ui.isPlaying, fullScreen = true)
     DarkBehindWhenSideways()
     Surface(Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background).then(touch), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
-      Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         FullScreenHeader(title, artist, onClose)
         Spacer(Modifier.height(8.dp))
         LedVisualizer(
@@ -1877,33 +1888,101 @@ private fun ToneSection() {
   Surface(color = com.storiq.app.ui.theme.Vintage.Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
     Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
       Text("TONE", fontSize = 9.sp, letterSpacing = 2.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim, fontWeight = FontWeight.Bold)
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        ToneKnob("BASS", bass, ToneControl::setBass)
-        ToneKnob("TREBLE", treble, ToneControl::setTreble)
+      // Bass, Treble and Volume side by side, sharing the width (smaller on narrow screens).
+      Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.Top) {
+        ToneKnob("BASS", bass, Modifier.weight(1f), ToneControl::setBass)
+        ToneKnob("TREBLE", treble, Modifier.weight(1f), ToneControl::setTreble)
+        MasterVolumeKnob(Modifier.weight(1f))
       }
-      Text("Turn a knob, or drag up/down from its centre · double-tap resets", fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim)
+      Text("Turn a knob, or drag up/down from its centre · double-tap resets tone", fontSize = 9.sp, color = com.storiq.app.ui.theme.Vintage.PanelDim)
     }
   }
 }
 
+/** Bass / Treble knob: −12…+12 dB around a centred 0, double-tap resets to 0. */
+@Composable
+private fun ToneKnob(label: String, value: Float, modifier: Modifier, onChange: (Float) -> Unit) = Knob(
+  modifier = modifier,
+  label = label,
+  value = value,
+  min = -ToneControl.MAX_DB,
+  max = ToneControl.MAX_DB,
+  centred = true,
+  text = if (value == 0f) "0 dB" else "${if (value > 0) "+" else ""}${"%.1f".format(value).removeSuffix(".0")} dB",
+  textOn = value != 0f,
+  onDoubleTap = { onChange(0f) },
+  onChange = onChange
+)
+
 /**
- * Rotary knob (−12…+12 dB) that follows the finger: start near the rim and turn it in a circle,
- * or start on the centre and drag up/right (more) or down/left (less). Ticks at each dB with a
- * firmer detent at 0; double-tap to reset.
+ * Master volume: the phone's media volume as a knob (0…100 %), one detent per volume step.
+ * Follows the volume keys too; Hearing care's limit still applies.
  */
 @Composable
-private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
+private fun MasterVolumeKnob(modifier: Modifier) {
+  val context = LocalContext.current
+  val audio = remember { context.getSystemService(android.media.AudioManager::class.java) }
+  val max = remember { audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+  var step by remember { mutableFloatStateOf(audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat()) }
+  // Keep up with the volume keys and other apps.
+  LaunchedEffect(Unit) {
+    while (true) {
+      val now = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat()
+      if (kotlin.math.round(step) != now) step = now
+      delay(400)
+    }
+  }
+  val pct = (kotlin.math.round(step) / max * 100).roundToInt()
+  Knob(
+    modifier = modifier,
+    label = "VOLUME",
+    value = step,
+    min = 0f,
+    max = max.toFloat(),
+    centred = false,
+    text = if (pct == 0) "Muted" else "$pct%",
+    textOn = true,
+    onDoubleTap = null,
+    onChange = { v ->
+      step = v
+      val idx = kotlin.math.round(v).toInt().coerceIn(0, max)
+      if (idx != audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)) {
+        runCatching { audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, idx, 0) }
+      }
+    }
+  )
+}
+
+/**
+ * Rotary knob that follows the finger: start near the rim and turn it in a circle, or start on the
+ * centre and drag up/right (more) or down/left (less). A tick at each whole unit, a firmer detent
+ * at 0. [centred]: the lit arc grows both ways from the top (tone); otherwise from the left end (volume).
+ */
+@Composable
+private fun Knob(
+  modifier: Modifier,
+  label: String,
+  value: Float,
+  min: Float,
+  max: Float,
+  centred: Boolean,
+  text: String,
+  textOn: Boolean,
+  onDoubleTap: (() -> Unit)?,
+  onChange: (Float) -> Unit
+) {
   val current by rememberUpdatedState(value)
   val change by rememberUpdatedState(onChange)
+  val doubleTap by rememberUpdatedState(onDoubleTap)
   val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
   val primary = MaterialTheme.colorScheme.primary
   var lastTap by remember { mutableLongStateOf(0L) }
-  Column(horizontalAlignment = Alignment.CenterHorizontally) {
+  Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
     Text(label, fontSize = 10.sp, letterSpacing = 1.5.sp, color = com.storiq.app.ui.theme.Vintage.PanelText, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(4.dp))
     Canvas(
-      Modifier.size(84.dp).pointerInput(Unit) {
-        val range = 2 * ToneControl.MAX_DB
+      Modifier.widthIn(max = 84.dp).fillMaxWidth().padding(horizontal = 4.dp).aspectRatio(1f).pointerInput(Unit) {
+        val range = max - min
         val dbPerDegree = range / 270f
         val dbPerPx = range / 180.dp.toPx()
         awaitEachGesture {
@@ -1934,7 +2013,7 @@ private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
             }
             if (delta != 0f) {
               moved = moved || (ch.position - down.position).getDistance() > viewConfiguration.touchSlop
-              acc = (acc + delta).coerceIn(-ToneControl.MAX_DB, ToneControl.MAX_DB)
+              acc = (acc + delta).coerceIn(min, max)
               change(acc)
               val step = kotlin.math.round(acc)
               if (step != lastStep) {
@@ -1949,7 +2028,7 @@ private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
           }
           if (!moved) {
             val now = android.os.SystemClock.uptimeMillis()
-            if (now - lastTap < 350) { change(0f); lastTap = 0L } else lastTap = now
+            if (now - lastTap < 350) { doubleTap?.invoke(); lastTap = 0L } else lastTap = now
           }
         }
       }
@@ -1969,8 +2048,10 @@ private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
       val ringInset = inset + 6.dp.toPx()
       val ringSize = androidx.compose.ui.geometry.Size(size.width - ringInset * 2, size.height - ringInset * 2)
       drawArc(com.storiq.app.ui.theme.Vintage.pick(Color(0xFF3A2C1E), Color(0xFF2E2E36)), startAngle = 135f, sweepAngle = 270f, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
-      val sweep = 135f * value / ToneControl.MAX_DB
-      drawArc(primary, startAngle = 270f, sweepAngle = sweep, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
+      val frac = ((value - min) / (max - min)).coerceIn(0f, 1f)
+      // Pointer angle: 0 = straight up, −135…+135 across the scale.
+      val sweep = if (centred) 135f * value / max else -135f + 270f * frac
+      drawArc(primary, startAngle = if (centred) 270f else 135f, sweepAngle = if (centred) sweep else 270f * frac, useCenter = false, topLeft = Offset(ringInset, ringInset), size = ringSize, style = Stroke(stroke, cap = StrokeCap.Round))
       // Knob body with a pointer line.
       val body = size.minDimension / 2 - ringInset - stroke - 3.dp.toPx()
       drawCircle(com.storiq.app.ui.theme.Vintage.pick(Color(0xFF0E0906), Color(0xFF0A0A0D)), radius = body + 1.5.dp.toPx())
@@ -1980,10 +2061,7 @@ private fun ToneKnob(label: String, value: Float, onChange: (Float) -> Unit) {
       drawLine(Color.White, center + dir * (body * 0.3f), center + dir * (body * 0.85f), strokeWidth = 2.5.dp.toPx(), cap = StrokeCap.Round)
     }
     Spacer(Modifier.height(2.dp))
-    Text(
-      if (value == 0f) "0 dB" else "${if (value > 0) "+" else ""}${"%.1f".format(value).removeSuffix(".0")} dB",
-      fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (value == 0f) com.storiq.app.ui.theme.Vintage.PanelDim else primary
-    )
+    Text(text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (textOn) primary else com.storiq.app.ui.theme.Vintage.PanelDim)
   }
 }
 
@@ -2140,15 +2218,23 @@ private fun SearchLyricsDialog(onDismiss: () -> Unit) {
   var results by remember { mutableStateOf<List<com.storiq.app.data.audio.LyricsStore.Found>?>(null) }
   var busy by remember { mutableStateOf(false) }
   var offline by remember { mutableStateOf(false) }
+  /** The search didn't get an answer although the phone is online (service slow or unreachable). */
+  var unreachable by remember { mutableStateOf(false) }
+  // Read on the main thread: the player can't be asked from the background.
+  val durationMs = remember { AudioHub.currentSongDurationMs() }
   fun search() {
     if (title.isBlank() || busy) return
     busy = true
     scope.launch {
       val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching { AudioHub.searchLyricsByName(title, artist) }.getOrNull()
+        runCatching { AudioHub.searchLyricsByName(title, artist, durationMs) }
+          .onFailure { android.util.Log.w("StorIQLyrics", "Search by name failed", it) }
+          .getOrNull()
       }
       busy = false
-      offline = found == null
+      val online = AudioHub.hasInternet()
+      offline = found == null && !online
+      unreachable = found == null && online
       results = found.orEmpty()
     }
   }
@@ -2180,6 +2266,7 @@ private fun SearchLyricsDialog(onDismiss: () -> Unit) {
         when {
           busy -> {}
           offline -> Text("You're offline. Connect to the internet and search again.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          unreachable -> Text("Couldn't reach the lyrics service just now. Search again in a moment.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
           list != null && list.isEmpty() -> Text(
             "Nothing found. Try fewer words, another spelling (Raagale / Ragale), or the film name as the singer.",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2240,7 +2327,7 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
   val done = stamps.size >= lines.size
   Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-      Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
           Text("Tap to sync lyrics", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
