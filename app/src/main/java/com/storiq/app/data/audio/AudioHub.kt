@@ -442,8 +442,11 @@ object AudioHub {
   fun lyricsSearchStart(): Pair<String, String>? = currentSong()?.let { it.songTitle to it.songArtist }
 
   /** Songs on LRCLIB matching a name the user typed. Blocking network call: run off the main thread. */
-  fun searchLyricsByName(title: String, artist: String, durationMs: Long): List<LyricsStore.Found>? =
-    LyricsStore.searchByName(title, artist, durationMs)
+  fun searchLyricsByName(title: String, artist: String, durationMs: Long, film: String): List<LyricsStore.Found>? =
+    LyricsStore.searchByName(title, artist, durationMs, film)
+
+  /** The current song's film / album, cleaned for a lyrics search ("" when unknown). Main thread. */
+  fun currentSongFilm(): String = currentSong()?.let { LyricsQuery.cleanAlbum(it.songAlbum) }.orEmpty()
 
   /** Length of the current song (main thread: the player can't be read from a background thread). */
   fun currentSongDurationMs(): Long = currentSong()?.durationMs ?: 0L

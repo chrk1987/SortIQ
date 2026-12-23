@@ -2222,12 +2222,13 @@ private fun SearchLyricsDialog(onDismiss: () -> Unit) {
   var unreachable by remember { mutableStateOf(false) }
   // Read on the main thread: the player can't be asked from the background.
   val durationMs = remember { AudioHub.currentSongDurationMs() }
+  val film = remember { AudioHub.currentSongFilm() }
   fun search() {
     if (title.isBlank() || busy) return
     busy = true
     scope.launch {
       val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching { AudioHub.searchLyricsByName(title, artist, durationMs) }
+        runCatching { AudioHub.searchLyricsByName(title, artist, durationMs, film) }
           .onFailure { android.util.Log.w("StorIQLyrics", "Search by name failed", it) }
           .getOrNull()
       }

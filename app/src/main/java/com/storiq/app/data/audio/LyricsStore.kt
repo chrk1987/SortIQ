@@ -86,9 +86,11 @@ object LyricsStore {
 
   /**
    * Searches LRCLIB for a name the user typed (the song's own tags may be spelled differently).
-   * Songs as long as this one come first, then those with synced lyrics. Null when offline.
+   * When the name finds nothing, the song's [film] (album) is searched too: old film songs are
+   * often listed under another spelling ("Nuvvu Whistlesthe" is "Nuvvu vijilesthey" on LRCLIB).
+   * Songs as long as this one come first, then sound-alike titles, then synced lyrics. Null when offline.
    */
-  fun searchByName(title: String, artist: String, durationMs: Long): List<Found>? {
+  fun searchByName(title: String, artist: String, durationMs: Long, film: String = ""): List<Found>? {
     if (title.isBlank()) return emptyList()
     val sec = durationMs / 1000
     val query = if (artist.isBlank()) "q=${enc(title.trim())}"
@@ -102,6 +104,13 @@ object LyricsStore {
         LyricsQuery.keyWord(title)?.let { add("track_name=${enc(it)}&album_name=${enc(artist.trim())}") }
       }
       add("q=${enc(title.trim())}")
+      LyricsQuery.coreTitle(title).takeIf { it.isNotBlank() && it != title.trim() }?.let { add("q=${enc(it)}") }
+      // Last: the film. Its songs come back, and the one as long as this song is listed first.
+      val f = film.trim()
+      if (f.isNotBlank() && !f.equals(artist.trim(), ignoreCase = true)) {
+        LyricsQuery.keyWord(title)?.let { add("track_name=${enc(it)}&album_name=${enc(f)}") }
+        add("q=${enc(f)}")
+      }
     }
     for (q in more) {
       if (body.trim() != "[]") break
@@ -120,6 +129,7 @@ object LyricsStore {
       .filter { it.synced != null || it.plain != null }
       .sortedWith(
         compareBy<Found> { if (sec > 0 && abs(it.durationSec - sec) <= 6) 0 else 1 }
+          .thenBy { if (LyricsQuery.soundsAlike(it.title, title)) 0 else 1 }
           .thenBy { if (it.synced != null) 0 else 1 }
       )
       .take(30)
