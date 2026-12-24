@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "StorIQ"
 
 include(":app")
+include(":desktop")
