@@ -27,7 +27,7 @@ compose.desktop {
     nativeDistributions {
       targetFormats(TargetFormat.Deb, TargetFormat.Msi)
       packageName = "StorIQ"
-      packageVersion = "1.0.0"
+      packageVersion = "1.0.3"
       description = "Find duplicate and unwanted files"
       linux {
         packageName = "storiq"

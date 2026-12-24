@@ -23,6 +23,8 @@ class AppState(private val scope: CoroutineScope, initial: List<Path> = emptyLis
   var message by mutableStateOf<String?>(null)
   var failures by mutableStateOf(emptyList<Pair<Path, String>>())
 
+  /** Folders of the results on screen, which may since have been taken off the list. */
+  private var scanned = emptyList<Path>()
   private var scanJob: Job? = null
   private var groups: Map<Int, List<FoundItem>> = emptyMap()
   val busy get() = progress != null || working
@@ -31,16 +33,28 @@ class AppState(private val scope: CoroutineScope, initial: List<Path> = emptyLis
 
   fun addFolder(folder: Path) {
     val refused = Scanner.refusal(folder)
-    if (refused != null) { message = "$folder: $refused"; return }
-    val real = folder.toRealPath()
+    if (refused != null) { message = "${folder.shown()}: $refused"; return }
+    val real = if (Phones.isPhone(folder)) folder else folder.toRealPath()
     if (real !in folders) { folders = folders.plusElement(real); loadBatches() }
   }
 
   fun removeFolder(folder: Path) { folders = folders.minusElement(folder); loadBatches() }
 
+  /** Makes [picked] the chosen folders. */
+  fun choose(picked: Set<Path>) {
+    folders = folders.filter { it in picked }
+    scope.launch {
+      val refusals = withContext(Dispatchers.IO) { picked.filter { it !in folders }.map { it to Scanner.refusal(it) } }
+      folders = (folders + refusals.filter { it.second == null }.map { it.first }).distinct()
+      refusals.firstOrNull { it.second != null }?.let { (path, why) -> message = "${path.shown()}: $why" }
+      loadBatches()
+    }
+  }
+
   fun scan() {
     if (busy || folders.isEmpty()) return
     val chosen = folders
+    scanned = chosen
     show(null)
     message = null
     progress = ScanProgress("Starting…")
@@ -129,7 +143,7 @@ class AppState(private val scope: CoroutineScope, initial: List<Path> = emptyLis
   }
 
   private fun loadBatches() {
-    val places = folders.map { it.resolve(StorIQTrash.FOLDER) } + result?.trashFolders.orEmpty()
+    val places = (folders + scanned).map { it.resolve(StorIQTrash.FOLDER) } + result?.trashFolders.orEmpty()
     scope.launch { batches = withContext(Dispatchers.IO) { StorIQTrash.batches(places) } }
   }
 }

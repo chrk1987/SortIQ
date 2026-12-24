@@ -34,15 +34,23 @@ object StorIQTrash {
     val chosen = selected.map { it.path }.toSet()
     val keptByGroup = all.filter { it.group != null && it.path !in chosen }.groupBy { it.group }
     val batches = HashMap<Path, Path>()
+    // The phone is asked once about all its files; asking one by one would take minutes.
+    val groups = selected.mapNotNull { it.group }.toSet()
+    val samePhoneFiles = Phones.unchanged(
+      (selected + keptByGroup.filterKeys { it in groups }.values.flatten()).filter { Phones.isPhone(it.path) }
+    )
+    fun unchanged(item: FoundItem) = if (Phones.isPhone(item.path)) item.path in samePhoneFiles else unchangedOnDisk(item)
+    val phoneItems = LinkedHashMap<Path, MutableList<FoundItem>>()
     for (item in selected) {
       try {
         val problem = when {
-          item.category == Category.EMPTY_FOLDER -> if (isEmptyTree(item.path)) null else "No longer empty"
+          item.category == Category.EMPTY_FOLDER -> if (Phones.isPhone(item.path)) null else if (isEmptyTree(item.path)) null else "No longer empty"
           !unchanged(item) -> "Changed since the scan"
           item.group != null && keptByGroup[item.group].orEmpty().none { unchanged(it) } -> "No other copy left to keep"
           else -> null
         }
         if (problem != null) { failed += item.path to problem; continue }
+        if (Phones.isPhone(item.path)) { phoneItems.getOrPut(item.root) { ArrayList() } += item; continue }
         val batch = batches.getOrPut(item.root) { newBatch(item.root) }
         val target = batch.resolve(item.root.relativize(item.path))
         Files.createDirectories(target.parent)
@@ -54,12 +62,26 @@ object StorIQTrash {
         failed += item.path to explain(e)
       }
     }
+    for ((root, items) in phoneItems) {
+      val moved = try {
+        Phones.moveToTrash(root, items, LocalDateTime.now().format(STAMP))
+      } catch (e: IOException) {
+        // Unknown how far it got, so say so instead of guessing.
+        items.forEach { failed += it.path to "${explain(e)} Scan again to see what moved." }
+        continue
+      }
+      for (item in items) {
+        if (item.path in moved) { done.add(item.path); bytes += item.size } else failed += item.path to "The phone refused, or it changed since the scan"
+      }
+    }
     batches.values.forEach { dropEmptyFolders(it, keepLeaves = true) }
     return Report(done, bytes, failed)
   }
 
-  fun batches(trashFolders: Collection<Path>): List<Batch> = trashFolders.distinct().filter { Files.isDirectory(it, NOFOLLOW_LINKS) }
+  fun batches(trashFolders: Collection<Path>): List<Batch> = trashFolders.distinct()
+    .filter { Phones.isPhone(it) || Files.isDirectory(it, NOFOLLOW_LINKS) }
     .flatMap { trash ->
+      if (Phones.isPhone(trash)) return@flatMap Phones.batches(trash)
       val dirs = try {
         Files.newDirectoryStream(trash).use { s -> s.filter { Files.isDirectory(it, NOFOLLOW_LINKS) } }
       } catch (_: IOException) { emptyList() }
@@ -78,6 +100,7 @@ object StorIQTrash {
 
   /** Puts everything back where it was. A file whose old place is taken stays in the trash. */
   fun restore(batch: Batch): Report {
+    if (Phones.isPhone(batch.dir)) return Phones.restore(batch)
     val done = LinkedHashSet<Path>()
     val failed = ArrayList<Pair<Path, String>>()
     var bytes = 0L
@@ -114,6 +137,7 @@ object StorIQTrash {
   /** Deletes a batch for good. */
   fun deleteForever(batch: Batch): Report {
     require(batch.dir.parent.fileName.toString() == FOLDER)
+    if (Phones.isPhone(batch.dir)) return Phones.deleteForever(batch)
     val done = LinkedHashSet<Path>()
     val failed = ArrayList<Pair<Path, String>>()
     var bytes = 0L
@@ -143,7 +167,7 @@ object StorIQTrash {
     }
   }
 
-  private fun unchanged(item: FoundItem): Boolean = try {
+  private fun unchangedOnDisk(item: FoundItem): Boolean = try {
     val a = Files.readAttributes(item.path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
     a.isRegularFile && a.size() == item.size && a.lastModifiedTime().toMillis() == item.modified
   } catch (_: IOException) { false }

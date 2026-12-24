@@ -78,7 +78,9 @@ class Scanner(
     var unreadable = 0
     val context = coroutineContext
     for (root in independentRoots(chosen)) {
-      unreadable += walk(root, files, emptyFolders, trash, context, onProgress)
+      val out = Collector(root, files, emptyFolders, trash, onProgress)
+      if (Phones.isPhone(root)) walkPhone(out, context) else walk(out, context)
+      unreadable += out.unreadable
     }
 
     val items = ArrayList<FoundItem>()
@@ -128,67 +130,104 @@ class Scanner(
 
   // ------------------------------------------------------------ walking
 
-  private fun walk(
-    root: Path, files: MutableList<Seen>, emptyFolders: MutableList<Pair<Path, Path>>, trash: MutableList<Path>,
-    context: CoroutineContext, onProgress: (ScanProgress) -> Unit,
-  ): Int {
+  /** Builds the lists while something walks through folders: this computer's disk or a phone's listing. */
+  private inner class Collector(
+    val root: Path, val files: MutableList<Seen>, val emptyFolders: MutableList<Pair<Path, Path>>, val trash: MutableList<Path>,
+    val onProgress: (ScanProgress) -> Unit,
+  ) {
     var unreadable = 0
-    var lastReport = 0L
-    val stack = ArrayDeque<Folder>()
-    Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+    private var lastReport = 0L
+    private val stack = ArrayDeque<Folder>()
+
+    /** False when the folder is to be skipped. */
+    fun enter(dir: Path, skip: Boolean, hasGit: () -> Boolean): Boolean {
+      if (dir != root && skip) {
+        if (dir.fileName.toString() == StorIQTrash.FOLDER) trash.add(dir)
+        stack.last().hasContent = true
+        return false
+      }
+      stack.addLast(Folder(dir, stack.lastOrNull()?.inProject == true || hasGit()))
+      val t = System.nanoTime()
+      if (t - lastReport > REPORT_NANOS) {
+        lastReport = t
+        onProgress(ScanProgress("Looking through folders… ${files.size} files\n${dir.shown()}"))
+      }
+      return true
+    }
+
+    fun file(path: Path, wanted: Boolean, size: Long, modified: Long) {
+      val folder = stack.last()
+      folder.hasContent = true
+      if (wanted) files += Seen(path, root, size, modified, folder.inProject)
+    }
+
+    fun failed() { unreadable++; stack.lastOrNull()?.hasContent = true }
+
+    fun leave() {
+      val folder = stack.removeLast()
+      val dir = folder.path
+      val parent = stack.lastOrNull()
+      when {
+        parent == null -> folder.emptyChildren.forEach { emptyFolders += it to root }
+        !folder.hasContent && !folder.inProject && dir.fileName.toString().lowercase() !in KEEP_FOLDERS ->
+          parent.emptyChildren.add(dir) // reported once, as the topmost empty folder
+        else -> {
+          parent.hasContent = true
+          if (!folder.inProject) folder.emptyChildren.forEach { emptyFolders += it to root }
+        }
+      }
+    }
+  }
+
+  private fun walk(out: Collector, context: CoroutineContext) {
+    Files.walkFileTree(out.root, object : SimpleFileVisitor<Path>() {
       override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
         context.ensureActive()
-        if (dir != root && skipFolder(dir, attrs)) {
-          if (dir.fileName.toString() == StorIQTrash.FOLDER) trash.add(dir)
-          stack.last().hasContent = true
-          return FileVisitResult.SKIP_SUBTREE
-        }
-        val project = stack.lastOrNull()?.inProject == true || Files.exists(dir.resolve(".git"))
-        stack.addLast(Folder(dir, project))
-        val t = System.nanoTime()
-        if (t - lastReport > REPORT_NANOS) {
-          lastReport = t
-          onProgress(ScanProgress("Looking through folders… ${files.size} files\n$dir"))
-        }
-        return FileVisitResult.CONTINUE
+        val entered = out.enter(dir, skipFolder(dir, attrs.isOther || isHidden(dir, attrs))) { Files.exists(dir.resolve(".git")) }
+        return if (entered) FileVisitResult.CONTINUE else FileVisitResult.SKIP_SUBTREE
       }
 
       override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
         context.ensureActive()
-        val folder = stack.last()
-        folder.hasContent = true
         // Links, junctions and cloud-only placeholders are never followed or listed.
-        if (attrs.isRegularFile && !attrs.isOther && (!isHidden(file, attrs) || isCacheName(file))) {
-          files += Seen(file, root, attrs.size(), attrs.lastModifiedTime().toMillis(), folder.inProject)
-        }
+        val wanted = attrs.isRegularFile && !attrs.isOther && (!isHidden(file, attrs) || isCacheName(file))
+        out.file(file, wanted, attrs.size(), attrs.lastModifiedTime().toMillis())
         return FileVisitResult.CONTINUE
       }
 
       override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
-        unreadable++
-        stack.lastOrNull()?.hasContent = true
+        out.failed()
         return FileVisitResult.CONTINUE
       }
 
       override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-        val folder = stack.removeLast()
-        if (exc != null) { unreadable++; folder.hasContent = true }
-        val parent = stack.lastOrNull()
-        val empty = !folder.hasContent && folder.emptyChildren.isEmpty()
-        val onlyEmpties = !folder.hasContent && !empty
-        when {
-          parent == null -> folder.emptyChildren.forEach { emptyFolders += it to root }
-          (empty || onlyEmpties) && !folder.inProject && dir.fileName.toString().lowercase() !in KEEP_FOLDERS ->
-            parent.emptyChildren.add(dir) // reported once, as the topmost empty folder
-          else -> {
-            parent.hasContent = true
-            if (!folder.inProject) folder.emptyChildren.forEach { emptyFolders += it to root }
-          }
-        }
+        if (exc != null) out.failed()
+        out.leave()
         return FileVisitResult.CONTINUE
       }
     })
-    return unreadable
+  }
+
+  private fun walkPhone(out: Collector, context: CoroutineContext) {
+    out.onProgress(ScanProgress("Asking the phone for its files…\n${out.root.shown()}"))
+    val listing = Phones.list(out.root)
+    val children = listing.entries.groupBy { it.path.parent }
+    out.unreadable += (listing.failures - listing.unreadable.size).coerceAtLeast(0)
+    fun visit(dir: Path) {
+      context.ensureActive()
+      val inside = children[dir].orEmpty()
+      val entered = out.enter(dir, skipFolder(dir, isHiddenName(dir))) { inside.any { it.path.fileName.toString() == ".git" } }
+      if (!entered) return
+      if (dir in listing.unreadable) out.failed()
+      for (e in inside) {
+        if (e.isFolder) visit(e.path) else out.file(e.path, e.isFile && (!isHiddenName(e.path) || isCacheName(e.path)), e.size, e.modified)
+      }
+      out.leave()
+    }
+    val before = out.emptyFolders.size
+    visit(out.root)
+    // Something was not listed, so a folder that looks empty may not be.
+    if (listing.failures > 0) while (out.emptyFolders.size > before) out.emptyFolders.removeAt(out.emptyFolders.lastIndex)
   }
 
   // ------------------------------------------------------------ duplicates
@@ -202,13 +241,13 @@ class Scanner(
       .flatMap { distinctFiles(it) }
     onProgress(ScanProgress("Comparing ${sameSize.size} files of equal size…", 0f))
 
-    val quick = hashAll(sameSize, stores, failures, { minOf(it.size, 2L * EDGE) }, { edgeHash(it.path, it.size) }) {
+    val quick = hashAll(sameSize, stores, failures, { minOf(it.size, 2L * EDGE) }, edges = true) {
       onProgress(ScanProgress("Comparing files of equal size…", it * 0.1f))
     }
     val likely = quick.entries.groupBy({ it.key.size to it.value }, { it.key }).values.filter { it.size > 1 }.flatten()
 
     val total = likely.sumOf { it.size }
-    val full = hashAll(likely, stores, failures, { it.size }, null) {
+    val full = hashAll(likely, stores, failures, { it.size }, edges = false) {
       onProgress(ScanProgress("Checking every byte of ${likely.size} files (${formatBytes(total)})…", 0.1f + it * 0.9f))
     }
     full.entries.groupBy({ it.key.size to it.value }, { it.key }).values.filter { it.size > 1 }
@@ -218,7 +257,7 @@ class Scanner(
   /** One reader per drive: reading a hard disk in several places at once makes it far slower. */
   private suspend fun hashAll(
     files: List<Seen>, stores: StoreCache, failures: AtomicLong, cost: (Seen) -> Long,
-    quick: ((Seen) -> String)?, onFraction: (Float) -> Unit,
+    edges: Boolean, onFraction: (Float) -> Unit,
   ): Map<Seen, String> = coroutineScope {
     val total = files.sumOf(cost).coerceAtLeast(1)
     val done = AtomicLong()
@@ -233,9 +272,14 @@ class Scanner(
     }
     files.groupBy { stores.of(it.path) }.values.map { onStore ->
       async(Dispatchers.IO) {
-        onStore.mapNotNull { f ->
+        if (Phones.isPhone(onStore[0].path)) {
+          val byPath = onStore.associateBy { it.path }
+          val hashes = Phones.hashes(onStore.map { it.path }, edges) { advance(cost(byPath.getValue(it))) }
+          failures.addAndGet((onStore.size - hashes.size).toLong())
+          hashes.map { (path, hash) -> byPath.getValue(path) to hash }
+        } else onStore.mapNotNull { f ->
           try {
-            val hash = if (quick != null) quick(f).also { advance(cost(f)) } else fullHash(f.path, ::advance)
+            val hash = if (edges) edgeHash(f.path, f.size).also { advance(cost(f)) } else fullHash(f.path, ::advance)
             f to hash
           } catch (_: IOException) {
             failures.incrementAndGet()
@@ -253,7 +297,7 @@ class Scanner(
       val kept = ArrayList<Seen>()
       val keys = HashSet<Any>()
       for (f in sameTime) {
-        val key = try {
+        val key = if (Phones.isPhone(f.path)) f.path else try {
           Files.readAttributes(f.path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
         } catch (_: IOException) { null }
         val isNew = if (key != null) keys.add(key)
@@ -311,7 +355,7 @@ class Scanner(
 
   private inner class StoreCache {
     private val byFolder = HashMap<Path, Any>()
-    @Synchronized fun of(path: Path): Any = byFolder.getOrPut(path.parent) {
+    @Synchronized fun of(path: Path): Any = if (Phones.isPhone(path)) Phones.volumeOf(path) else byFolder.getOrPut(path.parent) {
       try {
         driveOf(path.parent)
       } catch (_: IOException) { path.root }
@@ -345,7 +389,7 @@ class Scanner(
     /** Standard folders the system or a camera recreates or expects. */
     private val KEEP_FOLDERS = setOf(
       "desktop", "documents", "downloads", "download", "music", "pictures", "videos", "movies", "public", "templates",
-      "dcim", "android", "snap",
+      "dcim", "android", "snap", "alarms", "ringtones", "notifications", "podcasts", "audiobooks", "recordings",
     )
     /** Never entered at any depth: system bins, and folders whose copies and leftovers belong to programs. */
     private val SKIP_ANYWHERE = setOf(
@@ -375,6 +419,11 @@ class Scanner(
 
     /** Why a folder may not be scanned, or null when it is fine. */
     fun refusal(folder: Path): String? {
+      if (Phones.isPhone(folder)) return when {
+        folder.any { it.toString().equals(StorIQTrash.FOLDER, ignoreCase = true) } -> "This is StorIQ's own trash folder."
+        !Phones.folderExists(folder) -> "This folder can't be opened on the phone."
+        else -> null
+      }
       if (!Files.isDirectory(folder)) return "This folder can't be opened."
       val real = runCatching { folder.toRealPath() }.getOrDefault(folder)
       val windows = real.root?.toString()?.contains(':') == true
@@ -389,13 +438,13 @@ class Scanner(
 
     /** Real paths, without folders already covered by another chosen folder (their files would look like duplicates). */
     fun independentRoots(chosen: List<Path>): List<Path> {
-      val real = chosen.filter { refusal(it) == null }.map { it.toRealPath() }.distinct()
+      val real = chosen.filter { refusal(it) == null }.map { if (Phones.isPhone(it)) it else it.toRealPath() }.distinct()
       return real.filter { p -> real.none { it != p && p.startsWith(it) } }
     }
 
-    private fun skipFolder(dir: Path, attrs: BasicFileAttributes): Boolean {
+    internal fun skipFolder(dir: Path, hidden: Boolean): Boolean {
       val name = dir.fileName.toString().lowercase()
-      return attrs.isOther || isHidden(dir, attrs) || name in SKIP_ANYWHERE ||
+      return hidden || name in SKIP_ANYWHERE ||
         (dir.parent?.parent == null || isDriveTop(dir.parent)) && name in SKIP_AT_TOP
     }
 
@@ -405,13 +454,15 @@ class Scanner(
         p.startsWith("/mnt") && p.nameCount <= 2
 
     private fun isHidden(p: Path, attrs: BasicFileAttributes): Boolean =
-      p.fileName.toString().startsWith(".") || attrs is DosFileAttributes && (attrs.isHidden || attrs.isSystem)
+      isHiddenName(p) || attrs is DosFileAttributes && (attrs.isHidden || attrs.isSystem)
+
+    internal fun isHiddenName(p: Path) = p.fileName.toString().startsWith(".")
 
     private fun isCacheName(p: Path) = p.fileName.toString().lowercase() in CACHE_NAMES
 
     private fun extension(p: Path) = p.fileName.toString().substringAfterLast('.', "").lowercase()
 
-    private fun modifiedOf(p: Path) = runCatching { Files.getLastModifiedTime(p).toMillis() }.getOrDefault(0L)
+    private fun modifiedOf(p: Path) = if (Phones.isPhone(p)) 0L else runCatching { Files.getLastModifiedTime(p).toMillis() }.getOrDefault(0L)
 
     private fun edgeHash(path: Path, size: Long): String {
       val digest = MessageDigest.getInstance("SHA-256")

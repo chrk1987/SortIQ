@@ -16,7 +16,6 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import java.nio.file.Path
 import javax.imageio.ImageIO
-import javax.swing.UIManager
 
 // StorIQ Indigo, the phone app's default theme (dark mode uses lighter tones so text stays readable).
 private val Light = lightColorScheme(
@@ -30,7 +29,6 @@ private val Dark = darkColorScheme(
 
 /** Folders given on the command line are chosen at start. */
 fun main(args: Array<String>) {
-  runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
   val icon = Scanner::class.java.getResourceAsStream("/storiq.png")!!.use { ImageIO.read(it) }.toComposeImageBitmap()
   application {
     Window(
@@ -40,7 +38,7 @@ fun main(args: Array<String>) {
       MaterialTheme(if (isSystemInDarkTheme()) Dark else Light) {
         val scope = rememberCoroutineScope()
         val state = remember { AppState(scope, args.map { Path.of(it) }) }
-        StorIQScreen(state, window)
+        StorIQScreen(state)
       }
     }
   }

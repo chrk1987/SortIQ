@@ -31,13 +31,22 @@ class AppStateTest {
     state.selectSuggested()
     assertEquals(items.drop(1).map { it.path }.toSet(), state.selected)
 
+    state.removeFolder(root) // its results stay on screen, so its trash must too
     state.moveSelected(); settle()
     assertTrue(state.failures.isEmpty())
     assertTrue(state.result!!.items.isEmpty())
     assertTrue(Files.exists(items[0].path))
     assertEquals(2, state.batches.single().files)
-
-    state.removeFolder(root); settle()
     assertTrue(state.folders.isEmpty())
+  }
+
+  @Test fun pickerReplacesTheChosenFolders() = runBlocking {
+    val root: Path = tmp.root.toPath().toRealPath()
+    val (a, b) = listOf("a", "b").map { Files.createDirectory(root.resolve(it)) }
+    val state = AppState(this, listOf(a))
+    state.choose(setOf(b, root.resolve("gone")))
+    while (coroutineContext.job.children.any()) coroutineContext.job.children.toList().joinAll()
+    assertEquals(listOf(b), state.folders)
+    assertNotNull(state.message)
   }
 }
