@@ -170,7 +170,8 @@ object AudioHub {
     if (fadeMs <= 0 || p.duration <= 0) return 1f
     val pos = p.currentPosition
     val left = p.duration - pos
-    val out = if (p.hasNextMediaItem() && !p.pauseAtEndOfMediaItems && p.repeatMode != Player.REPEAT_MODE_ONE && left < fadeMs) left.toFloat() / fadeMs else 1f
+    if (left < fadeMs) straightOn = playsStraightOn(p)
+    val out = if (p.hasNextMediaItem() && !p.pauseAtEndOfMediaItems && p.repeatMode != Player.REPEAT_MODE_ONE && left < fadeMs && !playsStraightOn(p)) left.toFloat() / fadeMs else 1f
     if (_overlap.value && out < 1f) {
       appContext?.let { Crossfade.start(it, p) }
       Crossfade.mix(out.coerceIn(0f, 1f), _muted.value)
@@ -179,6 +180,18 @@ object AudioHub {
     val f = minOf(out, inn).coerceIn(0f, 1f)
     return f * f * (3 - 2 * f) // smooth curve: no sudden drop at the start or end
   }
+
+  /**
+   * The next song carries straight on from this one: same album, and this one ends with the music
+   * still going (a live concert or film jukebox cut into tracks). No fade between them.
+   */
+  private fun playsStraightOn(p: ExoPlayer): Boolean {
+    if (!Gapless.endsMidMusic(p.currentMediaItem?.mediaId)) return false
+    val album = p.currentMediaItem?.mediaMetadata?.albumTitle?.toString()?.takeIf { it.isNotBlank() } ?: return false
+    val next = p.nextMediaItemIndex.takeIf { it != androidx.media3.common.C.INDEX_UNSET } ?: return false
+    return p.getMediaItemAt(next).mediaMetadata.albumTitle?.toString() == album
+  }
+  private var straightOn = false
 
   /** Auto volume + Noise boost for music, applied through the effects' loudness enhancer. */
   val leveler = SmartVolume.Leveler { mb -> effects?.setExtraGain(mb) }
@@ -291,6 +304,23 @@ object AudioHub {
         }
       }
       player?.let { p ->
+        // Keep playing similar songs: near the end of the queue, add some like the last ones.
+        if (SmartQueue.shouldExtend(
+            p.currentMediaItem?.mediaId,
+            !p.hasNextMediaItem() && p.repeatMode == Player.REPEAT_MODE_OFF && _queue.value.size == p.mediaItemCount,
+            p.duration - p.currentPosition
+          )) {
+          val q = _queue.value
+          Thread({
+            val more = SmartQueue.pick(q).orEmpty()
+            if (more.isNotEmpty()) main.post {
+              val pl = player ?: return@post
+              if (_queue.value.size != pl.mediaItemCount) return@post
+              pl.addMediaItems(more.map { it.toMediaItem() })
+              _queue.value = _queue.value + more
+            }
+          }, "StorIQ-smartqueue").start()
+        }
         val sleep = sleepLevel(p)
         // Dips: while a song name or reply is spoken, while you give a voice command, while someone
         // talks to you; and bedtime's quieter level.
@@ -340,6 +370,7 @@ object AudioHub {
     prefs = context.getSharedPreferences("storiq_audio_resume", Context.MODE_PRIVATE)
     optionPrefs = context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE)
     _playOnConnect.value = optionPrefs?.getBoolean("play_on_connect", false) == true
+    SmartQueue.init(context)
     _lyricsScript.value = optionPrefs?.getInt("lyrics_script", 0) ?: 0
     _lyricsOnLock.value = optionPrefs?.getBoolean("lyrics_on_lock", true) != false
     MusicLibrary.init(context)
@@ -406,12 +437,19 @@ object AudioHub {
         saveLastPlace()
         // Crossfade: the helper already plays this song; the main player catches up and takes over.
         val handing = Crossfade.onTransition(p, mediaItem?.mediaId, natural)
-        // Fade the new song in when the previous one faded out by itself.
-        fadingIn = natural && _fadeSec.value > 0 && !handing
+        // Fade the new song in when the previous one faded out by itself (not when it carried
+        // straight on, gapless, from the one before).
+        fadingIn = natural && _fadeSec.value > 0 && !handing && !straightOn
+        straightOn = false
+        Gapless.check(context, mediaItem?.mediaId, mediaItem?.localConfiguration?.uri)
         if (handing) applyVolume(0f)
         else if (_fadeSec.value > 0) applyVolume(if (fadingIn) 0f else 1f)
         if (!natural) lastJumpAt = SystemClock.elapsedRealtime()
         leveler.newTrack(Loudness.level(mediaItem?.mediaId))
+        // A small memory about this song, shown for a few seconds.
+        _memory.value = MusicLibrary.memoryFor(mediaItem?.mediaId)
+        main.removeCallbacks(clearMemory)
+        if (_memory.value != null) main.postDelayed(clearMemory, 9_000)
         _lyrics.value = null
         _lyricsLookup.value = LyricsLookup.IDLE
         loadLyricsOffset(mediaItem?.mediaId)
@@ -794,6 +832,11 @@ object AudioHub {
 
   private const val OPTIONS = "storiq_audio_options"
   private var optionPrefs: SharedPreferences? = null
+
+  private val _memory = MutableStateFlow<String?>(null)
+  /** "Your most played song in March 2026" and the like, for a few seconds as a song starts. */
+  val memory: StateFlow<String?> = _memory.asStateFlow()
+  private val clearMemory = Runnable { _memory.value = null }
 
   /** Play the paused song when wired or Bluetooth headphones (or a car / speaker) connect. Off by default. */
   private val _playOnConnect = MutableStateFlow(false)

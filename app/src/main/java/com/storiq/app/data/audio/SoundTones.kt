@@ -202,7 +202,13 @@ object Ambience {
       return p * 0.11f
     }
     while (running) {
-      val vol = _level.value * 0.5f
+      // After the sleep timer: the sound slowly settles over its half hour, rising and falling
+      // like slow breathing that gets slower (10 s breaths at first, 16 s by the end).
+      val asleep = !musicPlaying && sleptAt > 0 && SystemClock.elapsedRealtime() - sleptAt < AFTER_SLEEP_MS + 60_000
+      val sinceSleep = if (asleep) (SystemClock.elapsedRealtime() - sleptAt).toFloat() / AFTER_SLEEP_MS else 0f
+      val settle = if (asleep) 1f - 0.7f * sinceSleep.coerceIn(0f, 1f) else 1f
+      val breathSec = 10.0 + 6.0 * sinceSleep.coerceIn(0f, 1f)
+      val vol = _level.value * 0.5f * settle
       for (i in 0 until n) {
         // 2 s in, 3 s out.
         fade = if (fadingOut) fade - 1f / (3f * RATE) else minOf(1f, fade + 1f / (2f * RATE))
@@ -258,7 +264,8 @@ object Ambience {
           }
         }
         t += 1.0 / RATE
-        val k = vol * fade * fade
+        val breath = if (asleep) 0.82f + 0.18f * sin(2 * PI * t / breathSec).toFloat() else 1f
+        val k = vol * fade * fade * breath
         buf[i * 2] = (l * k * 32767).coerceIn(-32767f, 32767f).toInt().toShort()
         buf[i * 2 + 1] = (r * k * 32767).coerceIn(-32767f, 32767f).toInt().toShort()
       }

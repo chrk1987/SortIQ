@@ -28,7 +28,11 @@ data class DriveQuota(
   val otherServicesBytes: Long get() = (usedBytes - driveBytes).coerceAtLeast(0L)
 }
 
-data class DriveScanResult(val quota: DriveQuota?, val items: List<FileItem>, val photoCount: Int, val videoCount: Int, val mediaBytes: Long)
+data class DriveScanResult(
+  val quota: DriveQuota?, val items: List<FileItem>, val photoCount: Int, val videoCount: Int, val mediaBytes: Long,
+  /** Fingerprints (MD5) of every photo and video on Drive, by file size: to find phone files already backed up. */
+  val fingerprints: Map<Long, Set<String>> = emptyMap()
+)
 
 class DriveAuthException(message: String) : Exception(message)
 
@@ -98,7 +102,9 @@ class DriveRepository {
       items = ordered,
       photoCount = all.count { !it.isVideo },
       videoCount = all.count { it.isVideo },
-      mediaBytes = all.sumOf { it.size }
+      mediaBytes = all.sumOf { it.size },
+      fingerprints = all.filter { !it.md5.isNullOrBlank() && it.size > 0 }
+        .groupBy({ it.size }, { it.md5!!.lowercase() }).mapValues { (_, v) -> v.toSet() }
     )
   }
 

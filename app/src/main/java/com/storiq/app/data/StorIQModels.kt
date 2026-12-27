@@ -156,7 +156,17 @@ enum class FileCategory {
   /** A finger over part of the lens: a smooth skin-coloured patch from an edge or corner. */
   FINGER_PHOTO,
   /** Hazy, washed-out photos with almost no contrast (a smudged or fogged lens). */
-  HAZY_PHOTO
+  HAZY_PHOTO,
+  /** Single camera photos where someone blinked. */
+  EYES_CLOSED,
+  /** Camera photos of a monitor, TV or laptop screen. */
+  SCREEN_PHOTO,
+  /** Accidental shots of only a floor, ceiling or wall. */
+  FLOOR_SHOT,
+  /** A smaller copy of a photo that is also kept at a bigger size elsewhere. */
+  RESIZED_COPY,
+  /** Camera videos that are almost black all through (recorded in a pocket or bag). */
+  DARK_VIDEO
 }
 
 /** Quality presets for photo/video compression. */

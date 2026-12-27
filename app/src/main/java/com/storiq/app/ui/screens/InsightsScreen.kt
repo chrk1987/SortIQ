@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -67,6 +68,7 @@ fun InsightsScreen(summary: StorageSummary, files: List<FileItem> = emptyList())
       verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
       item { StorageTrendCard(summary) }
+      item { AppGrowthCard(summary) }
       item {
         Card(
           shape = RoundedCornerShape(16.dp),
@@ -302,3 +304,62 @@ private fun Modifier.touchAlong(onX: (Float, Float) -> Unit): Modifier = this.th
     }
   }
 )
+
+/** Apps that gained a lot of space over the last weeks; tap one to open its page (Storage → Clear data / cache). */
+@Composable
+private fun AppGrowthCard(summary: StorageSummary) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val access = androidx.compose.runtime.remember(summary.freeBytes) { com.storiq.app.data.AppCaches.hasUsageAccess(context) }
+  var apps by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<List<com.storiq.app.data.AppGrowth.Growing>?>(null) }
+  var days by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+  androidx.compose.runtime.LaunchedEffect(summary.freeBytes, access) {
+    if (!access) return@LaunchedEffect
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+      com.storiq.app.data.AppGrowth.record(context)
+      days = com.storiq.app.data.AppGrowth.daysRecorded(context)
+      apps = com.storiq.app.data.AppGrowth.growing(context)
+    }
+  }
+  val ink = MaterialTheme.colorScheme.onSurfaceVariant
+  Card(
+    shape = RoundedCornerShape(16.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(Modifier.padding(14.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.TrendingUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Apps growing fast", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      }
+      val list = apps
+      when {
+        !access -> {
+          Text("Allow Usage access so StorIQ can note each app's size once a day and warn you when one grows quickly.",
+            fontSize = 11.sp, color = ink, modifier = Modifier.padding(top = 6.dp))
+          androidx.compose.material3.TextButton(onClick = { com.storiq.app.data.AppCaches.requestUsageAccess(context) }) {
+            Text("Allow Usage access", fontSize = 13.sp)
+          }
+        }
+        list == null -> Text("Measuring apps…", fontSize = 11.sp, color = ink, modifier = Modifier.padding(top = 6.dp))
+        list.isEmpty() -> Text(
+          if (days < 3) "StorIQ notes each app's size once a day. Come back in a few days."
+          else "No app has grown much in the last $days days.",
+          fontSize = 11.sp, color = ink, modifier = Modifier.padding(top = 6.dp)
+        )
+        else -> list.take(5).forEach { a ->
+          Row(
+            Modifier.fillMaxWidth().clickable { com.storiq.app.data.AppCaches.openAppInfo(context, a.packageName) }.padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(Modifier.weight(1f)) {
+              Text(a.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+              Text("${Formatters.size(a.nowBytes)} now · tap to open its storage page", fontSize = 10.sp, color = ink)
+            }
+            Text("+${Formatters.size(a.grewBytes)} in ${a.days} ${if (a.days == 1) "day" else "days"}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+          }
+        }
+      }
+    }
+  }
+}

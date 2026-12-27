@@ -239,6 +239,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
   val queue by AudioHub.queue.collectAsStateWithLifecycle()
   val sleepAt by AudioHub.sleepAt.collectAsStateWithLifecycle()
   val resumedFrom by AudioHub.resumedFrom.collectAsStateWithLifecycle()
+  val memory by AudioHub.memory.collectAsStateWithLifecycle()
   val muted by AudioHub.muted.collectAsStateWithLifecycle()
   val lyrics by AudioHub.lyrics.collectAsStateWithLifecycle()
   var showLyrics by rememberSaveable { mutableStateOf(false) }
@@ -363,6 +364,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
           Text(Formatters.duration((fraction * ui.duration).toLong()).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
           Spacer(Modifier.weight(1f))
           if (resumedFrom > 0) Text("Resumed where you left off", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+          else memory?.let { Text("♪ $it", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) }
           Spacer(Modifier.weight(1f))
           Text(Formatters.duration(ui.duration).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -662,6 +664,7 @@ private fun PlayerTools(
   if (casting) CastSheet { casting = false }
   val castState by com.storiq.app.data.audio.CastHub.state.collectAsStateWithLifecycle()
   val onConnect by AudioHub.playOnConnect.collectAsStateWithLifecycle()
+  val smartQueue by com.storiq.app.data.audio.SmartQueue.on.collectAsStateWithLifecycle()
   val karaoke by com.storiq.app.data.audio.Karaoke.on.collectAsStateWithLifecycle()
   val place by SmartVolume.currentPlace.collectAsStateWithLifecycle()
   val listening by com.storiq.app.data.audio.VoiceCommands.state.collectAsStateWithLifecycle()
@@ -824,6 +827,18 @@ private fun PlayerTools(
         Toast.makeText(
           context,
           if (!onConnect) "The paused song plays when headphones or Bluetooth connect" else "Won't play by itself when headphones connect",
+          Toast.LENGTH_SHORT
+        ).show()
+      }
+      ToolIcon(
+        Icons.Default.AllInclusive, "Similar",
+        if (smartQueue) "Keep playing similar songs: on" else "Keep playing similar songs when the list ends",
+        selected = smartQueue
+      ) {
+        com.storiq.app.data.audio.SmartQueue.setOn(context, !smartQueue)
+        Toast.makeText(
+          context,
+          if (!smartQueue) "When the list ends, similar songs from your library keep playing" else "The list stops at its last song",
           Toast.LENGTH_SHORT
         ).show()
       }

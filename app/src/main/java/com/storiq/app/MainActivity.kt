@@ -160,7 +160,7 @@ class MainActivity : FragmentActivity() {
       var initialPhotoCategory by remember { mutableStateOf(FileCategory.DUPLICATE) }
       val goToCategory: (FileCategory) -> Unit = { cat ->
         when (cat) {
-          FileCategory.LARGE_VIDEO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING -> {
+          FileCategory.LARGE_VIDEO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.DARK_VIDEO -> {
             initialVideoCategory = cat; currentScreen = "videos"
           }
           FileCategory.AUDIO -> currentScreen = "audio"
@@ -320,7 +320,8 @@ class MainActivity : FragmentActivity() {
             moveToTrash = settings.moveToTrash,
             onBack = { showDriveScreen = false },
             phoneVideos = files.filter { it.category == FileCategory.LARGE_VIDEO && it.source == com.storiq.app.data.FileSource.MEDIA_STORE },
-            onFreePhoneFiles = { ids -> viewModel.deleteBackedUp(ids) }
+            onFreePhoneFiles = { ids -> viewModel.deleteBackedUp(ids) },
+            onFreePhoneCopies = { items -> viewModel.deletePhoneCopies(items) }
           )
         } else if (showCrashScreen) {
           com.storiq.app.ui.screens.CrashHistoryScreen(onBack = { showCrashScreen = false })

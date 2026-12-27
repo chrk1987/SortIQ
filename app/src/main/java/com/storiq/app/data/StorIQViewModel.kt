@@ -180,6 +180,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     viewModelScope.launch(Dispatchers.IO) {
       val (total, free) = scanner.deviceStorage()
       StorageTrend.record(getApplication(), total, free)
+      runCatching { AppGrowth.record(getApplication()) }
       _storageSummary.update { it.copy(totalBytes = total, freeBytes = free) }
       _volumes.value = scanner.storageVolumes()
     }
@@ -420,6 +421,9 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   /** Files now safely on Drive: deleted for good (not trashed), so the space is freed at once. */
   fun deleteBackedUp(ids: List<String>) = executeCleanupItems(_files.value.filter { it.id in ids }, allowTrash = false)
 
+  /** Phone files confirmed to be on Drive already (they may not be in any cleanup list). */
+  fun deletePhoneCopies(items: List<FileItem>) = executeCleanupItems(items, allowTrash = false)
+
   private fun executeCleanupItems(items: List<FileItem>, allowTrash: Boolean = true) {
     if (items.isEmpty() || _isDeleting.value) return
     val trash = allowTrash && settings.value.moveToTrash && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -644,4 +648,9 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.EMPTY_FOLDER -> "empty folders"
   FileCategory.FINGER_PHOTO -> "finger-over-lens photos"
   FileCategory.HAZY_PHOTO -> "hazy photos"
+  FileCategory.EYES_CLOSED -> "eyes-closed photos"
+  FileCategory.SCREEN_PHOTO -> "photos of screens"
+  FileCategory.FLOOR_SHOT -> "floor and ceiling shots"
+  FileCategory.RESIZED_COPY -> "smaller copies"
+  FileCategory.DARK_VIDEO -> "dark videos"
 }

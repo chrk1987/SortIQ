@@ -267,6 +267,54 @@ class StorageScanner(
         }
       }
     }
+    // Single camera photos with people: a blink spoils a shot that has no better twin.
+    val singleEyePool = images.filter {
+      it.isCamera && it.key !in similarIds && it.key !in duplicateIds && (entryFor(it).faceCount ?: 0) > 0 && entryFor(it).eyesOpen == null
+    }.sortedByDescending { it.dateMillis }.take(EYE_CHECKS_PER_SCAN)
+    if (singleEyePool.isNotEmpty()) {
+      onProgress(ScanProgress("Looking for closed eyes… (${singleEyePool.size})", 0.935f))
+      PhotoFaces().use { faces ->
+        singleEyePool.forEach { m ->
+          coroutineContext.ensureActive()
+          val bmp = ImageAnalyzer.loadThumbnail(resolver, m.uri, 640) ?: return@forEach
+          val eyes = try { faces.eyesOpen(bmp) } finally { bmp.recycle() }
+          if (eyes != null) updates[m.key] = entryFor(m).copy(eyesOpen = eyes)
+        }
+      }
+    }
+
+    // ---- 3a2. the same picture saved at different sizes (an edited, shared or downloaded smaller copy), any folder,
+    // any time apart. The biggest copy stays; smaller copies are listed. Only clear-cut matches: same shape, near-identical hash.
+    val resizedOf = HashMap<String, RawMedia>()
+    run {
+      val pool = analysable.filter { it.key !in similarIds && !it.isWaSent && !it.isWaStickerOrGif && it.width > 0 && it.height > 0 && entryFor(it).dHash != null }
+        .filter { java.lang.Long.bitCount(entryFor(it).dHash!!) in 8..56 }
+      pool.groupBy { Math.round(100.0 * maxOf(it.width, it.height) / minOf(it.width, it.height)) }.values.forEach { same ->
+        if (same.size < 2) return@forEach
+        val bySize = same.sortedByDescending { it.width.toLong() * it.height }
+        bySize.forEachIndexed { i, small ->
+          if (small.key in resizedOf) return@forEachIndexed
+          val big = bySize.take(i).firstOrNull { b ->
+            b.key !in resizedOf && b.width.toLong() * b.height >= RESIZED_PIXELS * small.width.toLong() * small.height &&
+              (b.width >= b.height) == (small.width >= small.height) &&
+              ImageAnalyzer.hamming(entryFor(b).dHash!!, entryFor(small).dHash!!) <= RESIZED_HAMMING
+          }
+          if (big != null) resizedOf[small.key] = big
+        }
+      }
+    }
+
+    // ---- 3a3. dark videos: three frames sampled; all of them almost black means a pocket recording.
+    // The result is cached in the video's brightness column.
+    val videoPool = videos.filter { it.isCamera && !it.isScreenRecording && entryFor(it).brightness == null }
+      .sortedByDescending { it.dateMillis }.take(VIDEO_CHECKS_PER_SCAN)
+    if (videoPool.isNotEmpty()) {
+      onProgress(ScanProgress("Checking videos for pocket recordings… (${videoPool.size})", 0.94f))
+      videoPool.forEach { m ->
+        coroutineContext.ensureActive()
+        videoBrightness(m)?.let { updates[m.key] = entryFor(m).copy(brightness = it) }
+      }
+    }
 
     // ---- 3b. WhatsApp junk buckets and image types use ML features cached by sortMedia(), which runs after the scan
     // so results appear immediately. Files not analysed yet simply get no bucket (treated as personal).
@@ -489,6 +537,16 @@ class StorageScanner(
         m.isCamera && bright != null && bright in 35.0..225.0 && (entryFor(m).contrast ?: 255.0) < HAZY_CONTRAST && focus < FOCUS_THRESHOLD * 2 ->
           items += m.toItem(FileCategory.HAZY_PHOTO, groupTag = "Hazy · very low contrast")
         type != null -> items += m.toItem(type.first, groupTag = type.second, forward = if (type.first == FileCategory.PRODUCT_PHOTO) forwardOf(m) else null)
+        // A blink in a photo with no better twin (similar sets already keep the open-eyes shot).
+        m.isCamera && (entryFor(m).eyesOpen ?: -1.0) in 0.0..EYES_SHUT ->
+          items += m.toItem(FileCategory.EYES_CLOSED, groupTag = "Eyes closed")
+        m.key in resizedOf -> resizedOf.getValue(m.key).let { big ->
+          items += m.toItem(FileCategory.RESIZED_COPY, groupTag = "Smaller copy · ${big.width}×${big.height} kept in ${big.folderName()}")
+        }
+        m.isCamera && isScreenPhoto(entryFor(m)) ->
+          items += m.toItem(FileCategory.SCREEN_PHOTO, groupTag = "Photo of a screen")
+        m.isCamera && isFloorShot(entryFor(m)) ->
+          items += m.toItem(FileCategory.FLOOR_SHOT, groupTag = "Floor, ceiling or wall · likely accidental")
         m.isLowRes && !m.isStorIQOutput ->
           items += m.toItem(FileCategory.LOW_RES, groupTag = "Under 0.3 MP · ${m.width}×${m.height}")
       }
@@ -497,6 +555,8 @@ class StorageScanner(
       when {
         m.size >= LARGE_VIDEO_BYTES -> items += m.toItem(FileCategory.LARGE_VIDEO)
         m.isScreenRecording -> items += m.toItem(FileCategory.SCREEN_RECORDING, groupTag = "Screen recording")
+        m.isCamera && (entryFor(m).brightness ?: 255.0) < DARK_VIDEO_LUMA ->
+          items += m.toItem(FileCategory.DARK_VIDEO, groupTag = "Almost black all through · pocket recording")
         m.durationMs in 1..SHORT_VIDEO_MS && !m.isWhatsApp ->
           items += m.toItem(FileCategory.SHORT_VIDEO, groupTag = "Under 3 seconds · likely accidental")
         m.isWhatsApp -> {
@@ -818,9 +878,19 @@ class StorageScanner(
     val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
     if (!root.exists()) return emptyList()
     val out = mutableListOf<FileItem>()
-    root.walkTopDown().maxDepth(4).filter { it.isFile }.forEach { f ->
+    val all = root.walkTopDown().maxDepth(4).filter { it.isFile }.toList()
+    // The same file downloaded twice ("report (1).pdf"): same size, then same bytes. The oldest copy stays.
+    // Photos, videos and songs are left to the media duplicate check.
+    val extraCopies = all.filter { it.length() > 0 && it.extension.lowercase() !in ALL_MEDIA_EXT }
+      .groupBy { it.length() }.values.filter { it.size > 1 }
+      .flatMap { same -> same.mapNotNull { f -> ImageAnalyzer.fileHash(f)?.let { it to f } }.groupBy({ it.first }, { it.second }).values }
+      .filter { it.size > 1 }
+      .flatMap { copies -> copies.sortedBy { it.lastModified() }.drop(1) }
+      .map { it.absolutePath }.toSet()
+    all.forEach { f ->
       val ext = f.extension.lowercase()
       val tag = when {
+        f.absolutePath in extraCopies -> DUPLICATE_DOWNLOAD
         ext == "apk" -> installerTag(f)
         ext in INSTALLER_EXT -> "Installer package"
         ext in ARCHIVE_EXT -> "Archive"
@@ -974,6 +1044,48 @@ class StorageScanner(
     return out.sortedByDescending { it.fileSizeBytes }
   }
 
+  private fun RawMedia.folderName(): String =
+    path.trimEnd('/').substringBeforeLast('/', "").substringAfterLast('/').ifEmpty { "another folder" }
+
+  /** ML Kit label names with their confidence, from the cached "Name:0.83,…" string. */
+  private fun labelMap(e: AnalysisCacheEntity): Map<String, Double> = e.labels.orEmpty().split(',').mapNotNull { part ->
+    val name = part.substringBefore(':').trim()
+    if (name.isEmpty()) null else name.lowercase() to (part.substringAfter(':', "0").toDoubleOrNull() ?: 0.0)
+  }.toMap()
+
+  /** A camera photo of a monitor, TV or laptop screen (no people). */
+  private fun isScreenPhoto(e: AnalysisCacheEntity): Boolean {
+    if (e.faceCount != 0) return false
+    val l = labelMap(e)
+    return SCREEN_LABELS.any { (l[it] ?: 0.0) >= 0.7 }
+  }
+
+  /** Nothing in the picture but a floor, ceiling or wall: a shot taken by accident. */
+  private fun isFloorShot(e: AnalysisCacheEntity): Boolean {
+    if (e.faceCount != 0 || (e.textChars ?: 0) > 10) return false
+    val l = labelMap(e)
+    if (l.isEmpty() || l.keys.none { it in SURFACE_LABELS }) return false
+    return l.keys.all { it in SURFACE_LABELS || it in PLAIN_LABELS }
+  }
+
+  /** The brightest of three frames (20%, 50%, 80% through), 0..255; null when the video can't be read. */
+  private fun videoBrightness(m: RawMedia): Double? = runCatching {
+    val r = android.media.MediaMetadataRetriever()
+    try {
+      r.setDataSource(context, m.uri)
+      val dur = m.durationMs.takeIf { it > 0 } ?: r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+      listOf(0.2, 0.5, 0.8).mapNotNull { f ->
+        val us = (dur * f * 1000).toLong()
+        val frame = if (Build.VERSION.SDK_INT >= 27)
+          r.getScaledFrameAtTime(us, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 160, 160)
+        else r.getFrameAtTime(us, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        frame?.let { bmp -> try { ImageAnalyzer.brightness(bmp) } finally { bmp.recycle() } }
+      }.maxOrNull()
+    } finally {
+      r.release()
+    }
+  }.onFailure { Log.w(TAG, "Video frames failed: ${it.javaClass.simpleName}") }.getOrNull()
+
   private fun RawMedia.toItem(
     category: FileCategory,
     isOriginal: Boolean = false,
@@ -1067,6 +1179,17 @@ class StorageScanner(
     private const val BLUR_THRESHOLD = 150.0
     /** Eyes this open (0..1) count as open, for picking the best similar shot. */
     private const val EYES_OPEN = 0.5
+    /** Single photos: someone's eyes this shut (0..1) count as a blink. */
+    private const val EYES_SHUT = 0.15
+    /** Faces checked for blinks per scan (cached, so later scans continue where this one stopped). */
+    private const val EYE_CHECKS_PER_SCAN = 400
+    /** Same picture at different sizes: near-identical hash and shape, at least this many times the pixels. */
+    private const val RESIZED_HAMMING = 2
+    private const val RESIZED_PIXELS = 1.5
+    /** A video whose brightest sampled frame is still this dark was recorded in a pocket or bag. */
+    private const val DARK_VIDEO_LUMA = 16.0
+    /** Videos sampled for darkness per scan (cached). */
+    private const val VIDEO_CHECKS_PER_SCAN = 150
     /** A finger patch covering at least this share of the picture. */
     private const val FINGER_SHARE = 0.08
     /** Brightness spread (3rd-97th percentile) below this is hazy. */
@@ -1076,6 +1199,10 @@ class StorageScanner(
     /** Dark photos with more than this share of lit pixels are night scenes, not pocket shots. */
     private const val NIGHT_LIGHTS_SHARE = 0.015
     const val OLD_MS = 30L * 24 * 60 * 60 * 1000
+    const val DUPLICATE_DOWNLOAD = "Duplicate download"
+    private val SCREEN_LABELS = setOf("monitor", "television", "computer", "display device", "screen", "laptop", "screenshot", "web page")
+    private val SURFACE_LABELS = setOf("floor", "flooring", "tile", "ceiling", "carpet", "wall", "concrete", "hardwood", "laminate flooring", "asphalt")
+    private val PLAIN_LABELS = setOf("pattern", "wood", "rectangle", "line", "material property", "font", "darkness", "shadow", "symmetry")
     private const val DARK_THRESHOLD = 14.0 // mean luma 0..255
     private const val BRIGHT_THRESHOLD = 245.0 // near-white frame
     private const val WA_SHORT_VIDEO_MS = 60_000L
@@ -1209,13 +1336,15 @@ class StorageScanner(
       FileCategory.DUPLICATE, FileCategory.SIMILAR -> !item.isOriginal
       FileCategory.BLURRY -> item.confidenceScore >= 0.75f
       FileCategory.SCREENSHOT -> item.groupTag != DETECTED_SCREENSHOT_TAG && System.currentTimeMillis() - item.dateMillis > OLD_MS
-      FileCategory.DOWNLOADS_CACHE -> item.groupTag == INSTALLER_INSTALLED || item.groupTag == INSTALLER_OLDER ||
+      FileCategory.DOWNLOADS_CACHE -> item.groupTag == INSTALLER_INSTALLED || item.groupTag == INSTALLER_OLDER || item.groupTag == DUPLICATE_DOWNLOAD ||
         item.groupTag == "Installer package" || item.groupTag == "Incomplete download"
       FileCategory.LARGE_VIDEO, FileCategory.WHATSAPP_MEDIA, FileCategory.DARK_PHOTO,
       FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.LARGE_PHOTO,
       FileCategory.OVEREXPOSED, FileCategory.LOW_RES, FileCategory.OTHER_APPS_MEDIA,
       FileCategory.DOCUMENT_PHOTO, FileCategory.MEME_TEXT, FileCategory.PRODUCT_PHOTO, FileCategory.AUDIO,
-      FileCategory.LARGE_OLD_FILE, FileCategory.EMPTY_FOLDER, FileCategory.FINGER_PHOTO, FileCategory.HAZY_PHOTO -> false
+      FileCategory.LARGE_OLD_FILE, FileCategory.EMPTY_FOLDER, FileCategory.FINGER_PHOTO, FileCategory.HAZY_PHOTO,
+      FileCategory.EYES_CLOSED, FileCategory.SCREEN_PHOTO, FileCategory.FLOOR_SHOT, FileCategory.RESIZED_COPY,
+      FileCategory.DARK_VIDEO -> false
     }
   }
 }

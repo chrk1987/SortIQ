@@ -517,6 +517,15 @@ private fun VideoPlayer(
   var muted by remember(file.id) { mutableStateOf(false) }
   var looping by remember(file.id) { mutableStateOf(false) }
   var subtitleName by remember(file.id) { mutableStateOf(besideSubs.firstOrNull()?.lastPathSegment) }
+  // Song lyrics over a song's video (found online by the video's name and length).
+  var songLyrics by remember(file.id) { mutableStateOf<com.storiq.app.data.audio.Lyrics?>(null) }
+  var lyricsOnVideo by remember(file.id) { mutableStateOf(false) }
+  var lyricsSearching by remember(file.id) { mutableStateOf(false) }
+  var videoPos by remember { mutableLongStateOf(0L) }
+  val lyricsScope = rememberCoroutineScope()
+  LaunchedEffect(lyricsOnVideo, songLyrics) {
+    while (lyricsOnVideo && songLyrics != null) { videoPos = player.currentPosition; kotlinx.coroutines.delay(100) }
+  }
   val pickSubtitles = androidx.activity.compose.rememberLauncherForActivityResult(
     androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
   ) { uri ->
@@ -669,6 +678,29 @@ private fun VideoPlayer(
           ChoiceItem(subtitleName?.let { "Subtitles · $it" } ?: "Add subtitles (.srt)…", subtitleName != null) {
             menuOpen = false
             pickSubtitles.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "application/octet-stream", "*/*"))
+          }
+          ChoiceItem(
+            when {
+              lyricsSearching -> "Song lyrics · looking…"
+              lyricsOnVideo -> "Song lyrics · on"
+              else -> "Song lyrics"
+            },
+            lyricsOnVideo
+          ) {
+            menuOpen = false
+            when {
+              lyricsOnVideo -> lyricsOnVideo = false
+              songLyrics != null -> lyricsOnVideo = true
+              !lyricsSearching -> {
+                lyricsSearching = true
+                lyricsScope.launch {
+                  val l = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.storiq.app.data.audio.VideoLyrics.find(context, file) }
+                  lyricsSearching = false
+                  if (l == null) flash = Icons.Default.Lyrics to "No synced lyrics found for this video"
+                  else { songLyrics = l; lyricsOnVideo = true }
+                }
+              }
+            }
           }
           ChoiceItem("Loop this video", looping) {
             menuOpen = false
@@ -824,6 +856,29 @@ private fun VideoPlayer(
         }
         flash?.let { (icon, text) ->
           GestureBadge(icon = icon, text = text, level = null, modifier = Modifier.align(Alignment.TopCenter).padding(top = 52.dp))
+        }
+        // Song lyrics along the bottom, the line being sung and the next one.
+        val ly = songLyrics
+        if (lyricsOnVideo && ly != null) {
+          val i = ly.indexAt(videoPos)
+          Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+              .padding(start = 24.dp, end = 24.dp, bottom = if (controlsShown) 96.dp else 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+          ) {
+            val shadow = androidx.compose.ui.graphics.Shadow(androidx.compose.ui.graphics.Color.Black, blurRadius = 6f)
+            Text(
+              ly.lines.getOrNull(i)?.text?.ifBlank { "♪" } ?: "",
+              fontSize = 18.sp, fontWeight = FontWeight.Bold, color = androidx.compose.ui.graphics.Color.White,
+              textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = androidx.compose.ui.text.TextStyle(shadow = shadow)
+            )
+            ly.lines.getOrNull(i + 1)?.text?.takeIf { it.isNotBlank() }?.let {
+              Text(
+                it, fontSize = 13.sp, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.75f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = androidx.compose.ui.text.TextStyle(shadow = shadow)
+              )
+            }
+          }
         }
         androidx.compose.animation.AnimatedVisibility(
           visible = (controlsShown || menuOpen) && !locked,

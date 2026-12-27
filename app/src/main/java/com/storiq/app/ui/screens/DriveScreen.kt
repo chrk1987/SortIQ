@@ -46,6 +46,8 @@ fun DriveScreen(
   phoneVideos: List<com.storiq.app.data.FileItem> = emptyList(),
   /** Called with the files Drive confirmed, to delete them from the phone (system confirmation). */
   onFreePhoneFiles: (List<String>) -> Unit = {},
+  /** Called with phone files that already have an exact copy on Drive. */
+  onFreePhoneCopies: (List<com.storiq.app.data.FileItem>) -> Unit = {},
   vm: DriveViewModel = viewModel()
 ) {
   val state by vm.state.collectAsStateWithLifecycle()
@@ -106,6 +108,9 @@ fun DriveScreen(
           verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           item { QuotaCard(state, onLink = { vm.link() }, onUnlink = { vm.unlink() }, onEmptyTrash = { vm.emptyTrash() }) }
+          if (state.checkingPhone || !state.onDrive.isNullOrEmpty()) item {
+            OnDriveCard(state.onDrive.orEmpty(), checking = state.checkingPhone) { onFreePhoneCopies(it) }
+          }
           if (phoneVideos.isNotEmpty()) item {
             BackupCard(phoneVideos, linked = state.linked, busy = state.busy) { chosen ->
               vm.backupThenFree(chosen) { ids -> onFreePhoneFiles(ids) }
@@ -396,6 +401,55 @@ private fun BackupCard(
               else -> "Back up ${picked.size} · ${com.storiq.app.data.Formatters.size(picked.sumOf { it.fileSizeBytes })}"
             }
           )
+        }
+      }
+    }
+  }
+}
+
+/** Phone photos and videos that already have an exact copy on Drive: the phone copy can go. */
+@Composable
+private fun OnDriveCard(
+  files: List<com.storiq.app.data.FileItem>,
+  checking: Boolean,
+  onFree: (List<com.storiq.app.data.FileItem>) -> Unit
+) {
+  var open by rememberSaveable { mutableStateOf(false) }
+  val bytes = files.sumOf { it.fileSizeBytes }
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(Modifier.padding(12.dp)) {
+      Row(Modifier.fillMaxWidth().clickable(enabled = files.isNotEmpty()) { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.CloudDone, null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+          Text("Already on Drive", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+          Text(
+            if (checking) "Comparing phone photos and videos with Drive…"
+            else "${files.size} phone ${if (files.size == 1) "file has" else "files have"} an exact copy on Drive (${com.storiq.app.data.Formatters.size(bytes)}).",
+            fontSize = 11.sp
+          )
+        }
+        if (files.isNotEmpty()) Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+      }
+      if (open && files.isNotEmpty()) {
+        Spacer(Modifier.height(6.dp))
+        files.take(30).forEach { f ->
+          Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(f.title, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(f.fileSize, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+          }
+        }
+        if (files.size > 30) Text("…and ${files.size - 30} more", fontSize = 11.sp)
+        Spacer(Modifier.height(6.dp))
+        Text(
+          "Matched by size and fingerprint, so the Drive copy is byte-for-byte the same. Google Photos backups can't be checked.",
+          fontSize = 10.sp, color = MaterialTheme.colorScheme.onSecondaryContainer
+        )
+        Button(onClick = { onFree(files) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+          Text("Free ${com.storiq.app.data.Formatters.size(bytes)} from the phone")
         }
       }
     }

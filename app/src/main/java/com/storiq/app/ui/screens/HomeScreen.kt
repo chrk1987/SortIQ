@@ -69,6 +69,11 @@ fun HomeScreen(
     "low-res" to listOf(FileCategory.LOW_RES),
     "finger over lens" to listOf(FileCategory.FINGER_PHOTO),
     "hazy" to listOf(FileCategory.HAZY_PHOTO),
+    "eyes closed" to listOf(FileCategory.EYES_CLOSED),
+    "screen photos" to listOf(FileCategory.SCREEN_PHOTO),
+    "floor shots" to listOf(FileCategory.FLOOR_SHOT),
+    "smaller copies" to listOf(FileCategory.RESIZED_COPY),
+    "dark videos" to listOf(FileCategory.DARK_VIDEO),
     "other apps" to listOf(FileCategory.OTHER_APPS_MEDIA),
     "documents" to listOf(FileCategory.DOCUMENT_PHOTO),
     "memes" to listOf(FileCategory.MEME_TEXT),
@@ -408,6 +413,50 @@ fun HomeScreen(
             )
           }
 
+          if (shows(listOf(FileCategory.EYES_CLOSED))) {
+            CategoryCard(
+              title = "Eyes Closed",
+              subtitle = "${catFiles(FileCategory.EYES_CLOSED).size} photos where someone blinked",
+              sizeText = catSize(FileCategory.EYES_CLOSED),
+              icon = Icons.Default.VisibilityOff,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.EYES_CLOSED) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.SCREEN_PHOTO))) {
+            CategoryCard(
+              title = "Photos of Screens",
+              subtitle = "${catFiles(FileCategory.SCREEN_PHOTO).size} pictures of a monitor, TV or laptop",
+              sizeText = catSize(FileCategory.SCREEN_PHOTO),
+              icon = Icons.Default.Tv,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.SCREEN_PHOTO) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.FLOOR_SHOT))) {
+            CategoryCard(
+              title = "Floor & Ceiling Shots",
+              subtitle = "${catFiles(FileCategory.FLOOR_SHOT).size} pictures of only a floor, ceiling or wall",
+              sizeText = catSize(FileCategory.FLOOR_SHOT),
+              icon = Icons.Default.CropFree,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.FLOOR_SHOT) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.RESIZED_COPY))) {
+            CategoryCard(
+              title = "Smaller Copies",
+              subtitle = "${catFiles(FileCategory.RESIZED_COPY).size} photos also kept at a bigger size",
+              sizeText = catSize(FileCategory.RESIZED_COPY),
+              icon = Icons.Default.PhotoSizeSelectSmall,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.RESIZED_COPY) }
+            )
+          }
+
           if (shows(listOf(FileCategory.LOW_RES))) {
             CategoryCard(
               title = "Low-Resolution Images",
@@ -466,6 +515,17 @@ fun HomeScreen(
               icon = Icons.Default.ShoppingBag,
               accentColor = categoryAccent(),
               onClick = { onNavigateToCategory(FileCategory.PRODUCT_PHOTO) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.DARK_VIDEO))) {
+            CategoryCard(
+              title = "Dark Videos",
+              subtitle = "${catFiles(FileCategory.DARK_VIDEO).size} pocket recordings, almost black all through",
+              sizeText = catSize(FileCategory.DARK_VIDEO),
+              icon = Icons.Default.VideocamOff,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.DARK_VIDEO) }
             )
           }
 

@@ -46,7 +46,8 @@ fun VideosScreen(
   val tabs = listOf(
     "Large" to FileCategory.LARGE_VIDEO,
     "Short clips" to FileCategory.SHORT_VIDEO,
-    "Screen recordings" to FileCategory.SCREEN_RECORDING
+    "Screen recordings" to FileCategory.SCREEN_RECORDING,
+    "Dark" to FileCategory.DARK_VIDEO
   )
   var tab by remember(initialCategory) { mutableIntStateOf(tabs.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0)) }
   val activeCategory = tabs[tab].second
@@ -120,6 +121,7 @@ fun VideosScreen(
                   videoFiles.isEmpty() -> "Nothing in this list. Nice and tidy!"
                   activeCategory == FileCategory.SHORT_VIDEO -> "${videoFiles.size} clips of 3 seconds or less (${Formatters.size(totalBytes)}) are usually accidental recordings."
                   activeCategory == FileCategory.SCREEN_RECORDING -> "${videoFiles.size} screen recordings use ${Formatters.size(totalBytes)}. Most are only needed once."
+                  activeCategory == FileCategory.DARK_VIDEO -> "${videoFiles.size} videos (${Formatters.size(totalBytes)}) are almost black all through, likely recorded in a pocket or bag."
                   else -> "${videoFiles.size} videos over 100 MB use ${Formatters.size(totalBytes)}. Tap to play before deleting, or compress them in Optimize."
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -160,6 +162,7 @@ fun VideosScreen(
                 hint = when (activeCategory) {
                   FileCategory.SHORT_VIDEO -> "3 seconds or less: usually recorded by accident"
                   FileCategory.SCREEN_RECORDING -> "Most are only needed once"
+                  FileCategory.DARK_VIDEO -> "Almost black all through: play one to be sure"
                   else -> "Over 100 MB each"
                 },
                 extra = { SourceDropdown(inTab, originFilter) { originFilter = it } }

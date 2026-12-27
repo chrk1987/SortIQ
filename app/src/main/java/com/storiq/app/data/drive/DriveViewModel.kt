@@ -44,7 +44,12 @@ data class DriveUiState(
   val videoCount: Int = 0,
   val mediaBytes: Long = 0L,
   val scanned: Boolean = false,
-  val error: String? = null
+  val error: String? = null,
+  /** Fingerprints of Drive's photos and videos, by size (from the last scan). */
+  val fingerprints: Map<Long, Set<String>> = emptyMap(),
+  /** Phone photos and videos with an exact copy on Drive; null until checked. */
+  val onDrive: List<FileItem>? = null,
+  val checkingPhone: Boolean = false
 )
 
 class DriveViewModel(app: Application) : AndroidViewModel(app) {
@@ -221,9 +226,12 @@ class DriveViewModel(app: Application) : AndroidViewModel(app) {
           photoCount = result.photoCount,
           videoCount = result.videoCount,
           mediaBytes = result.mediaBytes,
+          fingerprints = result.fingerprints,
+          onDrive = null,
           progress = ""
         )
       }
+      findOnDrive()
     }
   }
 
@@ -312,6 +320,60 @@ class DriveViewModel(app: Application) : AndroidViewModel(app) {
       )
       if (ok.isNotEmpty()) onVerified(ok)
     }
+  }
+
+  /**
+   * Phone photos and videos whose exact bytes are already on Drive (same size, same MD5 fingerprint),
+   * so the phone copy can go. Only files whose size matches a Drive file are read.
+   */
+  fun findOnDrive() {
+    val prints = _state.value.fingerprints
+    if (prints.isEmpty() || _state.value.checkingPhone) return
+    _state.update { it.copy(checkingPhone = true) }
+    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      val found = runCatching { phoneCopiesOnDrive(prints) }.onFailure { Log.w(TAG, "Phone check failed", it) }.getOrDefault(emptyList())
+      _state.update { it.copy(onDrive = found, checkingPhone = false) }
+    }
+  }
+
+  private fun phoneCopiesOnDrive(prints: Map<Long, Set<String>>): List<FileItem> {
+    val resolver = getApplication<Application>().contentResolver
+    val out = mutableListOf<FileItem>()
+    listOf(
+      android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
+      android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true
+    ).forEach { (base, video) ->
+      val cols = arrayOf(
+        android.provider.MediaStore.MediaColumns._ID, android.provider.MediaStore.MediaColumns.SIZE,
+        android.provider.MediaStore.MediaColumns.DISPLAY_NAME, android.provider.MediaStore.MediaColumns.MIME_TYPE,
+        android.provider.MediaStore.MediaColumns.DATE_MODIFIED
+      )
+      resolver.query(base, cols, null, null, null)?.use { c ->
+        while (c.moveToNext()) {
+          val size = c.getLong(1)
+          val wanted = prints[size] ?: continue
+          val uri = android.content.ContentUris.withAppendedId(base, c.getLong(0))
+          val md5 = runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+              val d = java.security.MessageDigest.getInstance("MD5")
+              val buf = ByteArray(1 shl 16)
+              while (true) { val n = input.read(buf); if (n < 0) break; d.update(buf, 0, n) }
+              d.digest().joinToString("") { "%02x".format(it) }
+            }
+          }.getOrNull() ?: continue
+          if (md5 !in wanted) continue
+          val modified = c.getLong(4) * 1000
+          out += FileItem(
+            id = uri.toString(), title = c.getString(2).orEmpty(),
+            category = if (video) FileCategory.LARGE_VIDEO else FileCategory.LARGE_PHOTO,
+            fileSize = Formatters.size(size), fileSizeBytes = size, date = Formatters.date(modified),
+            groupTag = "Already on Drive", uri = uri, mimeType = c.getString(3).orEmpty(), dateMillis = modified,
+            source = com.storiq.app.data.FileSource.MEDIA_STORE
+          )
+        }
+      }
+    }
+    return out.sortedByDescending { it.fileSizeBytes }
   }
 
   fun emptyTrash() {

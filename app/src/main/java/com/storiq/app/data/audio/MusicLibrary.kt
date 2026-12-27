@@ -86,6 +86,52 @@ object MusicLibrary {
     val o = JSONObject()
     map.forEach { (k, s) -> o.put(k, JSONArray().put(s.count).put(s.lastMillis).apply { s.parts.forEach { put(it) } }) }
     prefs?.edit()?.putString("plays", o.toString())?.apply()
+    // Plays per month, for song memories ("your most played song in March").
+    val month = monthKey(now)
+    val months = runCatching { JSONObject(prefs?.getString("months", "{}") ?: "{}") }.getOrDefault(JSONObject())
+    val m = months.optJSONObject(month) ?: JSONObject().also { months.put(month, it) }
+    m.put(id, m.optInt(id, 0) + 1)
+    // Two years is plenty.
+    months.keys().asSequence().toList().sorted().dropLast(24).forEach { months.remove(it) }
+    prefs?.edit()?.putString("months", months.toString())?.apply()
+  }
+
+  private fun monthKey(millis: Long): String {
+    val c = java.util.Calendar.getInstance().apply { timeInMillis = millis }
+    return "%04d-%02d".format(java.util.Locale.US, c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1)
+  }
+
+  /**
+   * A small memory for a song as it starts: your most played song of an earlier month, a play
+   * milestone, or a song you haven't heard in a long while. Null when there's nothing to say.
+   */
+  fun memoryFor(id: String?): String? {
+    if (id == null) return null
+    val now = System.currentTimeMillis()
+    val thisMonth = monthKey(now)
+    val months = runCatching { JSONObject(prefs?.getString("months", "{}") ?: "{}") }.getOrNull()
+    if (months != null) {
+      for (key in months.keys().asSequence().toList().sortedDescending()) {
+        if (key == thisMonth) continue
+        val m = months.optJSONObject(key) ?: continue
+        var top: String? = null; var topCount = 0
+        m.keys().forEach { k -> val n = m.optInt(k); if (n > topCount) { topCount = n; top = k } }
+        if (top == id && topCount >= 3) {
+          val (y, mo) = key.split('-').map { it.toInt() }
+          val name = java.text.DateFormatSymbols.getInstance().months[mo - 1]
+          return "Your most played song in $name $y"
+        }
+      }
+    }
+    val stat = _plays.value[id] ?: return null
+    val next = stat.count + 1
+    if (next in setOf(10, 25, 50, 100, 200, 500)) return "Your ${next}th time playing this song"
+    val days = (now - stat.lastMillis) / 86_400_000L
+    return when {
+      days >= 365 -> "Last played over a year ago"
+      days >= 60 -> "Last played ${days / 30} months ago"
+      else -> null
+    }
   }
 
   /** Ids of recently played songs, newest first. */
