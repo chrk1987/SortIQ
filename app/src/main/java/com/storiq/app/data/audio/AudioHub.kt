@@ -587,6 +587,9 @@ object AudioHub {
     return true
   }
 
+  /** Where the song is now as you hear it (main thread). */
+  fun positionNowMs(): Long = player?.currentPosition ?: _controller.value?.currentPosition ?: 0L
+
   /** The song playing now (main thread). */
   fun currentSongItem(): FileItem? = currentSong()
 

@@ -32,6 +32,34 @@ object Karaoke {
   internal fun reportMono(mono: Boolean) { if (_noEffect.value != mono) _noEffect.value = mono }
 }
 
+/**
+ * The voice-removal maths, one stereo frame at a time: takes the middle (where the singer sits) out
+ * of both sides, but keeps the middle's bass (below ~180 Hz) so the beat stays. Used live by
+ * [KaraokeProcessor] and again when a sing-along recording is mixed, so both sound the same.
+ */
+class VoiceRemover(sampleRate: Int) {
+  private val alpha = (1.0 - exp(-2.0 * Math.PI * 180.0 / sampleRate)).toFloat()
+  private var lp1 = 0f
+  private var lp2 = 0f
+  /** The voice part of the last frame (for the mono check). */
+  var lastVoice = 0f
+    private set
+
+  fun reset() { lp1 = 0f; lp2 = 0f }
+
+  /** [amount] 0..1 of the voice removed; writes the result into [out] (left, right). */
+  fun process(l: Float, r: Float, amount: Float, out: FloatArray) {
+    val mid = (l + r) * 0.5f
+    lp1 += alpha * (mid - lp1)
+    lp2 += alpha * (lp1 - lp2)
+    val voice = mid - lp2
+    lastVoice = voice
+    val gain = 1f + 0.4f * amount
+    out[0] = ((l - amount * voice) * gain).coerceIn(-1f, 1f)
+    out[1] = ((r - amount * voice) * gain).coerceIn(-1f, 1f)
+  }
+}
+
 @UnstableApi
 class KaraokeProcessor : BaseAudioProcessor() {
   private var sampleRate = 44_100
@@ -39,10 +67,8 @@ class KaraokeProcessor : BaseAudioProcessor() {
   /** How much of the voice is taken out now; eases towards on/off so switching doesn't click. */
   private var amount = 0f
   private var step = 0f
-  /** Two smoothing stages that keep the middle's bass (below ~180 Hz). */
-  private var lp1 = 0f
-  private var lp2 = 0f
-  private var alpha = 0f
+  private var remover = VoiceRemover(44_100)
+  private val frame = FloatArray(2)
   // About a second of energy in the middle and the sides, to spot mono songs.
   private var midE = 0.0
   private var sideE = 0.0
@@ -55,13 +81,13 @@ class KaraokeProcessor : BaseAudioProcessor() {
     if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT && inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) return AudioFormat.NOT_SET
     sampleRate = inputAudioFormat.sampleRate
     isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-    alpha = (1.0 - exp(-2.0 * Math.PI * 180.0 / sampleRate)).toFloat()
+    remover = VoiceRemover(sampleRate)
     step = 1f / (0.3f * sampleRate)
     return inputAudioFormat
   }
 
   override fun onFlush() {
-    lp1 = 0f; lp2 = 0f
+    remover.reset()
     midE = 0.0; sideE = 0.0; frames = 0
   }
 
@@ -85,11 +111,9 @@ class KaraokeProcessor : BaseAudioProcessor() {
     while (input.remaining() >= bytes * 2) {
       val l = if (isFloat) input.getFloat() else input.getShort() / 32768f
       val r = if (isFloat) input.getFloat() else input.getShort() / 32768f
-      val mid = (l + r) * 0.5f
       val side = (l - r) * 0.5f
-      lp1 += alpha * (mid - lp1)
-      lp2 += alpha * (lp1 - lp2)
-      val voice = mid - lp2
+      remover.process(l, r, amount, frame)
+      val voice = remover.lastVoice
       midE += (voice * voice).toDouble()
       sideE += (side * side).toDouble()
       if (++frames >= sampleRate) {
@@ -100,11 +124,10 @@ class KaraokeProcessor : BaseAudioProcessor() {
       }
       val target = if (wanted && !mono) 1f else 0f
       amount = if (amount < target) minOf(target, amount + step) else maxOf(target, amount - step)
-      // Take the voice out of both sides, then make up some of the lost loudness.
-      val gain = 1f + 0.4f * amount
-      var lo = (l - amount * voice) * gain
-      var ro = (r - amount * voice) * gain
-      lo = lo.coerceIn(-1f, 1f); ro = ro.coerceIn(-1f, 1f)
+      // Voice out of both sides (some loudness made up). The amount eases in, so this frame uses
+      // the previous amount; the step is tiny, so that can't be heard.
+      val lo = frame[0]
+      val ro = frame[1]
       if (isFloat) { out.putFloat(lo); out.putFloat(ro) }
       else {
         out.putShort((lo * 32767f).toInt().toShort())

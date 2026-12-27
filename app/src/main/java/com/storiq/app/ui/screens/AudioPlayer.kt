@@ -654,6 +654,8 @@ private fun PlayerTools(
   val fade by AudioHub.fadeSec.collectAsStateWithLifecycle()
   val overlap by AudioHub.overlap.collectAsStateWithLifecycle()
   var fadeMenu by remember { mutableStateOf(false) }
+  var singing by remember { mutableStateOf(false) }
+  if (singing) SingDialog { singing = false }
   val onConnect by AudioHub.playOnConnect.collectAsStateWithLifecycle()
   val karaoke by com.storiq.app.data.audio.Karaoke.on.collectAsStateWithLifecycle()
   val place by SmartVolume.currentPlace.collectAsStateWithLifecycle()
@@ -701,6 +703,7 @@ private fun PlayerTools(
         if (on && !showLyrics) onLyrics()
         Toast.makeText(context, if (on) "Karaoke on: the singer is turned down" else "Karaoke off", Toast.LENGTH_SHORT).show()
       }
+      ToolIcon(Icons.Default.RecordVoiceOver, "Sing", "Sing along: sing over the music without the singer, and save your version") { singing = true }
       ToolIcon(
         Icons.Default.Mic, "Voice", "Voice command: say \"next\", \"volume 40\", \"play …\"",
         selected = listening.phase == com.storiq.app.data.audio.VoiceCommands.Phase.LISTENING, onClick = onVoice
@@ -1443,7 +1446,7 @@ fun CompactSlider(
 /** Lyrics in place of the album art: synced lines highlight and scroll along (tap a line to jump). */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun LyricsView(
+internal fun LyricsView(
   lyrics: Lyrics?,
   positionMs: Long,
   modifier: Modifier,
