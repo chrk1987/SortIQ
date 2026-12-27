@@ -61,6 +61,7 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -655,7 +656,11 @@ private fun PlayerTools(
   val overlap by AudioHub.overlap.collectAsStateWithLifecycle()
   var fadeMenu by remember { mutableStateOf(false) }
   var singing by remember { mutableStateOf(false) }
+  val loop by AudioHub.loop.collectAsStateWithLifecycle()
   if (singing) SingDialog { singing = false }
+  var casting by remember { mutableStateOf(false) }
+  if (casting) CastSheet { casting = false }
+  val castState by com.storiq.app.data.audio.CastHub.state.collectAsStateWithLifecycle()
   val onConnect by AudioHub.playOnConnect.collectAsStateWithLifecycle()
   val karaoke by com.storiq.app.data.audio.Karaoke.on.collectAsStateWithLifecycle()
   val place by SmartVolume.currentPlace.collectAsStateWithLifecycle()
@@ -703,7 +708,28 @@ private fun PlayerTools(
         if (on && !showLyrics) onLyrics()
         Toast.makeText(context, if (on) "Karaoke on: the singer is turned down" else "Karaoke off", Toast.LENGTH_SHORT).show()
       }
+      ToolIcon(
+        Icons.Default.Repeat,
+        when { loop == null -> "Practice"; loop!!.b == null -> "Mark B"; else -> "A–B on" },
+        when {
+          loop == null -> "Practice loop: tap at the start of a part (A), then at its end (B); it repeats. Slow it with Speed"
+          loop!!.b == null -> "Practice loop: A at ${Formatters.duration(loop!!.a)}. Tap at the end of the part"
+          else -> "Repeating ${Formatters.duration(loop!!.a)}–${Formatters.duration(loop!!.b!!)}. Tap to stop"
+        },
+        selected = loop != null
+      ) {
+        val l = AudioHub.stepLoop()
+        Toast.makeText(
+          context,
+          when { l == null -> "Practice loop off"; l.b == null -> "A at ${Formatters.duration(l.a)}: now tap at the end of the part"; else -> "Repeating ${Formatters.duration(l.a)}–${Formatters.duration(l.b)}" },
+          Toast.LENGTH_SHORT
+        ).show()
+      }
       ToolIcon(Icons.Default.RecordVoiceOver, "Sing", "Sing along: sing over the music without the singer, and save your version") { singing = true }
+      ToolIcon(
+        if (castState.connected) Icons.Default.CastConnected else Icons.Default.Cast, "Cast",
+        "Cast to a TV or speaker on your Wi-Fi", selected = castState.connected
+      ) { casting = true }
       ToolIcon(
         Icons.Default.Mic, "Voice", "Voice command: say \"next\", \"volume 40\", \"play …\"",
         selected = listening.phase == com.storiq.app.data.audio.VoiceCommands.Phase.LISTENING, onClick = onVoice
@@ -884,6 +910,24 @@ private fun shareLyricCard(context: android.content.Context, scope: kotlinx.coro
     val uri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.storiq.app.data.audio.LyricCard.make(context, song, words, cover) }
     if (uri == null) Toast.makeText(context, "Couldn't make the card", Toast.LENGTH_SHORT).show()
     else com.storiq.app.data.audio.LyricCard.share(context, uri)
+  }
+}
+
+/** Makes a 30 s video of the playing song from [fromMs] with its lyrics, and opens the share sheet. */
+private fun shareSongClip(context: android.content.Context, fromMs: Long, lines: List<com.storiq.app.data.audio.SongClip.Line>) {
+  val song = AudioHub.currentSongItem() ?: return
+  if (com.storiq.app.data.audio.SongClip.progress.value != null) { Toast.makeText(context, "A clip is already being made", Toast.LENGTH_SHORT).show(); return }
+  val cover = AudioHub.cover.value?.takeIf { it.id == song.id }?.bytes
+  val duration = song.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
+  val start = fromMs.coerceAtMost((duration - 5_000).coerceAtLeast(0))
+  val length = minOf(com.storiq.app.data.audio.SongClip.LENGTH_MS, duration - start)
+  Toast.makeText(context, "Making a 30 s clip… keep using the app, it'll open when ready", Toast.LENGTH_LONG).show()
+  // Not tied to the screen: closing the player doesn't stop the clip.
+  val app = context.applicationContext
+  kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main).launch {
+    val uri = com.storiq.app.data.audio.SongClip.make(app, song, cover, start, length, lines)
+    if (uri == null) Toast.makeText(app, "Couldn't make the clip", Toast.LENGTH_SHORT).show()
+    else com.storiq.app.data.audio.SongClip.share(app, uri)
   }
 }
 
@@ -1469,6 +1513,29 @@ internal fun LyricsView(
   var syncing by remember { mutableStateOf(false) }
   var timing by remember { mutableStateOf(false) }
   var scriptMenu by remember { mutableStateOf(false) }
+  var holdLine by remember { mutableIntStateOf(-1) }
+  // Meaning in English under each line (translated on the phone).
+  LaunchedEffect(Unit) { com.storiq.app.data.audio.LyricsMeaning.init(context) }
+  val meaningOn by com.storiq.app.data.audio.LyricsMeaning.on.collectAsStateWithLifecycle()
+  val meaningLang = remember(lyrics) { lyrics?.let { l -> com.storiq.app.data.audio.LyricsMeaning.languageOf(l.lines.map { it.text }) } }
+  var meaningDownload by remember { mutableStateOf(false) }
+  var meaningNeedsPack by remember { mutableStateOf(false) }
+  var meaningBusy by remember { mutableStateOf(false) }
+  val meaning by produceState<List<String?>?>(null, lyrics, meaningOn, meaningDownload) {
+    value = null
+    meaningNeedsPack = false
+    val l = lyrics ?: return@produceState
+    val code = meaningLang ?: return@produceState
+    if (!meaningOn) return@produceState
+    val lines = l.lines.map { it.text }
+    com.storiq.app.data.audio.LyricsMeaning.cached(context, lines)?.let { value = it; return@produceState }
+    val have = com.storiq.app.data.audio.LyricsMeaning.isDownloaded(code)
+    if (!have && !meaningDownload) { meaningNeedsPack = true; return@produceState }
+    meaningBusy = true
+    value = com.storiq.app.data.audio.LyricsMeaning.translate(context, lines, code, download = !have)
+    meaningBusy = false
+    if (value == null && !have) Toast.makeText(context, "Couldn't download the language pack. Try again on Wi-Fi.", Toast.LENGTH_LONG).show()
+  }
   val script by AudioHub.lyricsScript.collectAsStateWithLifecycle()
   val onLock by AudioHub.lyricsOnLock.collectAsStateWithLifecycle()
   // Each line in English letters (null for lines already in them), worked out off the main thread.
@@ -1575,25 +1642,64 @@ internal fun LyricsView(
       }
     }) {
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (large) 24.dp else 16.dp, vertical = if (large) 40.dp else 14.dp)) {
+      if (meaningOn && meaningLang != null && (meaningNeedsPack || meaningBusy)) item(key = "meaning_pack") {
+        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+          Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (meaningBusy) {
+              CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
+              Text("Translating…", fontSize = 11.sp)
+            } else {
+              Text(
+                "To show the meaning, download ${com.storiq.app.data.audio.LyricsMeaning.languageName(meaningLang)} → English once (about 30 MB). After that it works offline.",
+                fontSize = 11.sp, modifier = Modifier.weight(1f)
+              )
+              Spacer(Modifier.width(6.dp))
+              SmallChip("Download", Icons.Default.Download) { meaningDownload = true }
+            }
+          }
+        }
+      }
       itemsIndexed(lyrics.lines) { i, line ->
         val active = i == current
         val english = latin?.getOrNull(i)
         Column(
           Modifier.fillMaxWidth()
-            // Tap: play from this line. Hold: share it as a picture.
+            // Tap: play from this line. Hold: share it as a picture or a short video.
             .combinedClickable(
               onClick = { if (lyrics.synced) onSeek((line.timeMs - offset).coerceAtLeast(0)) },
-              onLongClick = {
-                val words = listOfNotNull(line.text, lyrics.lines.getOrNull(i + 1)?.text)
-                  .map { w -> if (script == AudioHub.SCRIPT_LATIN) com.storiq.app.data.audio.Transliteration.toLatin(w) ?: w else w }
-                shareLyricCard(context, scope, words)
-              }
+              onLongClick = { holdLine = i }
             )
             .padding(vertical = if (large) 8.dp else 4.dp),
           horizontalAlignment = Alignment.CenterHorizontally
         ) {
+        fun shown(w: String) = if (script == AudioHub.SCRIPT_LATIN) com.storiq.app.data.audio.Transliteration.toLatin(w) ?: w else w
+        DropdownMenu(expanded = holdLine == i, onDismissRequest = { holdLine = -1 }) {
+          DropdownMenuItem(
+            text = { Text("Share as picture", fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Default.Image, null, Modifier.size(18.dp)) },
+            onClick = {
+              holdLine = -1
+              shareLyricCard(context, scope, listOfNotNull(line.text, lyrics.lines.getOrNull(i + 1)?.text).map(::shown))
+            }
+          )
+          if (lyrics.synced) DropdownMenuItem(
+            text = { Text("Share 30 s video clip", fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Default.Movie, null, Modifier.size(18.dp)) },
+            onClick = {
+              holdLine = -1
+              val from = (line.timeMs - offset - 1_000).coerceAtLeast(0)
+              shareSongClip(context, from, lyrics.lines.map { com.storiq.app.data.audio.SongClip.Line(it.timeMs - offset, shown(it.text)) })
+            }
+          )
+        }
+        val shownText = (if (script == AudioHub.SCRIPT_LATIN && english != null) english else line.text).ifBlank { "♪" }
+        // The line being sung fills in word by word (karaoke style).
+        val sung = if (active && lyrics.synced && shownText == line.text) lyrics.sungChars(i, positionMs + offset).coerceAtMost(shownText.length) else -1
         Text(
-          (if (script == AudioHub.SCRIPT_LATIN && english != null) english else line.text).ifBlank { "♪" },
+          if (sung >= 0) androidx.compose.ui.text.buildAnnotatedString {
+            withStyle(androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.primary)) { append(shownText.substring(0, sung)) }
+            withStyle(androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.onSurface)) { append(shownText.substring(sung)) }
+          } else androidx.compose.ui.text.AnnotatedString(shownText),
           fontSize = when {
             large && active -> 26.sp
             large -> 20.sp
@@ -1625,6 +1731,13 @@ internal fun LyricsView(
           textAlign = TextAlign.Center,
           modifier = Modifier.fillMaxWidth()
         )
+        meaning?.getOrNull(i)?.let { m ->
+          Text(
+            m, fontSize = (if (large) 14.sp else 11.sp) * k, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+            color = MaterialTheme.colorScheme.tertiary.copy(alpha = if (active) 1f else 0.75f),
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 1.dp)
+          )
+        }
         }
       }
       if (tools) item {
@@ -1686,6 +1799,19 @@ internal fun LyricsView(
               leadingIcon = { Icon(if (script == mode) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked, null, Modifier.size(18.dp)) },
               onClick = { AudioHub.setLyricsScript(mode); scriptMenu = false }
             )
+          }
+          HorizontalDivider()
+        }
+        if (meaningLang != null) {
+          Row(
+            Modifier.clickable { com.storiq.app.data.audio.LyricsMeaning.setOn(context, !meaningOn) }.padding(horizontal = 12.dp, vertical = 6.dp).widthIn(max = 230.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(Modifier.weight(1f, fill = false).padding(end = 8.dp)) {
+              Text("Meaning in English", fontSize = 13.sp)
+              Text("What each line means, under it (translated on the phone)", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            com.storiq.app.ui.components.AppSwitch(checked = meaningOn, onCheckedChange = { com.storiq.app.data.audio.LyricsMeaning.setOn(context, it) })
           }
           HorizontalDivider()
         }

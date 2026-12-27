@@ -31,6 +31,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Noise boost: hears background noise (train, bus) to raise volume; nothing is recorded. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Sing along: film yourself with the front camera (optional). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
+    <!-- Music alarm: rings at the time set, and is set again after a restart. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- "Set as ringtone": the user allows this once under Modify system settings. -->
     <uses-permission
         android:name="android.permission.WRITE_SETTINGS"
@@ -101,6 +108,16 @@
                 android:resource="@xml/widget_player_info" />
         </receiver>
 
+        <receiver
+            android:name=".data.audio.MusicAlarm$Receiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".data.audio.AmbientService"
             android:exported="false"
@@ -117,6 +134,10 @@
             </intent-filter>
         </service>
 
+        <!-- Google Cast: which receiver app to use on the TV / speaker. -->
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="com.storiq.app.data.audio.CastOptionsProvider" />
     </application>
 
 </manifest>

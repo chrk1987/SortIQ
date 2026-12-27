@@ -69,12 +69,35 @@ fun SingDialog(onClose: () -> Unit) {
   var progress by remember { mutableFloatStateOf(0f) }
   var settings by remember { mutableStateOf(SingAlong.MixSettings()) }
   var savedUri by remember { mutableStateOf<Uri?>(null) }
+  var result by remember { mutableStateOf<com.storiq.app.data.audio.SingScore.Result?>(null) }
+  var showLines by remember { mutableStateOf(false) }
+  // Film me too: the front camera records you while you sing.
+  val canFilm = remember { com.storiq.app.data.audio.SingVideo.hasFrontCamera(context) }
+  var filmMe by remember { mutableStateOf(false) }
+  var camera by remember { mutableStateOf<com.storiq.app.data.audio.SingVideo.Camera?>(null) }
+  var film by remember { mutableStateOf<com.storiq.app.data.audio.SingVideo.Film?>(null) }
+  var filmReady by remember { mutableStateOf(false) }
+  var videoProgress by remember { mutableStateOf<Float?>(null) }
+  var videoUri by remember { mutableStateOf<Uri?>(null) }
+  val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+  val previewView = remember { androidx.camera.view.PreviewView(context).apply { scaleType = androidx.camera.view.PreviewView.ScaleType.FILL_CENTER } }
+  val wantCamera = filmMe && (step == SingStep.READY || step == SingStep.RECORDING)
+  LaunchedEffect(wantCamera) {
+    if (wantCamera) {
+      if (camera == null) camera = com.storiq.app.data.audio.SingVideo.open(context, lifecycleOwner, previewView.surfaceProvider)
+      if (camera == null) { filmMe = false; Toast.makeText(context, "Couldn't open the front camera", Toast.LENGTH_SHORT).show() }
+    } else if (camera != null) {
+      com.storiq.app.data.audio.SingVideo.close(camera); camera = null
+    }
+  }
   var elapsed by remember { mutableLongStateOf(0L) }
   // Song position heard at a known voice frame: refreshed while singing, so it's exact at the end.
   var anchorSong by remember { mutableLongStateOf(0L) }
   var anchorFrame by remember { mutableLongStateOf(0L) }
   val karaokeBefore = remember { Karaoke.on.value }
   var removedVoice by remember { mutableStateOf(true) }
+  // Key for your voice: the song (and the saved version) moves up or down to suit you.
+  var key by remember { mutableIntStateOf(com.storiq.app.data.audio.SoundLab.keyFor(song?.id)) }
 
   val preview = remember {
     ExoPlayer.Builder(context)
@@ -92,23 +115,36 @@ fun SingDialog(onClose: () -> Unit) {
       preview.removeListener(l); preview.release()
       SingAlong.cancel()
       SingAlong.cleanUp(context)
+      film?.let { runCatching { it.recording.stop() } }
+      com.storiq.app.data.audio.SingVideo.close(camera)
+      com.storiq.app.data.audio.SingVideo.cleanUp(context)
       Karaoke.set(karaokeBefore)
     }
   }
 
   fun finishTake() {
     controller?.pause()
+    val filming = film
+    filming?.let { runCatching { it.recording.stop() } }
     val s = song ?: return
-    val t = SingAlong.stop(s.uri!!, s.songTitle, anchorSong, anchorFrame, removedVoice)
+    val t = SingAlong.stop(s.uri!!, s.songTitle, anchorSong, anchorFrame, removedVoice, key)
     Karaoke.set(karaokeBefore)
     if (t == null) { step = SingStep.READY; Toast.makeText(context, "That was too short to keep", Toast.LENGTH_SHORT).show(); return }
     take = t
     step = SingStep.MIXING
     progress = 0f
+    filmReady = false
+    videoUri = null
     scope.launch {
+      if (filming != null) filmReady = com.storiq.app.data.audio.SingVideo.stop(filming)
       val m = withContext(Dispatchers.Default) { SingAlong.renderMusic(context, t) { progress = it * 0.8f } }
       if (m == null) { Toast.makeText(context, "Couldn't read the song's music", Toast.LENGTH_LONG).show(); step = SingStep.READY; return@launch }
       music = m
+      result = withContext(Dispatchers.Default) {
+        m.guide?.let { g -> runCatching { com.storiq.app.data.audio.SingScore.score(t, g, AudioHub.lyrics.value, AudioHub.lyricsOffset.value) }.getOrNull() }
+      }
+      progress = 0.9f
+      showLines = false
       val f = withContext(Dispatchers.Default) { SingAlong.mix(context, t, m, settings) }
       mixFile = f
       preview.setMediaItem(MediaItem.fromUri(Uri.fromFile(f)))
@@ -130,8 +166,30 @@ fun SingDialog(onClose: () -> Unit) {
         return@launch
       }
       c.play()
+      film = camera?.let { cam -> com.storiq.app.data.audio.SingVideo.start(context, cam) { AudioHub.positionNowMs() } }
       step = SingStep.RECORDING
       elapsed = 0L
+    }
+  }
+
+  val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+    if (ok) filmMe = true else Toast.makeText(context, "StorIQ needs the camera to film you", Toast.LENGTH_LONG).show()
+  }
+
+  fun saveVideo() {
+    val t = take ?: return
+    val f = film ?: return
+    val wav = mixFile ?: return
+    preview.pause()
+    videoProgress = 0f
+    val lines = AudioHub.lyrics.value?.takeIf { it.synced }?.lines.orEmpty()
+      .map { com.storiq.app.data.audio.SongClip.Line(it.timeMs - AudioHub.lyricsOffset.value, it.text) }
+    scope.launch {
+      val uri = com.storiq.app.data.audio.SingVideo.make(context, t, wav, f, t.title, lines) { videoProgress = it }
+      videoProgress = null
+      videoUri = uri
+      if (uri == null) Toast.makeText(context, "Couldn't make the video", Toast.LENGTH_LONG).show()
+      else com.storiq.app.data.audio.SingVideo.share(context, uri)
     }
   }
 
@@ -191,7 +249,13 @@ fun SingDialog(onClose: () -> Unit) {
             Text("Sing along", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Text(song?.songTitle ?: "No song playing", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
-          if (step != SingStep.RECORDING && step != SingStep.SAVING) IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close") }
+          if (wantCamera && camera != null) {
+            androidx.compose.ui.viewinterop.AndroidView(
+              factory = { previewView },
+              modifier = Modifier.padding(start = 8.dp).size(width = 66.dp, height = 88.dp).clip(RoundedCornerShape(10.dp))
+            )
+          }
+          if (step != SingStep.RECORDING && step != SingStep.SAVING && videoProgress == null) IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close") }
         }
         Spacer(Modifier.height(10.dp))
         if (song == null) {
@@ -212,12 +276,30 @@ fun SingDialog(onClose: () -> Unit) {
               SmallChip("The beginning", Icons.Default.SkipPrevious, selected = fromStart) { fromStart = true }
               SmallChip("Here · ${Formatters.duration(ui.position)}", Icons.Default.PlayArrow, selected = !fromStart) { fromStart = false }
             }
+            Text("Key for my voice", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              SmallChip("Lower", Icons.Default.Remove) { if (key > -6) { key--; AudioHub.setKey(key) } }
+              Text(com.storiq.app.data.audio.SoundLab.keyLabel(key), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 90.dp), textAlign = TextAlign.Center)
+              SmallChip("Higher", Icons.Default.Add) { if (key < 6) { key++; AudioHub.setKey(key) } }
+            }
+            Text("Lower suits a deeper voice. Play a little to hear it; the song keeps this key.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
               Column(Modifier.weight(1f)) {
                 Text("Hear my voice", fontSize = 13.sp)
                 Text("Your voice in the headphones as you sing. Some phones add a small delay; Bluetooth adds more.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
               AppSwitch(checked = hearMyself, onCheckedChange = { hearMyself = it })
+            }
+            if (canFilm) Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+              Column(Modifier.weight(1f)) {
+                Text("Film me too", fontSize = 13.sp)
+                Text("The front camera films you; afterwards save a video with your song and the lyrics.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
+              AppSwitch(checked = filmMe, onCheckedChange = { on ->
+                if (!on) filmMe = false
+                else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) filmMe = true
+                else askCamera.launch(Manifest.permission.CAMERA)
+              })
             }
             Spacer(Modifier.weight(1f))
             Text(
@@ -273,7 +355,11 @@ fun SingDialog(onClose: () -> Unit) {
               Spacer(Modifier.width(8.dp))
               Text(Formatters.duration(previewPos), fontSize = 11.sp)
             }
+            ScoreCard(result, showLines) { showLines = !showLines }
             Spacer(Modifier.height(10.dp))
+            if (showLines && result != null) {
+              LineScores(result!!, Modifier.weight(1f))
+            } else {
             MixSlider("My voice", "${(settings.voice * 100).toInt()}%", settings.voice, 0f..2f) { remix(settings.copy(voice = it)) }
             MixSlider("Music", "${(settings.music * 100).toInt()}%", settings.music, 0f..1.5f) { remix(settings.copy(music = it)) }
             MixSlider(
@@ -290,8 +376,16 @@ fun SingDialog(onClose: () -> Unit) {
               Text("Echo", fontSize = 13.sp, modifier = Modifier.weight(1f))
               AppSwitch(checked = settings.echo, onCheckedChange = { remix(settings.copy(echo = it)) })
             }
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+              Column(Modifier.weight(1f)) {
+                Text("Pitch correction", fontSize = 13.sp)
+                Text("Gently moves flat or sharp notes towards the right note.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
+              AppSwitch(checked = settings.tune, onCheckedChange = { remix(settings.copy(tune = it)) })
+            }
             if (!t.removeVoice) Note(Icons.Default.Info to "This song is mono, so the original singer is in the music too.", warn = true)
             Spacer(Modifier.weight(1f))
+            }
             when (step) {
               SingStep.SAVED -> {
                 Text("Saved in Music › StorIQ Recordings. It's in your songs too.", fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
@@ -307,11 +401,13 @@ fun SingDialog(onClose: () -> Unit) {
                   SmallChip("Sing again", Icons.Default.Mic) { preview.stop(); take = null; step = SingStep.READY }
                   SmallChip("Done", Icons.Default.Check) { onClose() }
                 }
+                if (filmReady) VideoRow(videoProgress, videoUri, context, ::saveVideo)
               }
               SingStep.SAVING -> Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Spacer(Modifier.width(10.dp)); Text("Saving…", fontSize = 13.sp)
               }
-              else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              else -> Column {
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallChip("Save my version", Icons.Default.Save, selected = true) {
                   val f = mixFile ?: return@SmallChip
                   val m = music ?: return@SmallChip
@@ -326,12 +422,98 @@ fun SingDialog(onClose: () -> Unit) {
                 }
                 SmallChip("Sing again", Icons.Default.Refresh) { preview.stop(); take = null; step = SingStep.READY }
               }
+              if (filmReady) VideoRow(videoProgress, videoUri, context, ::saveVideo)
+              }
             }
           }
         }
       }
     }
   }
+}
+
+/** Save (or share again) the video of you singing. */
+@Composable
+private fun VideoRow(progress: Float?, uri: Uri?, context: android.content.Context, onSave: () -> Unit) {
+  Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    when {
+      progress != null -> {
+        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        Text("Making your video… ${(progress * 100).toInt()}%", fontSize = 12.sp)
+      }
+      uri != null -> {
+        SmallChip("Share video", Icons.Default.Share) { com.storiq.app.data.audio.SingVideo.share(context, uri) }
+        Text("Saved in Movies › StorIQ", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      else -> SmallChip("Save as video", Icons.Default.Videocam) { onSave() }
+    }
+  }
+}
+
+/** Your score for the take, with a tap to see it line by line. */
+@Composable
+private fun ScoreCard(r: com.storiq.app.data.audio.SingScore.Result?, open: Boolean, onToggle: () -> Unit) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.secondaryContainer,
+    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+    onClick = { if (r != null && r.lines.isNotEmpty()) onToggle() }
+  ) {
+    if (r == null) {
+      Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.Star, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("No score this time: not enough clear singing was heard.", fontSize = 11.sp)
+      }
+      return@Surface
+    }
+    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+      Box(Modifier.size(52.dp).clip(CircleShape).background(scoreColor(r.score)), contentAlignment = Alignment.Center) {
+        Text("${r.score}", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+      }
+      Spacer(Modifier.width(12.dp))
+      Column(Modifier.weight(1f)) {
+        Text(r.verdict, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Text(
+          "In tune ${r.inTune}%" + if (r.linesTotal > 0) " · Lines sung ${r.linesSung} of ${r.linesTotal}" else "",
+          fontSize = 11.sp, color = MaterialTheme.colorScheme.onSecondaryContainer
+        )
+        Text("Compared with the original singer's notes. An estimate.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      if (r.lines.isNotEmpty()) Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (open) "Hide lines" else "Line by line")
+    }
+  }
+}
+
+@Composable
+private fun LineScores(r: com.storiq.app.data.audio.SingScore.Result, modifier: Modifier) {
+  androidx.compose.foundation.lazy.LazyColumn(modifier.fillMaxWidth()) {
+    items(r.lines.size) { i ->
+      val l = r.lines[i]
+      Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(l.text, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
+        val label = when {
+          l.score != null -> "${l.score}"
+          l.sung -> "–"
+          else -> "missed"
+        }
+        Surface(shape = RoundedCornerShape(8.dp), color = l.score?.let { scoreColor(it) } ?: MaterialTheme.colorScheme.surfaceVariant) {
+          Text(
+            label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+            color = if (l.score != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+          )
+        }
+      }
+    }
+  }
+}
+
+private fun scoreColor(score: Int) = when {
+  score >= 70 -> Color(0xFF2E7D32)
+  score >= 45 -> Color(0xFFEF6C00)
+  else -> Color(0xFFC62828)
 }
 
 @Composable

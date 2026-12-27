@@ -145,7 +145,7 @@ object RingtoneMaker {
 
   /** Raises the sound from silence over [inUs] and lowers it to silence over the last [outUs]. */
   @OptIn(UnstableApi::class)
-  private class Fade(private val lengthUs: Long, private val inUs: Long, private val outUs: Long) : BaseAudioProcessor() {
+  internal class Fade(private val lengthUs: Long, private val inUs: Long, private val outUs: Long) : BaseAudioProcessor() {
     private var frames = 0L
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {

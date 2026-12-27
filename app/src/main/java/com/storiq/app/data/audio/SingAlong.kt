@@ -47,7 +47,9 @@ object SingAlong {
     val voiceFile: File,
     val voiceFrames: Long,
     /** False when the song couldn't be split (mono): the original singer stays in the music. */
-    val removeVoice: Boolean
+    val removeVoice: Boolean,
+    /** Key change you sang in (semitones); the music is rebuilt in the same key. */
+    val keySemitones: Int = 0
   ) {
     val startMs get() = (songAtAnchorMs - anchorFrame * 1000 / voiceRate).coerceAtLeast(0)
     val endMs get() = songAtAnchorMs + (voiceFrames - anchorFrame) * 1000 / voiceRate
@@ -124,7 +126,7 @@ object SingAlong {
   }
 
   /** Stops the mic and hands back the take ([anchor]: song position and voice frame read together). */
-  fun stop(songUri: Uri, title: String, anchorSongMs: Long, anchorFrame: Long, removeVoice: Boolean): Take? {
+  fun stop(songUri: Uri, title: String, anchorSongMs: Long, anchorFrame: Long, removeVoice: Boolean, keySemitones: Int = 0): Take? {
     if (!running) return null
     running = false
     thread?.join(1_000)
@@ -136,7 +138,7 @@ object SingAlong {
     _level.value = 0f
     val f = file ?: return null
     if (framesRecorded < rate) return null // under a second
-    return Take(songUri, title, anchorSongMs, anchorFrame, rate, f, framesRecorded, removeVoice)
+    return Take(songUri, title, anchorSongMs, anchorFrame, rate, f, framesRecorded, removeVoice, keySemitones)
   }
 
   /** Throws the take away (or a recording in progress). */
@@ -165,10 +167,10 @@ object SingAlong {
   // ------------------------------------------------------------ the music, rebuilt
 
   /** The song's music from the take's start to end, singer removed, as 16-bit stereo PCM. */
-  class Music(val file: File, val rate: Int, val frames: Long)
+  class Music(val file: File, val rate: Int, val frames: Long, val guide: SingScore.Guide? = null)
 
   /** Decodes the song part again with the voice taken out. Blocking. [progress] 0..1. */
-  fun renderMusic(context: Context, take: Take, progress: (Float) -> Unit): Music? {
+  fun renderMusic(context: Context, take: Take, clean: Boolean = true, progress: (Float) -> Unit): Music? {
     val out = File(context.cacheDir, "sing_music.pcm").apply { delete() }
     val ex = MediaExtractor()
     var codec: MediaCodec? = null
@@ -187,6 +189,10 @@ object SingAlong {
       val endUs = take.endMs * 1000
       ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
       var remover = VoiceRemover(rate)
+      // The original voice (song centre) for the singing score, before the singer is removed.
+      var guide = SingScore.GuideBuilder(rate)
+      // Cleaner removal, frequency by frequency ([SingerRemover]); else the simple one.
+      var cleaner = if (clean && take.removeVoice) SingerRemover(rate) else null
       val frame = FloatArray(2)
       val amount = if (take.removeVoice) 1f else 0f
       var frames = 0L
@@ -195,6 +201,12 @@ object SingAlong {
       var pcmFloat = false
       BufferedOutputStream(FileOutputStream(out), 1 shl 16).use { os ->
         val bb = ByteBuffer.allocate(1 shl 16).order(ByteOrder.LITTLE_ENDIAN)
+        val write: (Float, Float) -> Unit = { a, b ->
+          if (bb.remaining() < 4) { os.write(bb.array(), 0, bb.position()); bb.clear() }
+          bb.putShort((a.coerceIn(-1f, 1f) * 32767).toInt().toShort())
+          bb.putShort((b.coerceIn(-1f, 1f) * 32767).toInt().toShort())
+          frames++
+        }
         loop@ while (true) {
           if (!inputDone) {
             val ii = c.dequeueInputBuffer(10_000)
@@ -213,6 +225,8 @@ object SingAlong {
               channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
               pcmFloat = Build.VERSION.SDK_INT >= 24 && f.containsKey(MediaFormat.KEY_PCM_ENCODING) && f.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
               remover = VoiceRemover(rate)
+              guide = SingScore.GuideBuilder(rate)
+              if (cleaner != null) cleaner = SingerRemover(rate)
             }
             oi >= 0 -> {
               val buf = c.getOutputBuffer(oi)!!.order(ByteOrder.nativeOrder())
@@ -227,11 +241,10 @@ object SingAlong {
                 val r = if (channels >= 2) sample() else l
                 repeat((channels - 2).coerceAtLeast(0)) { sample() }
                 if (tUs < startUs || tUs > endUs) continue
-                remover.process(l, r, amount, frame)
-                if (bb.remaining() < 4) { os.write(bb.array(), 0, bb.position()); bb.clear() }
-                bb.putShort((frame[0] * 32767).toInt().toShort())
-                bb.putShort((frame[1] * 32767).toInt().toShort())
-                frames++
+                guide.add(l, r)
+                val cl = cleaner
+                if (cl != null) cl.push(l, r, write)
+                else { remover.process(l, r, amount, frame); write(frame[0], frame[1]) }
               }
               c.releaseOutputBuffer(oi, false)
               progress(((firstUs - startUs).toFloat() / (endUs - startUs).coerceAtLeast(1)).coerceIn(0f, 1f))
@@ -239,12 +252,55 @@ object SingAlong {
             }
           }
         }
+        cleaner?.finish(write)
         os.write(bb.array(), 0, bb.position())
       }
-      Music(out, rate, frames)
+      if (take.keySemitones != 0) {
+        // Same key you heard while singing.
+        val shifted = File(context.cacheDir, "sing_music_key.pcm")
+        val n = pitchShift(out, shifted, rate, SoundLab.pitchOf(take.keySemitones))
+        shifted.renameTo(out)
+        Music(out, rate, n, guide.build())
+      } else Music(out, rate, frames, guide.build())
     }.onFailure { Log.w(TAG, "Couldn't rebuild the music", it) }.getOrNull().also {
       runCatching { codec?.stop() }; runCatching { codec?.release() }; ex.release()
     }
+  }
+
+  /** Changes the key of 16-bit stereo PCM without changing its speed (Media3's Sonic). Returns frames written. */
+  @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+  internal fun pitchShift(input: File, output: File, rate: Int, pitch: Float): Long {
+    val sonic = androidx.media3.common.audio.SonicAudioProcessor()
+    sonic.setPitch(pitch)
+    sonic.setSpeed(1f)
+    sonic.configure(androidx.media3.common.audio.AudioProcessor.AudioFormat(rate, 2, androidx.media3.common.C.ENCODING_PCM_16BIT))
+    sonic.flush()
+    var written = 0L
+    BufferedOutputStream(FileOutputStream(output), 1 shl 16).use { os ->
+      fun drain() {
+        while (true) {
+          val o = sonic.output
+          if (!o.hasRemaining()) break
+          val arr = ByteArray(o.remaining()); o.get(arr)
+          os.write(arr); written += arr.size / 4
+        }
+      }
+      FileInputStream(input).use { ins ->
+        val chunk = ByteArray(16_384)
+        while (true) {
+          val n = ins.read(chunk)
+          if (n <= 0) break
+          val bb = ByteBuffer.allocateDirect(n).order(ByteOrder.nativeOrder())
+          bb.put(chunk, 0, n); bb.flip()
+          while (bb.hasRemaining()) { sonic.queueInput(bb); drain() }
+        }
+      }
+      sonic.queueEndOfStream()
+      while (!sonic.isEnded) { drain(); if (!sonic.output.hasRemaining() && !sonic.isEnded) break }
+      drain()
+    }
+    sonic.reset()
+    return written
   }
 
   // ------------------------------------------------------------ mixing
@@ -254,12 +310,25 @@ object SingAlong {
     val music: Float = 0.8f,
     /** Moves your voice later (ms > 0) or earlier (< 0) against the music. */
     val shiftMs: Int = 0,
-    val echo: Boolean = true
+    val echo: Boolean = true,
+    /** Light pitch correction ([VoiceTuner]). */
+    val tune: Boolean = false
   )
+
+  private var tunedFor: String? = null
+  private var tunedVoice: ShortArray? = null
+
+  /** The take's voice, pitch-corrected; worked out once per take. */
+  private fun tuned(take: Take, raw: ShortArray): ShortArray {
+    val key = "${take.voiceFile.absolutePath}:${take.voiceFrames}:${take.voiceFile.lastModified()}"
+    tunedVoice?.let { if (tunedFor == key) return it }
+    val track = SingScore.voiceTrack(take) ?: return raw
+    return VoiceTuner.tune(raw, take.voiceRate, track).also { tunedVoice = it; tunedFor = key }
+  }
 
   /** Mixes the take into a WAV file the preview can play. Blocking. */
   fun mix(context: Context, take: Take, music: Music, s: MixSettings): File {
-    val voice = readVoice(take.voiceFile, take.voiceFrames)
+    val voice = readVoice(take.voiceFile, take.voiceFrames).let { if (s.tune) tuned(take, it) else it }
     val out = File(context.cacheDir, "sing_mix.wav")
     val reverb = if (s.echo) Reverb(music.rate) else null
     // Voice frame for music frame i: same moment in the song (both run from the take's start),
@@ -438,6 +507,7 @@ object SingAlong {
 
   /** Removes the temporary files of the last take. */
   fun cleanUp(context: Context) {
+    tunedVoice = null; tunedFor = null
     listOf("sing_voice.pcm", "sing_music.pcm", "sing_mix.wav", "sing_out.m4a").forEach { File(context.cacheDir, it).delete() }
   }
 }

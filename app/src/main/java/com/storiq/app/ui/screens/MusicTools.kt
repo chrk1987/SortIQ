@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
@@ -30,13 +31,14 @@ import com.storiq.app.data.audio.MusicLibrary
 import com.storiq.app.data.audio.SmartVolume
 import com.storiq.app.data.audio.songArtist
 import com.storiq.app.data.audio.songTitle
+import com.storiq.app.data.audio.songAlbum
 import com.storiq.app.ui.components.AppSwitch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The Audio tab's ⋮ → Music tools: which sheet is open. */
-enum class MusicTool { EARLIER, OFFLINE_LYRICS, BACKUP }
+enum class MusicTool { EARLIER, OFFLINE_LYRICS, BACKUP, ALARM, YEAR, DETAILS }
 
 @Composable
 fun MusicToolSheet(tool: MusicTool, allAudio: List<FileItem>, onClose: () -> Unit) {
@@ -47,6 +49,9 @@ fun MusicToolSheet(tool: MusicTool, allAudio: List<FileItem>, onClose: () -> Uni
         MusicTool.EARLIER -> EarlierQueues(allAudio, onClose)
         MusicTool.OFFLINE_LYRICS -> OfflineLyrics(allAudio)
         MusicTool.BACKUP -> Backup(allAudio)
+        MusicTool.ALARM -> AlarmSheet()
+        MusicTool.YEAR -> YearSheet(allAudio)
+        MusicTool.DETAILS -> DetailsSheet(allAudio)
       }
     }
   }
@@ -251,5 +256,214 @@ internal fun QuietSongsNote(allAudio: List<FileItem>, quietCount: Int) {
       else "Turn on Auto volume to bring these up to your usual level as they play.",
       fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp)
     )
+  }
+}
+
+// ============================================================== music alarm
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AlarmSheet() {
+  val context = LocalContext.current
+  LaunchedEffect(Unit) { com.storiq.app.data.audio.MusicAlarm.init(context); MusicLibrary.init(context) }
+  val s by com.storiq.app.data.audio.MusicAlarm.settings.collectAsStateWithLifecycle()
+  val lists by MusicLibrary.playlists.collectAsStateWithLifecycle()
+  var allowed by remember { mutableStateOf(com.storiq.app.data.audio.MusicAlarm.canSchedule(context)) }
+  val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+  DisposableEffect(lifecycle) {
+    val o = androidx.lifecycle.LifecycleEventObserver { _, e ->
+      if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        allowed = com.storiq.app.data.audio.MusicAlarm.canSchedule(context)
+        if (allowed) com.storiq.app.data.audio.MusicAlarm.schedule(context)
+      }
+    }
+    lifecycle.lifecycle.addObserver(o)
+    onDispose { lifecycle.lifecycle.removeObserver(o) }
+  }
+  var picking by remember { mutableStateOf(false) }
+  var listMenu by remember { mutableStateOf(false) }
+  fun save(n: com.storiq.app.data.audio.MusicAlarm.AlarmSettings) = com.storiq.app.data.audio.MusicAlarm.save(context, n)
+  val fmt = remember { java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT) }
+  val time = remember(s.hour, s.minute) {
+    fmt.format(java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, s.hour); set(java.util.Calendar.MINUTE, s.minute) }.time)
+  }
+
+  SheetTitle("Wake up to music", "Your songs start quiet and rise over half a minute. Stop or snooze from the notification.")
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Text(time, fontSize = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { picking = true }.weight(1f))
+    AppSwitch(checked = s.on, onCheckedChange = { save(s.copy(on = it)) })
+  }
+  val next = com.storiq.app.data.audio.MusicAlarm.nextRing(s)
+  Text(
+    if (next == null) "Off · tap the time to change it"
+    else "Rings " + android.text.format.DateUtils.getRelativeTimeSpanString(next, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS),
+    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+  )
+  if (s.on && !allowed) {
+    Spacer(Modifier.height(6.dp))
+    Text("Android needs your OK for StorIQ to ring at an exact time.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+    SmallChip("Allow alarms", Icons.Default.Alarm) { com.storiq.app.data.audio.MusicAlarm.askPermission(context) }
+  }
+  Spacer(Modifier.height(10.dp))
+  Text("Repeat", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+  Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    val names = listOf("S", "M", "T", "W", "T", "F", "S")
+    (1..7).forEach { d ->
+      FilterChip(
+        selected = d in s.days,
+        onClick = { save(s.copy(days = if (d in s.days) s.days - d else s.days + d)) },
+        label = { Text(names[d - 1], fontSize = 11.sp) },
+        modifier = Modifier.height(32.dp)
+      )
+    }
+  }
+  Text(if (s.days.isEmpty()) "Once" else "Every selected day", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  Spacer(Modifier.height(10.dp))
+  Text("Play", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+  Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    SmallChip("Favourites", Icons.Default.Favorite, selected = s.source == com.storiq.app.data.audio.MusicAlarm.Source.FAVOURITES) { save(s.copy(source = com.storiq.app.data.audio.MusicAlarm.Source.FAVOURITES, target = "", targetLabel = "")) }
+    Box {
+      SmallChip(if (s.source == com.storiq.app.data.audio.MusicAlarm.Source.PLAYLIST) s.targetLabel else "A playlist", Icons.AutoMirrored.Filled.QueueMusic, selected = s.source == com.storiq.app.data.audio.MusicAlarm.Source.PLAYLIST) { listMenu = true }
+      DropdownMenu(expanded = listMenu, onDismissRequest = { listMenu = false }) {
+        if (lists.isEmpty()) DropdownMenuItem(text = { Text("No playlists yet", fontSize = 13.sp) }, onClick = { listMenu = false })
+        lists.keys.forEach { n ->
+          DropdownMenuItem(text = { Text(n, fontSize = 13.sp) }, onClick = { listMenu = false; save(s.copy(source = com.storiq.app.data.audio.MusicAlarm.Source.PLAYLIST, target = n, targetLabel = n)) })
+        }
+      }
+    }
+    SmallChip(if (s.source == com.storiq.app.data.audio.MusicAlarm.Source.SONG) s.targetLabel.take(18) else "Song playing now", Icons.Default.MusicNote, selected = s.source == com.storiq.app.data.audio.MusicAlarm.Source.SONG) {
+      val song = AudioHub.currentSongItem()
+      if (song == null) Toast.makeText(context, "Play the song first", Toast.LENGTH_SHORT).show()
+      else save(s.copy(source = com.storiq.app.data.audio.MusicAlarm.Source.SONG, target = song.id, targetLabel = song.songTitle))
+    }
+  }
+  Spacer(Modifier.height(10.dp))
+  Text("Volume it rises to · ${(s.volume * 100).toInt()}%", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+  var vol by remember(s.volume) { mutableFloatStateOf(s.volume) }
+  Slider(value = vol, onValueChange = { vol = it }, onValueChangeFinished = { save(s.copy(volume = vol)) }, valueRange = 0.2f..1f, modifier = Modifier.height(32.dp))
+  Text("It plays through headphones if they're connected, otherwise the speaker.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+  if (picking) {
+    val state = rememberTimePickerState(initialHour = s.hour, initialMinute = s.minute, is24Hour = android.text.format.DateFormat.is24HourFormat(context))
+    AlertDialog(
+      onDismissRequest = { picking = false },
+      confirmButton = { TextButton(onClick = { picking = false; save(s.copy(hour = state.hour, minute = state.minute, on = true)) }) { Text("Set") } },
+      dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+      text = { TimePicker(state = state) }
+    )
+  }
+}
+
+// ============================================================== year in music
+
+@Composable
+private fun YearSheet(allAudio: List<FileItem>) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  LaunchedEffect(Unit) { MusicLibrary.init(context) }
+  val plays by MusicLibrary.plays.collectAsStateWithLifecycle()
+  val r = remember(plays, allAudio) { com.storiq.app.data.audio.YearInMusic.build(allAudio, plays) }
+  val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+  SheetTitle("Your $year in music", "From the songs you played in StorIQ this year.")
+  if (r == null) { Text("Play some songs and come back: your top songs, singers and films show up here.", fontSize = 13.sp); return }
+  Column(Modifier.heightIn(max = 520.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      YearStat("${r.minutes / 60}h ${r.minutes % 60}m", "listening", Modifier.weight(1f))
+      YearStat("${r.plays}", "plays", Modifier.weight(1f))
+      YearStat("${r.songs}", "songs", Modifier.weight(1f))
+    }
+    Text(
+      "You listen mostly in the ${com.storiq.app.data.audio.YearInMusic.partWord(r.dayPart)}. Plays count once a song has played half a minute.",
+      fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp)
+    )
+    YearList("Top songs", r.topSongs.map { (f, n) -> f.songTitle to "$n plays" })
+    YearList("Top singers", r.topSingers.map { it.name to "${it.plays} plays" })
+    YearList("Top films & albums", r.topFilms.map { it.name to "${it.plays} plays" })
+    Spacer(Modifier.height(12.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      SmallChip("Share as picture", Icons.Default.Share, selected = true) {
+        scope.launch {
+          val uri = withContext(Dispatchers.IO) { com.storiq.app.data.audio.YearInMusic.card(context, r) }
+          if (uri == null) Toast.makeText(context, "Couldn't make the picture", Toast.LENGTH_SHORT).show()
+          else com.storiq.app.data.audio.LyricCard.share(context, uri)
+        }
+      }
+      SmallChip("Play my top songs", Icons.Default.PlayArrow) { AudioHub.playQueue(context, r.topSongs.map { it.first }, 0) }
+    }
+  }
+}
+
+@Composable
+private fun YearStat(value: String, label: String, modifier: Modifier) {
+  Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = modifier) {
+    Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+      Text(label, fontSize = 11.sp)
+    }
+  }
+}
+
+@Composable
+private fun YearList(title: String, rows: List<Pair<String, String>>) {
+  if (rows.isEmpty()) return
+  Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp, bottom = 2.dp))
+  rows.forEachIndexed { i, (name, value) ->
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text("${i + 1}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(22.dp))
+      Text(name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      Text(value, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+  }
+}
+
+// ============================================================== fill in song details
+
+@Composable
+private fun DetailsSheet(allAudio: List<FileItem>) {
+  val context = LocalContext.current
+  LaunchedEffect(Unit) { com.storiq.app.data.audio.SongTags.init(context) }
+  val missing = remember(allAudio) { com.storiq.app.data.audio.SongDetailsFinder.missing(allAudio) }
+  val p by com.storiq.app.data.audio.SongDetailsFinder.progress.collectAsStateWithLifecycle()
+  var unticked by remember { mutableStateOf(setOf<String>()) }
+  SheetTitle(
+    "Fill in song details",
+    "Finds the singer, film or album and year for songs saved without them. Only each song's name is sent (to iTunes search). Nothing changes until you apply."
+  )
+  Text("${missing.size} songs have no singer or album", fontSize = 13.sp)
+  val pr = p
+  if (pr == null || pr.finished && pr.found.isEmpty()) {
+    if (pr != null) Text("No matches found for those songs.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+    Spacer(Modifier.height(8.dp))
+    SmallChip(if (missing.size > 60) "Look up the first 60" else "Look up", Icons.Default.ManageSearch) {
+      if (missing.isNotEmpty()) kotlin.concurrent.thread(name = "StorIQ-details") { com.storiq.app.data.audio.SongDetailsFinder.run(missing) }
+    }
+    return
+  }
+  if (!pr.finished) {
+    LinearProgressIndicator(progress = { if (pr.total == 0) 1f else pr.done / pr.total.toFloat() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+    Text("${pr.done} of ${pr.total} · ${pr.found.size} found", fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+  }
+  LazyColumn(Modifier.heightIn(max = 340.dp).padding(top = 6.dp)) {
+    items(pr.found, key = { it.song.id }) { sgg ->
+      val on = sgg.song.id !in unticked
+      Row(Modifier.fillMaxWidth().clickable { unticked = if (on) unticked + sgg.song.id else unticked - sgg.song.id }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = on, onCheckedChange = null, modifier = Modifier.size(32.dp))
+        Spacer(Modifier.width(6.dp))
+        Column(Modifier.weight(1f)) {
+          Text(sgg.song.songTitle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text("${sgg.artist} · ${sgg.album}" + (if (sgg.year.isNotBlank()) " · ${sgg.year}" else ""), fontSize = 11.sp, maxLines = 2, color = MaterialTheme.colorScheme.primary)
+          Text("Now: " + listOf(sgg.song.songArtist, sgg.song.songAlbum).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "no details" }, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+      }
+    }
+  }
+  Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (!pr.finished) SmallChip("Stop", Icons.Default.Stop) { com.storiq.app.data.audio.SongDetailsFinder.stop() }
+    val chosen = pr.found.filter { it.song.id !in unticked }
+    SmallChip("Apply ${chosen.size}", Icons.Default.Check, selected = true) {
+      com.storiq.app.data.audio.SongDetailsFinder.apply(chosen)
+      Toast.makeText(context, "Updated ${chosen.size} songs. Undo any from the song's ⋮ → Song details → Reset.", Toast.LENGTH_LONG).show()
+      com.storiq.app.data.audio.SongDetailsFinder.clear()
+    }
   }
 }

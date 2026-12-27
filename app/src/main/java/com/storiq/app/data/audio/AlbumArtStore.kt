@@ -282,7 +282,7 @@ object AlbumArtStore {
   private var lastSearch = 0L
   private val searchLock = Any()
 
-  private fun get(url: String): String? = synchronized(searchLock) {
+  internal fun get(url: String): String? = synchronized(searchLock) {
     val wait = lastSearch + 3_000 - System.currentTimeMillis()
     if (wait > 0) Thread.sleep(wait)
     lastSearch = System.currentTimeMillis()

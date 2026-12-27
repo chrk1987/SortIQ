@@ -268,6 +268,7 @@ object AudioHub {
     }
   }
 
+  private var wasRising = false
   private var duck = 1f
   private var wasDucking = false
 
@@ -301,8 +302,10 @@ object AudioHub {
         duck += (target - duck) * (if (target < duck) 0.35f else 0.12f)
         if (kotlin.math.abs(target - duck) < 0.005f) duck = target
         val ducking = duck < 0.999f
+        val rising = riseMs > 0
         if (Crossfade.tick(p, _muted.value)) applyVolume(0f)
-        else if (_fadeSec.value > 0 || sleep < 1f || sleepFading || ducking || wasDucking) applyVolume(fadeLevel(p) * sleep * duck)
+        else if (_fadeSec.value > 0 || sleep < 1f || sleepFading || ducking || wasDucking || rising || wasRising) applyVolume(fadeLevel(p) * sleep * duck * riseLevel(p))
+        wasRising = rising
         wasDucking = ducking
         sleepFading = sleep < 1f
       }
@@ -314,6 +317,7 @@ object AudioHub {
       )
       player?.let { p ->
         countPlay(p)
+        checkLoop(p)
         refreshLook()
       }
       if (player?.isPlaying == true) main.postDelayed(this, 100) else last = 0L
@@ -385,6 +389,7 @@ object AudioHub {
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem?.mediaId != null && mediaItem.mediaId == shownId) return
         // Remember how loud the song just heard was (for quiet songs and a quick Auto volume next time).
         shownId?.let { prev -> Loudness.record(prev, leveler.measuredDb()) }
+        if (mediaItem?.mediaId != shownId) _loop.value = null
         shownId = mediaItem?.mediaId
         countedPlay = false
         _cover.value = null
@@ -585,6 +590,49 @@ object AudioHub {
     _lyrics.value = parsed
     _lyricsLookup.value = LyricsLookup.IDLE
     return true
+  }
+
+  // ---- rising volume (music alarm): starts silent and comes up over a while
+
+  @Volatile private var riseStart = 0L
+  @Volatile private var riseMs = 0L
+
+  /** The next playback starts silent and rises to full over [ms]. */
+  fun startRising(ms: Long) { riseStart = 0L; riseMs = ms; applyVolume(0f) }
+
+  private fun riseLevel(p: ExoPlayer): Float {
+    if (riseMs <= 0) return 1f
+    if (riseStart == 0L) { if (!p.isPlaying) return 0f; riseStart = SystemClock.elapsedRealtime() }
+    val f = (SystemClock.elapsedRealtime() - riseStart).toFloat() / riseMs
+    if (f >= 1f) { riseMs = 0; return 1f }
+    return f * f
+  }
+
+  // ---- practice loop: repeat the part between A and B (to learn a line), cleared on a new song
+
+  data class Loop(val a: Long, val b: Long?)
+  private val _loop = MutableStateFlow<Loop?>(null)
+  val loop: StateFlow<Loop?> = _loop.asStateFlow()
+
+  /** First tap marks A, the second B (then it repeats), the third ends it. Returns the new loop. */
+  fun stepLoop(): Loop? {
+    val pos = positionNowMs()
+    val l = _loop.value
+    _loop.value = when {
+      l == null -> Loop(pos, null)
+      l.b == null -> if (pos > l.a + 1_000) Loop(l.a, pos) else l
+      else -> null
+    }
+    _loop.value?.let { if (it.b != null) (player ?: _controller.value)?.seekTo(it.a) }
+    return _loop.value
+  }
+
+  fun clearLoop() { _loop.value = null }
+
+  private fun checkLoop(p: ExoPlayer) {
+    val l = _loop.value ?: return
+    val b = l.b ?: return
+    if (p.currentPosition >= b || p.currentPosition < l.a - 2_000) p.seekTo(l.a)
   }
 
   /** Where the song is now as you hear it (main thread). */

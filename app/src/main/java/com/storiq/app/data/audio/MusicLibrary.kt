@@ -36,6 +36,7 @@ object MusicLibrary {
     val p = context.applicationContext.getSharedPreferences("storiq_music_library", Context.MODE_PRIVATE)
     prefs = p
     _favourites.value = p.getStringSet("favourites", emptySet())!!.toSet()
+    _seenUpTo.value = p.getLong("new_seen", 0L)
     _playlists.value = runCatching {
       val o = JSONObject(p.getString("playlists", "{}")!!)
       buildMap {
@@ -141,6 +142,33 @@ object MusicLibrary {
     if (n.isEmpty() || (n != from && n in _playlists.value)) return false
     savePlaylists(_playlists.value.entries.associate { (k, v) -> (if (k == from) n else k) to v })
     return true
+  }
+
+  // ------------------------------------------------------------ new songs
+
+  /** Songs added in the last [NEW_DAYS] days count as new. */
+  const val NEW_DAYS = 30
+
+  private val _seenUpTo = MutableStateFlow(0L)
+  /** Newest song date the user has seen in the New tab (songs after it are "new since you looked"). */
+  val seenUpTo: StateFlow<Long> = _seenUpTo.asStateFlow()
+
+  fun newSongs(audio: List<FileItem>, now: Long = System.currentTimeMillis()): List<FileItem> = audio
+    .filter { it.groupTag == com.storiq.app.data.StorageScanner.AUDIO_MUSIC && it.dateMillis > now - NEW_DAYS * 86_400_000L }
+    .sortedByDescending { it.dateMillis }
+
+  /** New since the user last opened the New tab (0 on first use: nothing is flagged then). */
+  fun unseenCount(audio: List<FileItem>): Int {
+    val seen = _seenUpTo.value
+    if (seen == 0L) return 0
+    return newSongs(audio).count { it.dateMillis > seen }
+  }
+
+  fun markNewSeen(audio: List<FileItem>) {
+    val newest = audio.maxOfOrNull { it.dateMillis } ?: return
+    if (newest <= _seenUpTo.value) return
+    _seenUpTo.value = newest
+    prefs?.edit()?.putLong("new_seen", newest)?.apply()
   }
 
   // ------------------------------------------------------------ duplicates

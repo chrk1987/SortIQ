@@ -61,6 +61,7 @@ import com.storiq.app.data.audio.SongTags
 
 enum class LibraryView(val label: String, val icon: ImageVector, val key: ((FileItem) -> String)? = null) {
   SONGS("Songs", Icons.Default.MusicNote),
+  NEW("New", Icons.Default.FiberNew),
   ALBUMS("Albums", Icons.Default.Album, { it.songAlbum.ifBlank { "Unknown album" } }),
   ARTISTS("Artists", Icons.Default.Person, { it.songArtist.ifBlank { "Unknown artist" } }),
   FOLDERS("Folders", Icons.Default.Folder, { SongNames.tidy(it.folder, years = true).ifBlank { "Other" } }),
@@ -111,6 +112,7 @@ fun rememberAudioContent(lib: AudioLibraryState, allAudio: List<FileItem>): Audi
   }
   return when (val v = lib.view) {
     LibraryView.SONGS -> AudioContent(sorted(base))
+    LibraryView.NEW -> AudioContent(MusicLibrary.newSongs(base))
     LibraryView.FAVOURITES -> AudioContent(sorted(base.filter { it.id in favs }))
     // Kept in their own order (newest play first / most plays first), so no sorting here.
     LibraryView.RECENT, LibraryView.MOST -> {

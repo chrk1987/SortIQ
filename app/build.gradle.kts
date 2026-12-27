@@ -102,12 +102,16 @@ dependencies {
   implementation(libs.media3.exoplayer)
   implementation(libs.media3.ui)
   implementation(libs.media3.session)
+  // Cast to a TV or speaker (Google Cast).
+  implementation(libs.media3.cast)
   implementation(libs.androidx.work.runtime)
   // On-device ML (models delivered by Google Play services, not bundled): WhatsApp junk buckets.
   implementation(libs.mlkit.text)
   implementation(libs.mlkit.labeling)
   implementation(libs.mlkit.faces)
   implementation(libs.mlkit.barcode)
+  implementation(libs.mlkit.translate)
+  implementation(libs.mlkit.langid)
   // Optional smarter photo recognition (CLIP), model downloaded on request
   implementation(libs.onnxruntime.android)
   implementation(libs.play.services.auth)
@@ -130,6 +134,12 @@ dependencies {
   implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
+  // Front camera for the sing-along video.
+  implementation(libs.androidx.camera.core)
+  implementation(libs.androidx.camera.camera2)
+  implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.video)
+  implementation(libs.androidx.camera.view)
   implementation(libs.kotlinx.coroutines.core)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   // Real org.json for JVM tests (Android's copy is only a stub there)

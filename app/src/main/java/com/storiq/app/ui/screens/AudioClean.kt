@@ -64,7 +64,7 @@ internal fun rememberPlayingId(): String? {
 }
 
 private val TAB_ORDER = listOf(
-  LibraryView.SONGS, LibraryView.ALBUMS, LibraryView.ARTISTS, LibraryView.FOLDERS, LibraryView.FAVOURITES,
+  LibraryView.SONGS, LibraryView.NEW, LibraryView.ALBUMS, LibraryView.ARTISTS, LibraryView.FOLDERS, LibraryView.FAVOURITES,
   LibraryView.PLAYLISTS, LibraryView.RECENT, LibraryView.MOST, LibraryView.MIXES, LibraryView.DUPLICATES, LibraryView.LOW_QUALITY, LibraryView.QUIET
 )
 
@@ -75,7 +75,7 @@ private fun LibraryView.tabLabel() = when (this) {
 }
 
 private fun AudioLibraryState.sortable() = when (view) {
-  LibraryView.RECENT, LibraryView.MOST, LibraryView.DUPLICATES, LibraryView.QUIET -> false
+  LibraryView.RECENT, LibraryView.MOST, LibraryView.DUPLICATES, LibraryView.QUIET, LibraryView.NEW -> false
   LibraryView.PLAYLISTS, LibraryView.MIXES -> false
   LibraryView.ALBUMS, LibraryView.ARTISTS, LibraryView.FOLDERS -> open != null
   else -> true
@@ -108,6 +108,12 @@ internal fun CleanAudioScreen(
   fun setSelected(list: List<FileItem>, on: Boolean) = list.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
   fun endSelection() { setSelected(selected, false); selecting = false }
 
+  // First run: today's library is the starting point, so only songs added after it count as new.
+  val appContext = androidx.compose.ui.platform.LocalContext.current
+  LaunchedEffect(allAudio.isNotEmpty()) {
+    MusicLibrary.init(appContext)
+    if (allAudio.isNotEmpty() && MusicLibrary.seenUpTo.value == 0L) MusicLibrary.markNewSeen(allAudio)
+  }
   BackHandler(enabled = selectMode) { endSelection() }
   BackHandler(enabled = !selectMode && searching) { searching = false; lib.query = "" }
   BackHandler(enabled = !selectMode && !searching && lib.open != null) { lib.open = null }
@@ -207,6 +213,18 @@ private fun TitleBar(
         DropdownMenuItem(
           text = { Text("Back up music data", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Backup, null) },
           onClick = { menu = false; tool = MusicTool.BACKUP }
+        )
+        DropdownMenuItem(
+          text = { Text("Your ${java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)} in music", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.AutoAwesome, null) },
+          onClick = { menu = false; tool = MusicTool.YEAR }
+        )
+        DropdownMenuItem(
+          text = { Text("Wake up to music", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Alarm, null) },
+          onClick = { menu = false; tool = MusicTool.ALARM }
+        )
+        DropdownMenuItem(
+          text = { Text("Fill in song details", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.EditNote, null) },
+          onClick = { menu = false; tool = MusicTool.DETAILS }
         )
         HorizontalDivider()
         DropdownMenuItem(
@@ -395,6 +413,31 @@ private fun LazyListScope.cleanAudioItems(
 
   // ---- songs
   if (lib.view == LibraryView.QUIET) item(key = "c_quiet_note") { QuietSongsNote(allAudio, content.songs.size) }
+  if (lib.view == LibraryView.SONGS && open == null) {
+    val unseen = MusicLibrary.unseenCount(allAudio)
+    if (unseen > 0) item(key = "c_new_note") {
+      Surface(
+        shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(10.dp)).clickable { lib.view = LibraryView.NEW }
+      ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Default.FiberNew, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
+          Text("${count(unseen, "new song", "new songs")} since you last looked", fontSize = 12.sp, modifier = Modifier.weight(1f))
+          Text("See", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+        }
+      }
+    }
+  }
+  if (lib.view == LibraryView.NEW) {
+    item(key = "c_new_seen") {
+      // Opening the tab counts as seeing them; the first time, everything is simply listed.
+      LaunchedEffect(content.songs) { MusicLibrary.markNewSeen(allAudio) }
+      Text(
+        "Songs added in the last ${MusicLibrary.NEW_DAYS} days, newest first. Hold one to select, then add them to a playlist.",
+        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+      )
+    }
+  }
   if (lib.view == LibraryView.QUIET && content.songs.isEmpty()) return
   if (open == null) item(key = "c_count") { CountRow(lib, songsText, content.songs, onPlayAudio) }
   if (content.songs.isEmpty()) {
@@ -407,6 +450,7 @@ private fun LazyListScope.cleanAudioItems(
             LibraryView.MOST -> "Songs you play again and again show up here, most played first."
             LibraryView.PLAYLISTS -> "This playlist is empty. Use ⋮ → Add to playlist on any song."
             LibraryView.LOW_QUALITY -> "No low-quality songs. Every song is saved at ${MusicLibrary.LOW_KBPS} kbps or better."
+            LibraryView.NEW -> "No songs added in the last ${MusicLibrary.NEW_DAYS} days."
             else -> "Nothing matches."
           }
         )
@@ -430,6 +474,7 @@ private fun LazyListScope.cleanAudioItems(
       onClick = { if (selecting) onToggle(f) else onPlayAudio(content.songs, i) }, onHold = { onHold(f) },
       badge = when {
         lowQuality -> "≈ ${MusicLibrary.kbps(f)} kbps · low quality"
+        lib.view == LibraryView.NEW -> "Added " + android.text.format.DateUtils.getRelativeTimeSpanString(f.dateMillis, System.currentTimeMillis(), android.text.format.DateUtils.DAY_IN_MILLIS)
         lib.view == LibraryView.QUIET -> com.storiq.app.data.audio.Loudness.let { L ->
           val d = L.typicalDb() - L.level(f.id)
           if (d.isNaN()) null else "${d.roundToInt()} dB quieter than your usual"
