@@ -53,6 +53,9 @@ class MediaDeleter(private val context: Context) {
           val gone = when {
             f == null -> false
             !f.exists() -> true
+            // A thumbnail cache is emptied; the folder stays for the gallery to refill.
+            f.isDirectory && item.category == FileCategory.THUMB_CACHE ->
+              (f.listFiles() ?: emptyArray()).all { it.deleteRecursively() }
             f.isDirectory -> f.walkTopDown().none { it.isFile } && f.deleteRecursively()
             else -> f.delete()
           }

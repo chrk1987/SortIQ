@@ -30,7 +30,7 @@ import com.storiq.app.data.OutputImageFormat
 import com.storiq.app.ui.theme.categoryAccent
 import com.storiq.app.ui.theme.categoryContainer
 
-private enum class OptimizeTab(val title: String) { PHOTOS("Photos"), PNG("PNG"), VIDEOS("Videos") }
+private enum class OptimizeTab(val title: String) { PHOTOS("Photos"), PNG("PNG"), GIF("GIF"), VIDEOS("Videos") }
 
 @Composable
 fun OptimizeScreen(
@@ -40,7 +40,7 @@ fun OptimizeScreen(
   hasScanned: Boolean,
   estimate: (FileItem) -> Long,
   onToggle: (String) -> Unit,
-  onSelectAll: (videos: Boolean, select: Boolean, onlyPng: Boolean) -> Unit,
+  onSelectAll: (videos: Boolean, select: Boolean, onlyMime: String?) -> Unit,
   onPhotoLevel: (CompressionLevel) -> Unit,
   onVideoLevel: (CompressionLevel) -> Unit,
   onFormat: (OutputImageFormat) -> Unit,
@@ -49,12 +49,14 @@ fun OptimizeScreen(
   onCancel: () -> Unit
 ) {
   var tab by rememberSaveable { mutableStateOf(OptimizeTab.PHOTOS) }
-  val photos = items.filter { it.isImage && it.mimeType != "image/png" }
+  val photos = items.filter { it.isImage && it.mimeType != "image/png" && it.mimeType != "image/gif" }
   val pngs = items.filter { it.mimeType == "image/png" }
+  val gifs = items.filter { it.mimeType == "image/gif" }
   val videos = items.filter { it.isVideo }
   val list = when (tab) {
     OptimizeTab.PHOTOS -> photos
     OptimizeTab.PNG -> pngs
+    OptimizeTab.GIF -> gifs
     OptimizeTab.VIDEOS -> videos
   }
   val selected = items.filter { it.isSelected }
@@ -227,11 +229,11 @@ fun OptimizeScreen(
 
       // Tabs
       if (clean) item {
-        SlimTabs(OptimizeTab.entries.map { it.title }, tab.ordinal, { tab = OptimizeTab.entries[it] }, counts = listOf(photos.size, pngs.size, videos.size))
+        SlimTabs(OptimizeTab.entries.map { it.title }, tab.ordinal, { tab = OptimizeTab.entries[it] }, counts = listOf(photos.size, pngs.size, gifs.size, videos.size))
       } else item {
         TabRow(selectedTabIndex = tab.ordinal, modifier = Modifier.fillMaxWidth()) {
           OptimizeTab.entries.forEach { t ->
-            val n = when (t) { OptimizeTab.PHOTOS -> photos.size; OptimizeTab.PNG -> pngs.size; OptimizeTab.VIDEOS -> videos.size }
+            val n = when (t) { OptimizeTab.PHOTOS -> photos.size; OptimizeTab.PNG -> pngs.size; OptimizeTab.GIF -> gifs.size; OptimizeTab.VIDEOS -> videos.size }
             Tab(
               selected = tab == t,
               onClick = { tab = t },
@@ -248,11 +250,12 @@ fun OptimizeScreen(
           val label = when (tab) {
             OptimizeTab.PHOTOS -> "Photos over 1.5 MB"
             OptimizeTab.PNG -> "PNG images (often screenshots) convert very well"
+            OptimizeTab.GIF -> "GIFs become short MP4 videos, usually 85% smaller"
             OptimizeTab.VIDEOS -> "Videos over 30 MB · re-encoded to H.264"
           }
-          val selectAll: (Boolean) -> Unit = { onSelectAll(tab == OptimizeTab.VIDEOS, it, tab == OptimizeTab.PNG) }
+          val selectAll: (Boolean) -> Unit = { onSelectAll(tab == OptimizeTab.VIDEOS, it, when (tab) { OptimizeTab.PNG -> "image/png"; OptimizeTab.GIF -> "image/gif"; else -> null }) }
           if (clean) ListCountRow(
-            text = "${list.size} ${when (tab) { OptimizeTab.PHOTOS -> "photos"; OptimizeTab.PNG -> "PNGs"; OptimizeTab.VIDEOS -> "videos" }} · saves about ${Formatters.size(list.sumOf(estimate))}",
+            text = "${list.size} ${when (tab) { OptimizeTab.PHOTOS -> "photos"; OptimizeTab.PNG -> "PNGs"; OptimizeTab.GIF -> "GIFs"; OptimizeTab.VIDEOS -> "videos" }} · saves about ${Formatters.size(list.sumOf(estimate))}",
             allSelected = list.all { it.isSelected }, onSelectAll = selectAll, hint = label
           ) else SelectAllRow(label = label, allSelected = list.all { it.isSelected }, onSelectAll = selectAll)
         }

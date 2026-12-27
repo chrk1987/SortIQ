@@ -62,6 +62,7 @@ class MediaOptimizer(private val context: Context) {
       }
     }
     item.mimeType == "image/png" -> (item.fileSizeBytes * 0.85).toLong()
+    item.mimeType == "image/gif" -> (item.fileSizeBytes * 0.85).toLong()
     else -> {
       val edge = maxOf(item.width, item.height)
       val scale = if (edge > photo.maxImageEdge && edge > 0) photo.maxImageEdge.toDouble() / edge else 1.0
@@ -292,6 +293,86 @@ class MediaOptimizer(private val context: Context) {
       tmp.delete()
       OptimizeResult(item, size, out)
     }
+  }
+
+  // ---------------------------------------------------------------- GIFs
+
+  /**
+   * A saved GIF as a small MP4 (H.264, 15 frames a second, up to 720 px), usually 80–95% smaller.
+   * Short GIFs are repeated to about 3 seconds so they don't flash by. Saved to Movies/StorIQ.
+   */
+  @Suppress("DEPRECATION")
+  suspend fun gifToVideo(item: FileItem): OptimizeResult? = withContext(Dispatchers.IO) {
+    val src = item.uri ?: return@withContext null
+    val tmp = File(context.cacheDir, "gif_${System.nanoTime()}.mp4")
+    runCatching {
+      val bytes = resolver.openInputStream(src)?.use { it.readBytes() } ?: return@runCatching null
+      val movie = android.graphics.Movie.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+      val dur = movie.duration().takeIf { it > 0 } ?: return@runCatching null // a still GIF: nothing to gain
+      val scale = minOf(1f, 720f / maxOf(movie.width(), movie.height()))
+      val w = ((movie.width() * scale).toInt() / 2 * 2).coerceAtLeast(64)
+      val h = ((movie.height() * scale).toInt() / 2 * 2).coerceAtLeast(64)
+      val fps = 15
+      val loops = if (dur >= 3_000) 1 else (3_000 + dur - 1) / dur
+      val frames = (dur.toLong() * loops * fps / 1000).toInt().coerceAtLeast(1)
+      val format = android.media.MediaFormat.createVideoFormat(MimeTypes.VIDEO_H264, w, h).apply {
+        setInteger(android.media.MediaFormat.KEY_COLOR_FORMAT, android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+        setInteger(android.media.MediaFormat.KEY_BIT_RATE, (w * h * 3).coerceIn(300_000, 2_500_000))
+        setInteger(android.media.MediaFormat.KEY_FRAME_RATE, fps)
+        setInteger(android.media.MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+      }
+      val codec = android.media.MediaCodec.createEncoderByType(MimeTypes.VIDEO_H264)
+      codec.configure(format, null, null, android.media.MediaCodec.CONFIGURE_FLAG_ENCODE)
+      val surface = codec.createInputSurface()
+      codec.start()
+      val muxer = android.media.MediaMuxer(tmp.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+      var track = -1
+      var written = 0
+      val info = android.media.MediaCodec.BufferInfo()
+      fun drain(end: Boolean) {
+        while (true) {
+          val i = codec.dequeueOutputBuffer(info, if (end) 10_000 else 0)
+          when {
+            i == android.media.MediaCodec.INFO_TRY_AGAIN_LATER -> if (!end) return
+            i == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { track = muxer.addTrack(codec.outputFormat); muxer.start() }
+            i >= 0 -> {
+              val buf = codec.getOutputBuffer(i)!!
+              if (info.flags and android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+              if (info.size > 0 && track >= 0) {
+                // Frames drawn with a Canvas carry wall-clock times: give each its place in the GIF instead.
+                info.presentationTimeUs = written.toLong() * 1_000_000 / fps
+                muxer.writeSampleData(track, buf, info)
+                written++
+              }
+              codec.releaseOutputBuffer(i, false)
+              if (info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+            }
+          }
+        }
+      }
+      try {
+        for (f in 0 until frames) {
+          movie.setTime(((f.toLong() * 1000 / fps) % dur).toInt())
+          val canvas = if (Build.VERSION.SDK_INT >= 23) surface.lockHardwareCanvas() else surface.lockCanvas(null)
+          canvas.drawColor(android.graphics.Color.WHITE)
+          canvas.save()
+          canvas.scale(w.toFloat() / movie.width(), h.toFloat() / movie.height())
+          movie.draw(canvas, 0f, 0f)
+          canvas.restore()
+          surface.unlockCanvasAndPost(canvas)
+          drain(false)
+        }
+        codec.signalEndOfInputStream()
+        drain(true)
+      } finally {
+        runCatching { codec.stop() }; codec.release(); surface.release()
+        runCatching { if (track >= 0) muxer.stop() }; muxer.release()
+      }
+      if (written == 0 || tmp.length() == 0L) return@runCatching null
+      if (tmp.length() >= item.fileSizeBytes * MIN_RATIO) return@runCatching OptimizeResult(item, item.fileSizeBytes, null)
+      val out = saveToMediaStore(tmp, item.title.substringBeforeLast('.') + "_storiq.mp4", "video/mp4", isVideo = true, dateTaken = item.dateMillis)
+      OptimizeResult(item, tmp.length(), out)
+    }.onFailure { Log.w(TAG, "GIF to video failed: ${item.title}", it) }.getOrNull().also { tmp.delete() }
   }
 
   // ---------------------------------------------------------------- output

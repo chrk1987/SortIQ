@@ -177,6 +177,7 @@ class StorageScanner(
     val oldFiles = if (hasAllFilesAccess()) scanLargeOldFiles(downloads.map { it.id }.toSet()) else emptyList()
     val emptyFolders = if (hasAllFilesAccess()) scanEmptyFolders() else emptyList()
     val hiddenAppMedia = if (hasAllFilesAccess()) scanHiddenAppMedia() else emptyList()
+    val thumbCaches = if (hasAllFilesAccess()) scanThumbCaches() else emptyList()
 
     val cache = cacheDao.all().associateBy { it.uri }.toMutableMap()
     // Topics the user chose to always keep: never suggested.
@@ -352,6 +353,7 @@ class StorageScanner(
     // blank seconds at the start or end of long camera videos that could be trimmed.
     val videoCopyOf = HashMap<String, RawMedia>()
     val trims = HashMap<String, Pair<Long, Long>>()
+    val blurryVideos = HashMap<String, Double>()
     run {
       fun stamp(m: RawMedia) = "${m.size}:${m.dateModified}"
       var budget = VIDEO_CHECKS_PER_SCAN
@@ -402,6 +404,23 @@ class StorageScanner(
           VideoChecks.put(context, m.key, VideoChecks.Info(stamp(m), info?.fp, cuts.first, cuts.second))
         }
         if (cuts != null && cuts.first + cuts.second >= TRIM_MIN_MS) trims[m.key] = cuts
+      }
+      // Camera videos out of focus or shaken all the way through (three frames all soft).
+      var blurBudget = BLUR_CHECKS_PER_SCAN
+      val blurPool = videos.filter {
+        it.isCamera && !it.isScreenRecording && it.durationMs >= 3_000 && it.key !in videoCopyOf && it.key !in duplicateIds &&
+          (entryFor(it).brightness ?: 255.0) >= DARK_VIDEO_LUMA
+      }.sortedByDescending { it.dateMillis }
+      if (blurPool.isNotEmpty()) onProgress(ScanProgress("Looking for blurry videos…", 0.955f))
+      blurPool.forEach { m ->
+        coroutineContext.ensureActive()
+        val info = VideoChecks.get(context, m.key, stamp(m))
+        var sharp = info?.sharp?.takeIf { it >= 0 }
+        if (sharp == null && blurBudget-- > 0) {
+          sharp = VideoChecks.sharpness(context, m.uri, m.durationMs) ?: Double.MAX_VALUE
+          VideoChecks.put(context, m.key, VideoChecks.Info(stamp(m), info?.fp, info?.cutStartMs ?: -1, info?.cutEndMs ?: -1, sharp.coerceAtMost(1e6)))
+        }
+        if (sharp != null && sharp < BLURRY_VIDEO_SHARPNESS) blurryVideos[m.key] = sharp
       }
       VideoChecks.save(context, videos.map { it.key }.toSet())
     }
@@ -662,6 +681,7 @@ class StorageScanner(
           )
           items += m.toItem(FileCategory.TRIM_VIDEO, groupTag = "Blank " + parts.joinToString(" and "))
         }
+        m.key in blurryVideos -> items += m.toItem(FileCategory.BLURRY_VIDEO, groupTag = "Soft all the way through")
         m.size >= LARGE_VIDEO_BYTES -> items += m.toItem(FileCategory.LARGE_VIDEO)
         m.isScreenRecording -> items += m.toItem(FileCategory.SCREEN_RECORDING, groupTag = "Screen recording")
         m.isCamera && (entryFor(m).brightness ?: 255.0) < DARK_VIDEO_LUMA ->
@@ -685,6 +705,7 @@ class StorageScanner(
     items += oldFiles
     items += emptyFolders
     items += hiddenAppMedia
+    items += thumbCaches
 
     // ---- compression candidates (Optimize tab): sizeable photos/videos that are not already junk
     val junkIds = items.filter { isSafeSuggestion(it) }.map { it.id }.toSet()
@@ -692,6 +713,9 @@ class StorageScanner(
       images.filter { !it.isStorIQOutput && it.key !in junkIds && it.mime != "image/gif" &&
         (it.size >= PHOTO_COMPRESS_MIN || (it.mime == "image/png" && it.size >= PNG_COMPRESS_MIN)) }
         .forEach { add(it.toItem(FileCategory.LARGE_PHOTO, groupTag = if (it.mime == "image/png") "PNG · convert" else "Large photo")) }
+      // Saved GIFs (not WhatsApp's stickers): much smaller as a short video.
+      images.filter { it.mime == "image/gif" && !it.isStorIQOutput && !it.isWaStickerOrGif && it.key !in junkIds && it.size >= GIF_CONVERT_MIN }
+        .forEach { add(it.toItem(FileCategory.LARGE_PHOTO, groupTag = "GIF · to video")) }
       videos.filter { !it.isStorIQOutput && it.key !in junkIds && it.size >= VIDEO_COMPRESS_MIN }
         .forEach { add(it.toItem(FileCategory.LARGE_VIDEO)) }
     }.sortedByDescending { it.fileSizeBytes }
@@ -1018,6 +1042,35 @@ class StorageScanner(
     }
     out.sortedByDescending { it.fileSizeBytes }
   }.onFailure { Log.w(TAG, "Hidden app media scan failed", it) }.getOrDefault(emptyList())
+
+  /**
+   * Gallery thumbnail caches (DCIM/.thumbnails and the like): small copies of every photo that the
+   * gallery rebuilds when needed. One item per folder; deleting it empties the folder.
+   */
+  private fun scanThumbCaches(): List<FileItem> = runCatching {
+    val root = Environment.getExternalStorageDirectory()
+    val dirs = buildList {
+      listOf("DCIM", "Pictures").forEach { top ->
+        val t = File(root, top)
+        add(File(t, ".thumbnails"))
+        t.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.forEach { add(File(it, ".thumbnails")) }
+      }
+    }.filter { it.isDirectory }.distinctBy { it.absolutePath }
+    dirs.mapNotNull { d ->
+      val files = d.walkTopDown().maxDepth(4).filter { it.isFile }.toList()
+      val bytes = files.sumOf { it.length() }
+      if (bytes < THUMB_CACHE_MIN) return@mapNotNull null
+      val newest = files.maxOf { it.lastModified() }
+      val where = d.parentFile?.relativeTo(root)?.path.orEmpty()
+      FileItem(
+        id = "file:${d.absolutePath}", title = "$where/.thumbnails", category = FileCategory.THUMB_CACHE,
+        fileSize = Formatters.size(bytes), fileSizeBytes = bytes,
+        date = Formatters.date(newest), dateMillis = newest,
+        groupTag = "${files.size} cached thumbnails · rebuilt when needed", filePath = d.absolutePath,
+        mimeType = "inode/directory", source = FileSource.FILE_SYSTEM, storage = "Phone", folder = where
+      )
+    }.sortedByDescending { it.fileSizeBytes }
+  }.onFailure { Log.w(TAG, "Thumbnail cache scan failed", it) }.getOrDefault(emptyList())
 
   @Suppress("DEPRECATION")
   private fun scanDownloads(): List<FileItem> {
@@ -1362,7 +1415,13 @@ class StorageScanner(
     private const val VIDEO_CHECKS_PER_SCAN = 150
     /** Videos checked for blank edges per scan (10 frames each; cached). */
     private const val TRIM_CHECKS_PER_SCAN = 60
+    /** Videos checked for blur per scan (3 frames each; cached). */
+    private const val BLUR_CHECKS_PER_SCAN = 60
+    /** The sharpest of three frames (Laplacian variance at 256 px) below this: blurry all through. Far stricter than photos (150): video frames are softer. */
+    private const val BLURRY_VIDEO_SHARPNESS = 40.0
     private const val HIDDEN_MIN_BYTES = 100L * 1024
+    private const val GIF_CONVERT_MIN = 1024L * 1024
+    private const val THUMB_CACHE_MIN = 1024L * 1024
     private const val TRIM_MIN_VIDEO_MS = 20_000L
     /** Worth trimming: at least this much blank in all. */
     private const val TRIM_MIN_MS = 5_000L
@@ -1515,6 +1574,7 @@ class StorageScanner(
       FileCategory.DUPLICATE, FileCategory.SIMILAR -> !item.isOriginal
       FileCategory.BLURRY -> item.confidenceScore >= 0.75f
       FileCategory.SCREENSHOT -> item.groupTag != DETECTED_SCREENSHOT_TAG && System.currentTimeMillis() - item.dateMillis > OLD_MS
+      FileCategory.THUMB_CACHE -> true
       FileCategory.DOWNLOADS_CACHE -> item.groupTag == INSTALLER_INSTALLED || item.groupTag == INSTALLER_OLDER || item.groupTag == DUPLICATE_DOWNLOAD ||
         item.groupTag == "Installer package" || item.groupTag == "Incomplete download"
       FileCategory.LARGE_VIDEO, FileCategory.WHATSAPP_MEDIA, FileCategory.DARK_PHOTO,
@@ -1524,7 +1584,7 @@ class StorageScanner(
       FileCategory.LARGE_OLD_FILE, FileCategory.EMPTY_FOLDER, FileCategory.FINGER_PHOTO, FileCategory.HAZY_PHOTO,
       FileCategory.EYES_CLOSED, FileCategory.SCREEN_PHOTO, FileCategory.FLOOR_SHOT, FileCategory.RESIZED_COPY,
       FileCategory.DARK_VIDEO, FileCategory.ONE_TIME_SHOT, FileCategory.EDITED_COPY,
-      FileCategory.VIDEO_COPY, FileCategory.TRIM_VIDEO, FileCategory.HIDDEN_APP_MEDIA -> false
+      FileCategory.VIDEO_COPY, FileCategory.TRIM_VIDEO, FileCategory.BLURRY_VIDEO, FileCategory.HIDDEN_APP_MEDIA -> false
     }
   }
 }

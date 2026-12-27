@@ -29,7 +29,9 @@ import com.storiq.app.data.Formatters
 import com.storiq.app.data.audio.MusicLibrary
 import com.storiq.app.data.audio.RingtoneMaker
 import com.storiq.app.data.audio.songTitle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 private const val DEFAULT_LENGTH_MS = 30_000L
@@ -151,6 +153,21 @@ fun RingtoneTrimSheet(file: FileItem, onClose: () -> Unit) {
             progress = { (heard / (end - start).toFloat()).coerceIn(0f, 1f) },
             modifier = Modifier.weight(1f).height(3.dp)
           )
+        }
+      }
+
+      // The chorus, found from the saved lyrics or the sound: the usual ringtone part.
+      var finding by remember { mutableStateOf(false) }
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        TrimChip(if (finding) "Finding…" else "Find the chorus", Icons.Default.AutoAwesome, false) {
+          if (finding || saving) return@TrimChip
+          finding = true
+          scope.launch {
+            val at = withContext(Dispatchers.IO) { runCatching { com.storiq.app.data.audio.ChorusFinder.find(context, file) }.getOrNull() }
+            finding = false
+            if (at == null) Toast.makeText(context, "Couldn't find a clear chorus in this song", Toast.LENGTH_SHORT).show()
+            else { val len = (end - start).coerceAtLeast(MIN_LENGTH_MS); move(at / 1_000 * 1_000, at / 1_000 * 1_000 + len); play() }
+          }
         }
       }
 

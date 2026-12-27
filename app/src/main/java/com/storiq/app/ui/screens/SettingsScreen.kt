@@ -41,6 +41,7 @@ fun SettingsScreen(
   onAppLockChanged: (Boolean) -> Unit = {},
   onNavigateToOptimize: () -> Unit = {},
   onNavigateToDrive: () -> Unit = {},
+  onOpenVault: () -> Unit = {},
   onNavigateToPremium: () -> Unit,
   onNavigateToHistory: () -> Unit,
   onNavigateToCrashes: () -> Unit = {},
@@ -206,6 +207,12 @@ fun SettingsScreen(
       // Privacy & Cleanup History
       item {
         SettingsGroup("Data & Security") {
+            SettingsItem(
+              icon = Icons.Default.Lock,
+              title = "Private vault",
+              subtitle = "Photos and videos hidden from the gallery",
+              onClick = onOpenVault
+            )
 
             SettingsItem(
               icon = Icons.Default.Insights,

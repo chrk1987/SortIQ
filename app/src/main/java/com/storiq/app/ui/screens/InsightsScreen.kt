@@ -29,7 +29,13 @@ import com.storiq.app.data.StorageScanner
 import com.storiq.app.data.StorageSummary
 
 @Composable
-fun InsightsScreen(summary: StorageSummary, files: List<FileItem> = emptyList()) {
+fun InsightsScreen(
+  summary: StorageSummary,
+  files: List<FileItem> = emptyList(),
+  allFilesAccess: Boolean = false,
+  onRequestAllFilesAccess: () -> Unit = {},
+  onMoveToSd: (List<FileItem>) -> Unit = {}
+) {
   fun frac(b: Long) = if (summary.totalBytes > 0) b.toDouble() / summary.totalBytes else 0.0
   fun cat(c: FileCategory) = files.filter { it.category == c }
   val recommendations = buildList {
@@ -68,7 +74,11 @@ fun InsightsScreen(summary: StorageSummary, files: List<FileItem> = emptyList())
       verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
       item { StorageTrendCard(summary) }
+      item { MonthlyReportCard(summary) }
       item { AppGrowthCard(summary) }
+      item { UnusedAppsCard(summary) }
+      item { SpaceMapCard(allFilesAccess, onRequestAllFilesAccess) }
+      item { SdCardCard(files, allFilesAccess, onRequestAllFilesAccess, onMoveToSd) }
       item {
         Card(
           shape = RoundedCornerShape(16.dp),

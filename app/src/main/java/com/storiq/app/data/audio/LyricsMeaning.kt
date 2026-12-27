@@ -28,9 +28,47 @@ object LyricsMeaning {
   private val _on = MutableStateFlow(false)
   val on: StateFlow<Boolean> = _on.asStateFlow()
 
+  /** Languages the meaning can be shown in (ML Kit codes). */
+  val TARGETS = listOf(
+    TranslateLanguage.ENGLISH, TranslateLanguage.TELUGU, TranslateLanguage.HINDI, TranslateLanguage.TAMIL,
+    TranslateLanguage.KANNADA, TranslateLanguage.MARATHI, TranslateLanguage.BENGALI, TranslateLanguage.GUJARATI, TranslateLanguage.URDU
+  )
+
+  private val _target = MutableStateFlow(TranslateLanguage.ENGLISH)
+  /** The language the meaning is shown in (English unless you pick another). */
+  val target: StateFlow<String> = _target.asStateFlow()
+
   fun init(context: Context) {
-    _on.value = context.getSharedPreferences("storiq_audio_options", Context.MODE_PRIVATE).getBoolean("lyrics_meaning", false)
+    val p = context.getSharedPreferences("storiq_audio_options", Context.MODE_PRIVATE)
+    _on.value = p.getBoolean("lyrics_meaning", false)
+    _target.value = p.getString("lyrics_meaning_to", TranslateLanguage.ENGLISH)?.takeIf { it in TARGETS } ?: TranslateLanguage.ENGLISH
   }
+
+  fun setTarget(context: Context, code: String) {
+    if (code !in TARGETS) return
+    _target.value = code
+    context.getSharedPreferences("storiq_audio_options", Context.MODE_PRIVATE).edit().putString("lyrics_meaning_to", code).apply()
+  }
+
+  /**
+   * The language to translate these lyrics from into [to]: their Indian script, or English for
+   * lyrics in English letters (when [to] isn't English). Null when there's nothing to translate.
+   */
+  fun sourceOf(lines: List<String>, to: String): String? {
+    val indic = languageOf(lines)
+    val src = indic ?: if (to != TranslateLanguage.ENGLISH && mostlyEnglish(lines)) TranslateLanguage.ENGLISH else null
+    return src?.takeIf { it != to }
+  }
+
+  private fun mostlyEnglish(lines: List<String>): Boolean {
+    var latin = 0; var letters = 0
+    for (l in lines) for (ch in l) if (ch.isLetter()) { letters++; if (ch.code < 0x250) latin++ }
+    return letters >= 20 && latin >= letters * 0.9
+  }
+
+  /** Whether a line needs translating from [from] (skips blank lines and lines in another script). */
+  private fun needs(line: String, from: String): Boolean =
+    if (from == TranslateLanguage.ENGLISH) line.any { it.isLetter() && it.code < 0x250 } else languageOf(listOf(line)) != null
 
   fun setOn(context: Context, v: Boolean) {
     _on.value = v
@@ -65,15 +103,17 @@ object LyricsMeaning {
       .addOnFailureListener { k.resume(false) }
   }
 
-  private fun cacheFile(context: Context, lines: List<String>): File {
-    val hash = MessageDigest.getInstance("SHA-1").digest(lines.joinToString("\n").toByteArray()).joinToString("") { "%02x".format(it) }
+  private fun cacheFile(context: Context, lines: List<String>, to: String): File {
+    // English keeps the old file names, so meanings translated before stay.
+    val key = lines.joinToString("\n") + if (to == TranslateLanguage.ENGLISH) "" else "\u0000$to"
+    val hash = MessageDigest.getInstance("SHA-1").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
     return File(File(context.filesDir, "lyrics_meaning").apply { mkdirs() }, "$hash.txt")
   }
 
   /** Saved meaning for these lines, if translated before. */
   /** Earlier translation of these lyrics, if kept (reads a file: call off the main thread). */
-  fun cached(context: Context, lines: List<String>): List<String?>? =
-    cacheFile(context, lines).takeIf { it.exists() }?.readLines()?.map { it.ifBlank { null } }?.takeIf { it.size == lines.size }
+  fun cached(context: Context, lines: List<String>, to: String = _target.value): List<String?>? =
+    cacheFile(context, lines, to).takeIf { it.exists() }?.readLines()?.map { it.ifBlank { null } }?.takeIf { it.size == lines.size }
 
   /**
    * English for each line (null for blank lines or lines already in English). Downloads the
@@ -87,10 +127,11 @@ object LyricsMeaning {
     /** Line being sung now: translated first, then the lines after it, then the ones before. */
     startAt: Int = 0,
     /** Called with what's translated so far, so meanings show up while the rest is worked out. */
-    onPartial: ((List<String?>) -> Unit)? = null
+    onPartial: ((List<String?>) -> Unit)? = null,
+    to: String = _target.value
   ): List<String?>? {
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cached(context, lines) }?.let { return it }
-    val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(code).setTargetLanguage(TranslateLanguage.ENGLISH).build())
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cached(context, lines, to) }?.let { return it }
+    val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(code).setTargetLanguage(to).build())
     try {
       val ready = suspendCancellableCoroutine { k ->
         if (!download) { k.resume(true); return@suspendCancellableCoroutine }
@@ -106,7 +147,7 @@ object LyricsMeaning {
       var sincePartial = 0
       for (i in order) {
         val t = lines[i].trim()
-        if (t.isEmpty() || languageOf(listOf(t)) == null) continue
+        if (t.isEmpty() || !needs(t, code)) continue
         out[i] = memo.getOrPut(t) {
           suspendCancellableCoroutine { k ->
             translator.translate(t).addOnSuccessListener { k.resume(it) }.addOnFailureListener { k.resume(null) }
@@ -118,7 +159,7 @@ object LyricsMeaning {
       if (out.none { it != null }) return null
       val result = out.toList()
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching { cacheFile(context, lines).writeText(result.joinToString("\n") { it.orEmpty().replace('\n', ' ') }) }
+        runCatching { cacheFile(context, lines, to).writeText(result.joinToString("\n") { it.orEmpty().replace('\n', ' ') }) }
       }
       return result
     } finally {

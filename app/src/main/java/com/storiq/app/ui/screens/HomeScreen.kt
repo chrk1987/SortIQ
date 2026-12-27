@@ -77,7 +77,9 @@ fun HomeScreen(
     "dark videos" to listOf(FileCategory.DARK_VIDEO),
     "video copies" to listOf(FileCategory.VIDEO_COPY),
     "videos to trim" to listOf(FileCategory.TRIM_VIDEO),
+    "blurry videos" to listOf(FileCategory.BLURRY_VIDEO),
     "hidden app media" to listOf(FileCategory.HIDDEN_APP_MEDIA),
+    "thumbnail cache" to listOf(FileCategory.THUMB_CACHE),
     "one-time screenshots" to listOf(FileCategory.ONE_TIME_SHOT),
     "other apps" to listOf(FileCategory.OTHER_APPS_MEDIA),
     "documents" to listOf(FileCategory.DOCUMENT_PHOTO),
@@ -567,6 +569,17 @@ fun HomeScreen(
             )
           }
 
+          if (shows(listOf(FileCategory.BLURRY_VIDEO))) {
+            CategoryCard(
+              title = "Blurry Videos",
+              subtitle = "${catFiles(FileCategory.BLURRY_VIDEO).size} videos out of focus or shaken all the way through",
+              sizeText = catSize(FileCategory.BLURRY_VIDEO),
+              icon = Icons.Default.BlurOn,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.BLURRY_VIDEO) }
+            )
+          }
+
           if (shows(listOf(FileCategory.HIDDEN_APP_MEDIA))) {
             CategoryCard(
               title = "Hidden App Media",
@@ -575,6 +588,17 @@ fun HomeScreen(
               icon = Icons.Default.FolderOff,
               accentColor = categoryAccent(),
               onClick = { onNavigateToCategory(FileCategory.HIDDEN_APP_MEDIA) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.THUMB_CACHE))) {
+            CategoryCard(
+              title = "Thumbnail Cache",
+              subtitle = "Small copies the gallery keeps; it makes them again when needed",
+              sizeText = catSize(FileCategory.THUMB_CACHE),
+              icon = Icons.Default.PhotoLibrary,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.THUMB_CACHE) }
             )
           }
 

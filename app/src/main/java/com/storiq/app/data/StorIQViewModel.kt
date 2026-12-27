@@ -529,9 +529,11 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   /** Selects exactly these files in Optimize (from a "compress these" suggestion). */
   fun selectOnlyOptimize(ids: Set<String>) = _optimizable.update { l -> l.map { it.copy(isSelected = it.id in ids) } }
 
-  fun selectOptimize(videos: Boolean, select: Boolean, onlyPng: Boolean = false) = _optimizable.update { l ->
+  /** [onlyMime] = one image type (the PNG or GIF tab); null = the Photos tab (everything but PNGs and GIFs). */
+  fun selectOptimize(videos: Boolean, select: Boolean, onlyMime: String? = null) = _optimizable.update { l ->
     l.map {
-      val match = if (videos) it.isVideo else it.isImage && (!onlyPng || it.mimeType == "image/png")
+      val match = if (videos) it.isVideo
+        else it.isImage && (if (onlyMime != null) it.mimeType == onlyMime else it.mimeType != "image/png" && it.mimeType != "image/gif")
       if (match) it.copy(isSelected = select) else it
     }
   }
@@ -560,6 +562,56 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  /** Joins these document photos into one PDF in Documents/StorIQ. The photos stay selected so they can be cleaned after. */
+  fun makePdf(items: List<FileItem>) {
+    val photos = items.filter { it.isImage }.sortedBy { it.dateMillis }
+    if (photos.isEmpty()) return
+    viewModelScope.launch {
+      events.send(UiEvent.Message("Making a PDF of ${photos.size} ${if (photos.size == 1) "page" else "pages"}…"))
+      val name = "Documents " + java.text.SimpleDateFormat("yyyy-MM-dd HHmm", java.util.Locale.US).format(java.util.Date())
+      val r = withContext(Dispatchers.IO) { DocumentPdf.make(getApplication(), photos, name) }
+      events.send(UiEvent.Message(
+        if (r == null) "Couldn't make the PDF."
+        else "Saved \"$name.pdf\" (${r.second} ${if (r.second == 1) "page" else "pages"}) to Documents/StorIQ. " +
+          "The photos are still selected: tap Clean to free their space."
+      ))
+    }
+  }
+
+  /** Moves these phone files to the same folders on the SD card. */
+  fun moveToSd(items: List<FileItem>) {
+    if (items.isEmpty() || _optimizeProgress.value != null) return
+    viewModelScope.launch {
+      val moved = withContext(Dispatchers.IO) {
+        SdCard.move(getApplication(), items) { i ->
+          _optimizeProgress.value = OptimizeProgress("Moving to SD card", i, items.size, i.toFloat() / items.size)
+        }
+      }
+      _optimizeProgress.value = null
+      events.send(UiEvent.Message(
+        if (moved.isEmpty()) "Couldn't move files to the SD card."
+        else "Moved ${moved.size} files (${Formatters.size(moved.sumOf { it.fileSizeBytes })}) to the SD card." +
+          (if (moved.size < items.size) " ${items.size - moved.size} stayed on the phone." else "")
+      ))
+      if (moved.isNotEmpty()) startScan()
+    }
+  }
+
+  /** Moves these photos and videos into the private vault and out of the gallery. */
+  fun hideInVault(items: List<FileItem>) {
+    val media = items.filter { it.isImage || it.isVideo }
+    if (media.isEmpty()) return
+    viewModelScope.launch {
+      val moved = withContext(Dispatchers.IO) { PrivateVault.hide(getApplication(), media) }.toSet()
+      if (moved.isNotEmpty()) _files.update { list -> list.filter { it.id !in moved } }
+      events.send(UiEvent.Message(
+        if (moved.isEmpty()) "Couldn't move these files to the vault."
+        else "Hid ${moved.size} ${if (moved.size == 1) "file" else "files"} in the vault." +
+          (if (moved.size < media.size) " ${media.size - moved.size} couldn't be moved." else "")
+      ))
+    }
+  }
+
   fun startOptimize() {
     val selected = _optimizable.value.filter { it.isSelected }
     if (selected.isEmpty() || optimizeJob?.isActive == true) return
@@ -574,7 +626,8 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
             optimizer.compressVideo(item, s.videoLevel) { p ->
               _optimizeProgress.value = OptimizeProgress("Compressing ${item.title}", i, selected.size, base + p / selected.size)
             }
-          } else optimizer.compressPhoto(item, s.photoLevel, s.imageFormat)
+          } else if (item.mimeType == "image/gif") optimizer.gifToVideo(item)
+          else optimizer.compressPhoto(item, s.photoLevel, s.imageFormat)
           if (r != null) results += r
         }
       } catch (e: kotlinx.coroutines.CancellationException) {
@@ -679,5 +732,7 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.EDITED_COPY -> "edited copies"
   FileCategory.VIDEO_COPY -> "video copies"
   FileCategory.TRIM_VIDEO -> "videos to trim"
+  FileCategory.BLURRY_VIDEO -> "blurry videos"
   FileCategory.HIDDEN_APP_MEDIA -> "hidden app media"
+  FileCategory.THUMB_CACHE -> "thumbnail cache"
 }

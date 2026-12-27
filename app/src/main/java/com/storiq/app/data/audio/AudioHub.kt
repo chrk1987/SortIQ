@@ -371,6 +371,11 @@ object AudioHub {
     optionPrefs = context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE)
     _playOnConnect.value = optionPrefs?.getBoolean("play_on_connect", false) == true
     _finishSong.value = optionPrefs?.getBoolean("sleep_finish_song", false) == true
+    _skipSilence.value = optionPrefs?.getBoolean("skip_silence", false) == true
+    _car.value = optionPrefs?.let { o ->
+      val d = o.getString("car_device", null); val l = o.getString("car_playlist", null)
+      if (d != null && l != null) d to l else null
+    }
     SmartQueue.init(context)
     _lyricsScript.value = optionPrefs?.getInt("lyrics_script", 0) ?: 0
     _lyricsOnLock.value = optionPrefs?.getBoolean("lyrics_on_lock", true) != false
@@ -391,6 +396,9 @@ object AudioHub {
     p.addListener(object : Player.Listener {
       override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) saveLastQueue()
+      }
+      override fun onPlaybackStateChanged(state: Int) {
+        if (state == Player.STATE_READY) applyBookMode(p)
       }
       override fun onIsPlayingChanged(isPlaying: Boolean) {
         isPlayingNow = isPlaying
@@ -445,6 +453,7 @@ object AudioHub {
         straightOn = false
         Gapless.check(context, mediaItem?.mediaId, mediaItem?.localConfiguration?.uri)
         tuneSound(context, mediaItem)
+        applyBookMode(p)
         if (handing) applyVolume(0f)
         else if (_fadeSec.value > 0) applyVolume(if (fadingIn) 0f else 1f)
         if (!natural) lastJumpAt = SystemClock.elapsedRealtime()
@@ -515,6 +524,7 @@ object AudioHub {
     unwatchRoute()
     appContext?.let { HandsFree.Motion.update(it) }
     Announcer.shutdown()
+    PartyQueue.stop()
     VoiceCommands.stop()
     effects?.release()
     effects = null
@@ -780,8 +790,14 @@ object AudioHub {
       main.postDelayed(resumeOnConnect, 1_500)
     }
     // Each named pair of headphones keeps its own volume (Android only keeps one per kind).
-    val named = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in NAMED_OUTPUTS }
-      ?.let { "${it.type}:${it.productName}" }
+    val namedDevice = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in NAMED_OUTPUTS }
+    val named = namedDevice?.let { "${it.type}:${it.productName}" }
+    val btName = namedDevice?.productName?.toString()?.takeIf { it.isNotBlank() }
+    if (btName != _bluetoothName.value) {
+      val arrived = btName != null && !first
+      _bluetoothName.value = btName
+      if (arrived && btName == _car.value?.first) startCarPlaylist()
+    }
     if (named != outputName) {
       outputName = named
       volumeHoldUntil = SystemClock.elapsedRealtime() + 2_500 // don't save the new pair's level before it's restored
@@ -792,6 +808,68 @@ object AudioHub {
     ToneControl.useSpeakerProfile(speaker)
     effects?.useSpeakerProfile(speaker)
     _onSpeaker.value = speaker
+  }
+
+  private val _bluetoothName = MutableStateFlow<String?>(null)
+  /** Name of the Bluetooth (or USB) audio device in use now, e.g. the car's; null when none. */
+  val bluetoothName: StateFlow<String?> = _bluetoothName.asStateFlow()
+
+  /** Car auto-play: (device name, playlist name or [CAR_FAVOURITES]); null when off. */
+  private val _car = MutableStateFlow<Pair<String, String>?>(null)
+  val car: StateFlow<Pair<String, String>?> = _car.asStateFlow()
+  const val CAR_FAVOURITES = "\u0000favourites"
+
+  fun setCar(context: Context, device: String?, playlist: String?) {
+    _car.value = if (device != null && playlist != null) device to playlist else null
+    context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE).edit()
+      .putString("car_device", device).putString("car_playlist", playlist).apply()
+  }
+
+  /** Audiobooks and podcasts (files of 20 minutes or more): silent gaps skipped when on. Songs never are. */
+  const val BOOK_MIN_MS = 20 * 60_000L
+  private val _skipSilence = MutableStateFlow(false)
+  val skipSilence: StateFlow<Boolean> = _skipSilence.asStateFlow()
+
+  fun setSkipSilence(context: Context, on: Boolean) {
+    _skipSilence.value = on
+    context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE).edit().putBoolean("skip_silence", on).apply()
+    player?.let { applyBookMode(it) }
+  }
+
+  /** Called as each item starts (its length may only be known a moment later, so checked again then). */
+  @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+  private fun applyBookMode(p: ExoPlayer) {
+    val d = p.duration.takeIf { it > 0 } ?: p.currentMediaItem?.mediaMetadata?.durationMs ?: 0L
+    val want = _skipSilence.value && d >= BOOK_MIN_MS
+    if (p.skipSilenceEnabled != want) p.skipSilenceEnabled = want
+  }
+
+  /** Jumps by [ms] (±30 s in audiobook mode). */
+  fun jumpBy(ms: Long) {
+    val p = player ?: return
+    val d = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+    p.seekTo((p.currentPosition + ms).coerceIn(0, d))
+  }
+
+  /** The car connected: play its playlist from the start, unless music is already playing. */
+  private fun startCarPlaylist() {
+    val (_, list) = _car.value ?: return
+    val app = appContext ?: return
+    if (player?.isPlaying == true) return
+    main.removeCallbacks(resumeOnConnect)
+    Thread({
+      val all = runCatching { BrowseTree(app).songs() }.getOrDefault(emptyList())
+      val byId = all.associateBy { it.id }
+      val ids = if (list == CAR_FAVOURITES) MusicLibrary.favourites.value.toList() else MusicLibrary.playlists.value[list].orEmpty()
+      val songs = ids.mapNotNull { byId[it] }
+      if (songs.isEmpty()) return@Thread
+      main.postDelayed({
+        if (player?.isPlaying != true && !_onSpeaker.value) {
+          Log.i(TAG, "Car connected: playing ${songs.size} songs")
+          playQueue(app, songs, 0)
+        }
+      }, 2_000) // let the car's audio settle first
+    }, "StorIQ-car").apply { isDaemon = true; start() }
   }
 
   /** Bluetooth, USB and LE headphones / speakers: outputs that can differ from one pair to the next. */

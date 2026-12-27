@@ -12,7 +12,8 @@ import java.io.File
  * Checks on videos from a few sampled frames, cached per file:
  *  - a fingerprint (picture hashes at 30% and 60%) to find the same video saved twice, such as a
  *    camera video and the copy WhatsApp re-encoded;
- *  - dark or blank seconds at the start and end (pocket, bag, lens covered) that could be trimmed.
+ *  - dark or blank seconds at the start and end (pocket, bag, lens covered) that could be trimmed;
+ *  - sharpness of three frames, to find videos that are out of focus or shaken all the way through.
  */
 object VideoChecks {
   private const val CACHE = "video_checks.json"
@@ -20,7 +21,8 @@ object VideoChecks {
   private const val DIM = 45.0
 
   /** [fp]: two frame hashes (null until fingerprinted); [cutStartMs]/[cutEndMs]: trimmable ms at each end (-1: not checked). */
-  data class Info(val stamp: String, val fp: LongArray?, val cutStartMs: Long, val cutEndMs: Long)
+  /** [sharp]: highest frame sharpness (Laplacian variance at 256 px), -1 when not checked. */
+  data class Info(val stamp: String, val fp: LongArray?, val cutStartMs: Long, val cutEndMs: Long, val sharp: Double = -1.0)
 
   private var cache: JSONObject? = null
 
@@ -32,11 +34,13 @@ object VideoChecks {
     val p = s.split('|')
     if (p.size < 4 || p[0] != stamp) return null
     val fp = p[1].takeIf { it.isNotEmpty() }?.split(',')?.mapNotNull { it.toLongOrNull() }?.toLongArray()
-    return Info(p[0], fp, p[2].toLongOrNull() ?: -1, p[3].toLongOrNull() ?: -1)
+    return Info(p[0], fp, p[2].toLongOrNull() ?: -1, p[3].toLongOrNull() ?: -1, p.getOrNull(4)?.toDoubleOrNull() ?: -1.0)
   }
 
+  /** Stores [info]; a sharpness of -1 keeps the one already stored for the same file version. */
   @Synchronized fun put(context: Context, key: String, info: Info) {
-    all(context).put(key, "${info.stamp}|${info.fp?.joinToString(",").orEmpty()}|${info.cutStartMs}|${info.cutEndMs}")
+    val sharp = if (info.sharp >= 0) info.sharp else get(context, key, info.stamp)?.sharp ?: -1.0
+    all(context).put(key, "${info.stamp}|${info.fp?.joinToString(",").orEmpty()}|${info.cutStartMs}|${info.cutEndMs}|${"%.1f".format(java.util.Locale.US, sharp)}")
   }
 
   /** Writes the cache, keeping only [present] keys. */
@@ -63,6 +67,21 @@ object VideoChecks {
   private fun frame(r: MediaMetadataRetriever, ms: Long): Bitmap? =
     if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 160, 160)
     else r.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+
+  /**
+   * Highest sharpness among frames at 25%, 50% and 75%, scaled to 256 px. A video that is sharp
+   * anywhere scores high; only one blurred all the way through scores low.
+   */
+  fun sharpness(context: Context, uri: Uri, durationMs: Long): Double? = withRetriever(context, uri) { r ->
+    listOf(0.25, 0.5, 0.75).mapNotNull { f ->
+      val b = if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime((durationMs * f).toLong() * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 256)
+        else r.getFrameAtTime((durationMs * f).toLong() * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { full ->
+          val s = 256f / maxOf(full.width, full.height)
+          Bitmap.createScaledBitmap(full, (full.width * s).toInt().coerceAtLeast(3), (full.height * s).toInt().coerceAtLeast(3), true).also { if (it !== full) full.recycle() }
+        }
+      b?.let { try { ImageAnalyzer.sharpness(it) } finally { it.recycle() } }
+    }.maxOrNull()
+  }
 
   /** Picture hashes at 30% and 60% of the video. */
   fun fingerprint(context: Context, uri: Uri, durationMs: Long): LongArray? = withRetriever(context, uri) { r ->

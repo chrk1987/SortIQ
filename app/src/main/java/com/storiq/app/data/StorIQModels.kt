@@ -175,8 +175,12 @@ enum class FileCategory {
   VIDEO_COPY,
   /** Long camera videos with blank (dark or covered) seconds at the start or end. */
   TRIM_VIDEO,
+  /** Camera videos out of focus or shaken all the way through. */
+  BLURRY_VIDEO,
   /** Files apps keep in hidden folders under Android/media (not shown in the gallery). */
-  HIDDEN_APP_MEDIA
+  HIDDEN_APP_MEDIA,
+  /** The gallery's thumbnail cache folders (DCIM/.thumbnails): rebuilt when needed, safe to empty. */
+  THUMB_CACHE
 }
 
 /** Quality presets for photo/video compression. */

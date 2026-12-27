@@ -44,6 +44,11 @@ fun PhotosScreen(
   clearedTopics: Map<String, Int> = emptyMap(),
   onKeepTopic: (String, Boolean) -> Unit = { _, _ -> },
   onOpenSearch: (() -> Unit)? = null,
+  /** Joins selected document photos into one PDF. */
+  onMakePdf: ((List<FileItem>) -> Unit)? = null,
+  /** Moves selected photos and videos into the private vault. */
+  onHide: ((List<FileItem>) -> Unit)? = null,
+  onOpenVault: (() -> Unit)? = null,
   onNavigateToCleanup: () -> Unit
 ) {
   val categories = listOf(
@@ -70,6 +75,7 @@ fun PhotosScreen(
     "Downloads" to FileCategory.DOWNLOADS_CACHE,
     "Large old files" to FileCategory.LARGE_OLD_FILE,
     "Hidden app media" to FileCategory.HIDDEN_APP_MEDIA,
+    "Thumbnail cache" to FileCategory.THUMB_CACHE,
     "Empty folders" to FileCategory.EMPTY_FOLDER
   )
   var selectedTab by remember(initialCategory) {
@@ -116,6 +122,9 @@ fun PhotosScreen(
     Column(modifier = Modifier.fillMaxSize()) {
       // Header Bar
       if (clean) CleanTitleBar("Photos") {
+        if (onOpenVault != null) IconButton(onClick = onOpenVault) {
+          Icon(Icons.Default.Lock, contentDescription = "Private vault")
+        }
         if (onOpenSearch != null) IconButton(onClick = onOpenSearch) {
           Icon(Icons.Default.ImageSearch, contentDescription = "Search photos by words")
         }
@@ -134,6 +143,11 @@ fun PhotosScreen(
               contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             ) {
               Text("$selectedCount selected", modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), fontSize = 11.sp)
+            }
+          }
+          if (onOpenVault != null) {
+            IconButton(onClick = onOpenVault, modifier = Modifier.size(36.dp)) {
+              Icon(Icons.Default.Lock, contentDescription = "Private vault", modifier = Modifier.size(20.dp))
             }
           }
           if (onOpenSearch != null) {
@@ -351,8 +365,22 @@ fun PhotosScreen(
             text = "$selectedCount selected · ${Formatters.size(selectedBytes)}",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            fontSize = 12.sp
+            fontSize = 12.sp,
+            modifier = Modifier.weight(1f)
           )
+          val picked = files.filter { it.isSelected }
+          val docs = picked.filter { it.isImage && it.category == FileCategory.DOCUMENT_PHOTO }
+          if (onMakePdf != null && activeCategory == FileCategory.DOCUMENT_PHOTO && docs.isNotEmpty()) {
+            TextButton(onClick = { onMakePdf(docs) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+              Text("PDF", fontSize = 11.sp)
+            }
+          }
+          val media = picked.filter { it.isImage || it.isVideo }
+          if (onHide != null && media.isNotEmpty()) {
+            TextButton(onClick = { onHide(media) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+              Text("Hide", fontSize = 11.sp)
+            }
+          }
           Button(
             onClick = onNavigateToCleanup,
             shape = RoundedCornerShape(8.dp),

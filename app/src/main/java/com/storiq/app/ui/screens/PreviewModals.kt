@@ -130,7 +130,7 @@ fun PhotoFullscreenPreview(
     if (!activeFile.isVideo) { fullView = false; locked = false }
   }
 
-  Dialog(onDismissRequest = { back() }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
+  FullScreenDialog(onDismissRequest = { back() }, dismissOnClickOutside = false) {
     Box(
       modifier = Modifier
         .fillMaxSize()

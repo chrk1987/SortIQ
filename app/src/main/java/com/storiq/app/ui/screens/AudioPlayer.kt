@@ -281,7 +281,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
     if (lowBattery) Toast.makeText(context, "Battery low: the lights rest and the screen sleeps as usual", Toast.LENGTH_LONG).show()
   }
 
-  Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+  FullScreenDialog(onDismissRequest = onDismiss) {
     // Synced lyrics on show: the screen stays awake to follow them (the full-screen views have their own).
     val touch = rememberKeepAwake(
       active = showLyrics && lyrics?.synced == true && !fullLyrics && !fullLed && !bedside && !driving,
@@ -293,7 +293,7 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
     ) {
       Column(
         // Android 15+ draws dialogs under the status and navigation bars: keep the player clear of them.
-        modifier = Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 18.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
       ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -369,6 +369,15 @@ private fun AudioPlayerContent(onDismiss: () -> Unit) {
           Text(Formatters.duration(ui.duration).ifBlank { "0:00" }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
+        // Audiobooks and podcasts: 30-second jumps and silence skipping (resuming per file is automatic).
+        if (ui.duration >= AudioHub.BOOK_MIN_MS) {
+          val skipSilence by AudioHub.skipSilence.collectAsStateWithLifecycle()
+          Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+            SmallChip("30 s", Icons.Default.Replay30) { AudioHub.jumpBy(-30_000) }
+            SmallChip("Skip silence", Icons.Default.GraphicEq, selected = skipSilence) { AudioHub.setSkipSilence(context, !skipSilence) }
+            SmallChip("30 s", Icons.Default.Forward30) { AudioHub.jumpBy(30_000) }
+          }
+        }
         if (clean) CleanControls(ui, p) else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           IconButton(onClick = { p?.shuffleModeEnabled = !ui.shuffle }) {
             Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (ui.shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -849,6 +858,10 @@ private fun PlayerTools(
           Toast.LENGTH_SHORT
         ).show()
       }
+      val party by com.storiq.app.data.audio.PartyQueue.state.collectAsStateWithLifecycle()
+      var partyOpen by remember { mutableStateOf(false) }
+      ToolIcon(Icons.Default.Celebration, "Party", if (party != null) "Party queue: on" else "Party queue: friends add songs", selected = party != null) { partyOpen = true }
+      if (partyOpen) PartyDialog { partyOpen = false }
       if (current != null) {
         ToolIcon(Icons.Default.Share, "Share", "Share this song") { shareFile(context, current) }
         ToolIcon(Icons.AutoMirrored.Filled.OpenInNew, "Open with", "Open with another app") { openWith(context, current) }
@@ -1567,24 +1580,28 @@ internal fun LyricsView(
   // Meaning in English under each line (translated on the phone).
   LaunchedEffect(Unit) { com.storiq.app.data.audio.LyricsMeaning.init(context) }
   val meaningOn by com.storiq.app.data.audio.LyricsMeaning.on.collectAsStateWithLifecycle()
-  val meaningLang = remember(lyrics) { lyrics?.let { l -> com.storiq.app.data.audio.LyricsMeaning.languageOf(l.lines.map { it.text }) } }
+  val meaningTo by com.storiq.app.data.audio.LyricsMeaning.target.collectAsStateWithLifecycle()
+  val meaningLang = remember(lyrics, meaningTo) { lyrics?.let { l -> com.storiq.app.data.audio.LyricsMeaning.sourceOf(l.lines.map { it.text }, meaningTo) } }
+  // Offered for any lyrics: English songs can be shown in Telugu, Hindi… once another language is picked.
+  val meaningOffered = lyrics != null
+  var langMenu by remember { mutableStateOf(false) }
   var meaningDownload by remember { mutableStateOf(false) }
   var meaningNeedsPack by remember { mutableStateOf(false) }
   var meaningBusy by remember { mutableStateOf(false) }
-  val meaning by produceState<List<String?>?>(null, lyrics, meaningOn, meaningDownload) {
+  val meaning by produceState<List<String?>?>(null, lyrics, meaningOn, meaningDownload, meaningTo) {
     value = null
     meaningNeedsPack = false
     val l = lyrics ?: return@produceState
     val code = meaningLang ?: return@produceState
     if (!meaningOn) return@produceState
     val lines = l.lines.map { it.text }
-    withContext(Dispatchers.IO) { com.storiq.app.data.audio.LyricsMeaning.cached(context, lines) }?.let { value = it; return@produceState }
-    val have = com.storiq.app.data.audio.LyricsMeaning.isDownloaded(code)
+    withContext(Dispatchers.IO) { com.storiq.app.data.audio.LyricsMeaning.cached(context, lines, meaningTo) }?.let { value = it; return@produceState }
+    val have = com.storiq.app.data.audio.LyricsMeaning.isDownloaded(code) && com.storiq.app.data.audio.LyricsMeaning.isDownloaded(meaningTo)
     if (!have && !meaningDownload) { meaningNeedsPack = true; return@produceState }
     meaningBusy = true
     // Starts at the line being sung, and shows each meaning as soon as it's ready.
     val startAt = l.indexAt(AudioHub.positionNowMs() + AudioHub.lyricsOffset.value).coerceAtLeast(0)
-    value = com.storiq.app.data.audio.LyricsMeaning.translate(context, lines, code, download = !have, startAt = startAt) { partial -> value = partial }
+    value = com.storiq.app.data.audio.LyricsMeaning.translate(context, lines, code, download = !have, startAt = startAt, to = meaningTo, onPartial = { partial -> value = partial })
     meaningBusy = false
     if (value == null && !have) Toast.makeText(context, "Couldn't download the language pack. Try again on Wi-Fi.", Toast.LENGTH_LONG).show()
   }
@@ -1822,7 +1839,7 @@ internal fun LyricsView(
             Text("Translating…", fontSize = 11.sp)
           } else {
             Text(
-              "To show the meaning, download ${com.storiq.app.data.audio.LyricsMeaning.languageName(meaningLang)} → English once (about 30 MB). After that it works offline.",
+              "To show the meaning, download ${com.storiq.app.data.audio.LyricsMeaning.languageName(meaningLang)} → ${com.storiq.app.data.audio.LyricsMeaning.languageName(meaningTo)} once (about 30 MB each). After that it works offline.",
               fontSize = 11.sp, modifier = Modifier.weight(1f)
             )
             Spacer(Modifier.width(6.dp))
@@ -1879,16 +1896,39 @@ internal fun LyricsView(
           }
           HorizontalDivider()
         }
-        if (meaningLang != null) {
+        if (meaningOffered) {
+          val toName = com.storiq.app.data.audio.LyricsMeaning.languageName(meaningTo)
           Row(
             Modifier.clickable { com.storiq.app.data.audio.LyricsMeaning.setOn(context, !meaningOn) }.padding(horizontal = 12.dp, vertical = 6.dp).widthIn(max = 230.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
             Column(Modifier.weight(1f, fill = false).padding(end = 8.dp)) {
-              Text("Meaning in English", fontSize = 13.sp)
+              Text("Meaning in $toName", fontSize = 13.sp)
               Text("What each line means, under it (translated on the phone)", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             com.storiq.app.ui.components.AppSwitch(checked = meaningOn, onCheckedChange = { com.storiq.app.data.audio.LyricsMeaning.setOn(context, it) })
+          }
+          Box {
+            DropdownMenuItem(
+              text = { Text("Meaning language: $toName", fontSize = 13.sp) },
+              leadingIcon = { Icon(Icons.Default.Language, null, Modifier.size(18.dp)) },
+              onClick = { langMenu = true },
+              modifier = Modifier.height(40.dp)
+            )
+            DropdownMenu(expanded = langMenu, onDismissRequest = { langMenu = false }) {
+              com.storiq.app.data.audio.LyricsMeaning.TARGETS.forEach { code ->
+                DropdownMenuItem(
+                  text = { Text(com.storiq.app.data.audio.LyricsMeaning.languageName(code), fontSize = 13.sp, fontWeight = if (code == meaningTo) FontWeight.Bold else FontWeight.Normal) },
+                  leadingIcon = { Icon(if (code == meaningTo) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked, null, Modifier.size(18.dp)) },
+                  onClick = {
+                    com.storiq.app.data.audio.LyricsMeaning.setTarget(context, code)
+                    com.storiq.app.data.audio.LyricsMeaning.setOn(context, true)
+                    langMenu = false; scriptMenu = false
+                  },
+                  modifier = Modifier.height(40.dp)
+                )
+              }
+            }
           }
           HorizontalDivider()
         }
@@ -1974,11 +2014,11 @@ private fun FullScreenLed(
   mode: VisualMode, onModeChange: (VisualMode) -> Unit,
   title: String, artist: String, ui: PlayerUiState, player: Player?, onClose: () -> Unit
 ) {
-  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+  FullScreenDialog(onDismissRequest = onClose) {
     val touch = rememberKeepAwake(active = true, isPlaying = ui.isPlaying, fullScreen = true)
     DarkBehindWhenSideways()
     Surface(Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background).then(touch), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
-      Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         FullScreenHeader(title, artist, onClose)
         Spacer(Modifier.height(8.dp))
         LedVisualizer(
@@ -2033,7 +2073,7 @@ private fun FullScreenLyrics(lyrics: Lyrics?, title: String, artist: String, ui:
       Toast.makeText(context, "Lyrics only. Tap the eye in the corner to show the controls.", Toast.LENGTH_SHORT).show()
     }
     Surface(Modifier.fillMaxSize().background(com.storiq.app.ui.theme.Vintage.background).then(touch), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
       if (landscape) {
         // Sideways: long lines across the width, the controls in a narrow column on the right.
         Row(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2641,9 +2681,9 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
   LaunchedEffect(stamps.size) { listState.animateScrollToItem((stamps.size - 2).coerceAtLeast(0)) }
   fun stamp(ms: Long) = String.format(java.util.Locale.US, "%02d:%05.2f", ms / 60_000, (ms % 60_000) / 1000f)
   val done = stamps.size >= lines.size
-  Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+  FullScreenDialog(onDismissRequest = onDismiss) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-      Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
           Text("Tap to sync lyrics", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
@@ -2762,5 +2802,54 @@ private fun PasteLyricsDialog(onDismiss: () -> Unit) {
       }) { Text("Save") }
     },
     dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+  )
+}
+
+/** Party queue: a QR code friends scan (same Wi-Fi or your hotspot) to add songs to your queue. */
+@Composable
+private fun PartyDialog(onClose: () -> Unit) {
+  val context = LocalContext.current
+  val party by com.storiq.app.data.audio.PartyQueue.state.collectAsStateWithLifecycle()
+  var starting by remember { mutableStateOf(false) }
+  var failed by remember { mutableStateOf(false) }
+  val qr = remember(party?.url) { party?.url?.let { com.storiq.app.data.audio.PartyQueue.qr(it) } }
+  LaunchedEffect(Unit) {
+    if (party == null) {
+      starting = true
+      val s = withContext(Dispatchers.IO) { runCatching { com.storiq.app.data.audio.PartyQueue.start(context) }.getOrNull() }
+      failed = s == null
+      starting = false
+    }
+  }
+  AlertDialog(
+    onDismissRequest = onClose,
+    title = { Text("Party queue", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+        when {
+          starting -> CircularProgressIndicator(Modifier.size(28.dp))
+          failed -> Text("Connect to Wi-Fi (or turn on your hotspot) so friends can reach this phone.", fontSize = 13.sp)
+          party != null -> {
+            Text("Friends on the same Wi-Fi scan this and add songs to the end of your queue.", fontSize = 13.sp)
+            qr?.let {
+              Image(
+                it.asImageBitmap(), contentDescription = "Party QR code",
+                modifier = Modifier.padding(vertical = 10.dp).size(200.dp).clip(RoundedCornerShape(8.dp))
+              )
+            }
+            Text(party!!.url, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+              if (party!!.adds == 0) "No songs added yet" else "${party!!.adds} added · last: ${party!!.last}",
+              fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
+            )
+            Text("Only song names are shared; the music plays on this phone.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = onClose) { Text("Close", fontSize = 13.sp) } },
+    dismissButton = {
+      if (party != null) TextButton(onClick = { com.storiq.app.data.audio.PartyQueue.stop(); onClose() }) { Text("End party", fontSize = 13.sp) }
+    }
   )
 }

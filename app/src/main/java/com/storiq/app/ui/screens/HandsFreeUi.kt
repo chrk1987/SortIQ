@@ -148,6 +148,8 @@ fun HandsFreePanel(onDrive: () -> Unit, onBedside: () -> Unit = {}) {
       }
     }
 
+    CarSection()
+
     ScreenSection(onBedside)
 
     Section("More") {
@@ -155,6 +157,58 @@ fun HandsFreePanel(onDrive: () -> Unit, onBedside: () -> Unit = {}) {
       Toggle("Bedtime volume", "Quieter from 10 PM to 6 AM", bedtime) { HandsFree.setBedtime(context, it) }
       OutlinedButton(onClick = onDrive, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
         Icon(Icons.Default.DirectionsCar, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Driving mode", fontSize = 12.sp)
+      }
+    }
+  }
+}
+
+/** Car auto-play: a chosen playlist starts when the car's Bluetooth connects. */
+@Composable
+private fun CarSection() {
+  val context = LocalContext.current
+  val car by com.storiq.app.data.audio.AudioHub.car.collectAsStateWithLifecycle()
+  val now by com.storiq.app.data.audio.AudioHub.bluetoothName.collectAsStateWithLifecycle()
+  val playlists by com.storiq.app.data.audio.MusicLibrary.playlists.collectAsStateWithLifecycle()
+  var menu by remember { mutableStateOf(false) }
+  fun listLabel(l: String) = if (l == com.storiq.app.data.audio.AudioHub.CAR_FAVOURITES) "Favourites" else l
+  Section("Car") {
+    Hint(
+      car?.let { (d, l) -> "When \"$d\" connects, ${listLabel(l)} starts playing (if music isn't on already)." }
+        ?: "Pick a playlist to start by itself when your car's Bluetooth connects. Connect to the car first."
+    )
+    Hint("Works while StorIQ is open or its music notification is showing.")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Box {
+        OutlinedButton(
+          onClick = { menu = true }, enabled = now != null || car != null,
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)
+        ) {
+          Icon(Icons.Default.DirectionsCar, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+          Text(
+            when {
+              car != null -> listLabel(car!!.second)
+              now != null -> "Use \"$now\""
+              else -> "No Bluetooth connected"
+            },
+            fontSize = 12.sp, maxLines = 1
+          )
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+          (listOf(com.storiq.app.data.audio.AudioHub.CAR_FAVOURITES) + playlists.keys.sorted()).forEach { l ->
+            DropdownMenuItem(
+              text = { Text(listLabel(l), fontSize = 13.sp) },
+              onClick = {
+                val device = car?.first ?: now
+                com.storiq.app.data.audio.AudioHub.setCar(context, device, l)
+                menu = false
+              },
+              modifier = Modifier.height(40.dp)
+            )
+          }
+        }
+      }
+      if (car != null) TextButton(onClick = { com.storiq.app.data.audio.AudioHub.setCar(context, null, null) }, modifier = Modifier.height(34.dp)) {
+        Text("Turn off", fontSize = 12.sp)
       }
     }
   }
@@ -222,9 +276,9 @@ fun DrivingMode(current: FileItem?, title: String, isPlaying: Boolean, player: P
     onDispose { view.keepScreenOn = false }
   }
   val voice = rememberVoiceCommand()
-  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+  FullScreenDialog(onDismissRequest = onClose) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-      Column(Modifier.fillMaxSize().systemBarsPadding().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
           Icon(Icons.Default.DirectionsCar, null, tint = MaterialTheme.colorScheme.primary)
           Spacer(Modifier.width(8.dp))

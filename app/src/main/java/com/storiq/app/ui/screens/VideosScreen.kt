@@ -51,7 +51,8 @@ fun VideosScreen(
     "Screen recordings" to FileCategory.SCREEN_RECORDING,
     "Dark" to FileCategory.DARK_VIDEO,
     "Copies" to FileCategory.VIDEO_COPY,
-    "Trim" to FileCategory.TRIM_VIDEO
+    "Trim" to FileCategory.TRIM_VIDEO,
+    "Blurry" to FileCategory.BLURRY_VIDEO
   )
   var tab by remember(initialCategory) { mutableIntStateOf(tabs.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0)) }
   val activeCategory = tabs[tab].second
@@ -128,6 +129,7 @@ fun VideosScreen(
                   activeCategory == FileCategory.DARK_VIDEO -> "${videoFiles.size} videos (${Formatters.size(totalBytes)}) are almost black all through, likely recorded in a pocket or bag."
                   activeCategory == FileCategory.VIDEO_COPY -> "${videoFiles.size} videos (${Formatters.size(totalBytes)}) are second copies of a video you also have, often WhatsApp's smaller copy."
                   activeCategory == FileCategory.TRIM_VIDEO -> "${videoFiles.size} long videos start or end with blank seconds (dark or covered lens). Trim saves a copy without them."
+                  activeCategory == FileCategory.BLURRY_VIDEO -> "${videoFiles.size} videos (${Formatters.size(totalBytes)}) look out of focus or shaken all the way through. Play each before deleting."
                   else -> "${videoFiles.size} videos over 100 MB use ${Formatters.size(totalBytes)}. Tap to play before deleting, or compress them in Optimize."
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -171,6 +173,7 @@ fun VideosScreen(
                   FileCategory.DARK_VIDEO -> "Almost black all through: play one to be sure"
                   FileCategory.VIDEO_COPY -> "Another copy of each is kept (the camera's, or the sharpest)"
                   FileCategory.TRIM_VIDEO -> "Select, then Trim to save copies without the blank parts"
+                  FileCategory.BLURRY_VIDEO -> "Soft in every sampled frame: play one to be sure"
                   else -> "Over 100 MB each"
                 },
                 extra = { SourceDropdown(inTab, originFilter) { originFilter = it } }

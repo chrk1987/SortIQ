@@ -236,12 +236,11 @@ fun SingDialog(onClose: () -> Unit) {
     }
   }
 
-  Dialog(
-    onDismissRequest = { if (step != SingStep.RECORDING && step != SingStep.SAVING) onClose() },
-    properties = DialogProperties(usePlatformDefaultWidth = false)
+  FullScreenDialog(
+    onDismissRequest = { if (step != SingStep.RECORDING && step != SingStep.SAVING) onClose() }
   ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-      Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {
+      Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Icon(Icons.Default.Mic, null, tint = MaterialTheme.colorScheme.primary)
           Spacer(Modifier.width(8.dp))

@@ -206,13 +206,13 @@ fun BedsideClock(current: FileItem?, title: String, lyrics: Lyrics?, isPlaying: 
   // Soft, warm text on black: easy on the eyes in a dark room.
   val ink = Color(0xFFB8A27A)
   val faint = Color(0xFF6E6250)
-  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+  FullScreenDialog(onDismissRequest = onClose) {
     ShowOverLockScreen(true)
     val touch = rememberKeepAwake(active = true, isPlaying = isPlaying, stayOn = charging, fullScreen = true)
     DarkBehindWhenSideways()
     Box(Modifier.fillMaxSize().background(Color.Black).then(touch)) {
       Column(
-        Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp, vertical = 18.dp),
+        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
       ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

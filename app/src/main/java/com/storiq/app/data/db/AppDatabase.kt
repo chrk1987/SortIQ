@@ -64,6 +64,9 @@ interface CleanupHistoryDao {
   @Query("SELECT * FROM cleanup_history ORDER BY timestampMillis DESC")
   fun observeAll(): Flow<List<CleanupHistoryEntity>>
 
+  @Query("SELECT * FROM cleanup_history WHERE timestampMillis >= :from AND timestampMillis < :to")
+  suspend fun between(from: Long, to: Long): List<CleanupHistoryEntity>
+
   @Insert
   suspend fun insert(entry: CleanupHistoryEntity)
 

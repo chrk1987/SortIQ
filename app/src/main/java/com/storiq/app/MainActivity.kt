@@ -144,6 +144,14 @@ class MainActivity : FragmentActivity() {
       val audioRefreshing by viewModel.audioRefreshing.collectAsStateWithLifecycle()
       var showDriveScreen by rememberSaveable { mutableStateOf(false) }
       var showAppCacheScreen by rememberSaveable { mutableStateOf(false) }
+      var showVaultScreen by rememberSaveable { mutableStateOf(false) }
+      // The vault opens after the screen lock when one is set.
+      val openVault: () -> Unit = {
+        if (AppLock.canAuthenticate(this@MainActivity)) AppLock.authenticate(
+          this@MainActivity, title = "Open private vault", subtitle = "Confirm with your screen lock",
+          onSuccess = { showVaultScreen = true }
+        ) else showVaultScreen = true
+      }
       var initialVideoCategory by remember { mutableStateOf(FileCategory.LARGE_VIDEO) }
       LaunchedEffect(settings.appLock) { appLockEnabled = settings.appLock }
       val toggleAppLock: (Boolean) -> Unit = { enable ->
@@ -161,7 +169,7 @@ class MainActivity : FragmentActivity() {
       val goToCategory: (FileCategory) -> Unit = { cat ->
         when (cat) {
           FileCategory.LARGE_VIDEO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.DARK_VIDEO,
-          FileCategory.VIDEO_COPY, FileCategory.TRIM_VIDEO -> {
+          FileCategory.VIDEO_COPY, FileCategory.TRIM_VIDEO, FileCategory.BLURRY_VIDEO -> {
             initialVideoCategory = cat; currentScreen = "videos"
           }
           FileCategory.AUDIO -> currentScreen = "audio"
@@ -296,7 +304,7 @@ class MainActivity : FragmentActivity() {
           return@CompositionLocalProvider
         }
 
-        BackHandler(enabled = currentScreen != "home" && !showHistoryScreen && !showCrashScreen && !showPremiumScreen && !showCloudScreen && !showDriveScreen && !showAppCacheScreen) {
+        BackHandler(enabled = currentScreen != "home" && !showHistoryScreen && !showCrashScreen && !showPremiumScreen && !showCloudScreen && !showDriveScreen && !showAppCacheScreen && !showVaultScreen) {
           // AI is opened from Settings (or Home); back returns there.
           currentScreen = if (currentScreen == "ai_curator" && aiFromSettings) "settings" else "home"
         }
@@ -310,7 +318,14 @@ class MainActivity : FragmentActivity() {
           return@CompositionLocalProvider
         }
 
-        if (showAppCacheScreen) {
+        if (showVaultScreen) {
+          VaultScreen(
+            allFilesAccess = allFilesAccess,
+            onRequestAllFilesAccess = openAllFilesSettings,
+            onRestored = { n -> if (n > 0) viewModel.startScan() },
+            onBack = { showVaultScreen = false }
+          )
+        } else if (showAppCacheScreen) {
           AppCacheScreen(
             snackbar = snackbar,
             onClearAll = if (com.storiq.app.data.PhoneHealth.systemCacheClearSupported && !systemCacheDialogBlocked) clearAppCache else null,
@@ -418,6 +433,9 @@ class MainActivity : FragmentActivity() {
                   clearedTopics = clearedTopics,
                   onKeepTopic = { t, keep -> viewModel.setTopicKept(t, keep) },
                   onOpenSearch = { showPhotoSearch = true },
+                  onMakePdf = { viewModel.makePdf(it) },
+                  onHide = { items -> if (allFilesAccess) viewModel.hideInVault(items) else openAllFilesSettings() },
+                  onOpenVault = openVault,
                   onNavigateToCleanup = { showCleanupModal = true }
                 )
                 "videos" -> VideosScreen(
@@ -447,7 +465,11 @@ class MainActivity : FragmentActivity() {
                   scanning = isScanning,
                   onRefresh = { announce -> viewModel.refreshAudio(announce) }
                 )
-                "insights" -> InsightsScreen(summary = summary, files = files)
+                "insights" -> InsightsScreen(
+                  summary = summary, files = files, allFilesAccess = allFilesAccess,
+                  onRequestAllFilesAccess = openAllFilesSettings,
+                  onMoveToSd = { viewModel.moveToSd(it) }
+                )
                 "optimize" -> OptimizeScreen(
                   items = optimizable,
                   settings = settings,
@@ -455,7 +477,7 @@ class MainActivity : FragmentActivity() {
                   hasScanned = summary.hasScanned,
                   estimate = { viewModel.estimateSaving(it) },
                   onToggle = { viewModel.toggleOptimize(it) },
-                  onSelectAll = { v, sel, png -> viewModel.selectOptimize(v, sel, png) },
+                  onSelectAll = { v, sel, mime -> viewModel.selectOptimize(v, sel, mime) },
                   onPhotoLevel = { viewModel.setPhotoLevel(it) },
                   onVideoLevel = { viewModel.setVideoLevel(it) },
                   onFormat = { viewModel.setImageFormat(it) },
@@ -485,6 +507,7 @@ class MainActivity : FragmentActivity() {
                   onAppLockChanged = toggleAppLock,
                   onNavigateToOptimize = { currentScreen = "optimize" },
                   onNavigateToDrive = { showDriveScreen = true },
+                  onOpenVault = openVault,
                   onThemeChanged = { mode -> viewModel.setThemeMode(mode) },
                   onColorThemeChanged = { ct -> viewModel.setColorTheme(ct) },
                   onLanguageChanged = { lang -> viewModel.setLanguage(lang) },

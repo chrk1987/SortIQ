@@ -66,6 +66,8 @@ android {
       applicationIdSuffix = ".debug"
       versionNameSuffix = "-debug"
       signingConfig = signingConfigs.getByName("debugConfig")
+      // -PdebugAbi=arm64-v8a: a slimmer debug APK with one CPU type, for phones short on space.
+      (project.findProperty("debugAbi") as String?)?.let { ndk { abiFilters += it } }
     }
   }
   compileOptions {
@@ -111,6 +113,7 @@ dependencies {
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.biometric)
   implementation(libs.androidx.heifwriter)
+  implementation(libs.zxing.core)
   implementation(libs.media3.transformer)
   implementation(libs.media3.effect)
   implementation(libs.media3.common)

@@ -163,6 +163,32 @@ object CleanupReminder {
     runCatching { NotificationManagerCompat.from(context).notify(NOTIFICATION_ID + 2, n) }
   }
 
+  private fun notifyMonthly(context: Context, r: MonthlyReport.Report) {
+    if (!canNotify(context)) return
+    val nm = context.getSystemService(NotificationManager::class.java)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      nm.createNotificationChannel(
+        NotificationChannel(CHANNEL, "Weekly cleanup reminder", NotificationManager.IMPORTANCE_DEFAULT).apply {
+          description = "Tells you when there's space you can free safely"
+        }
+      )
+    }
+    val open = PendingIntent.getActivity(
+      context, 5,
+      Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+    val n = NotificationCompat.Builder(context, CHANNEL)
+      .setSmallIcon(R.drawable.ic_stat_storiq)
+      .setContentTitle("Your ${r.monthName} storage report")
+      .setContentText(MonthlyReport.describe(r))
+      .setStyle(NotificationCompat.BigTextStyle().bigText(MonthlyReport.describe(r)))
+      .setAutoCancel(true)
+      .setContentIntent(open)
+      .build()
+    runCatching { NotificationManagerCompat.from(context).notify(NOTIFICATION_ID + 4, n) }
+  }
+
   private fun notifyAutoClean(context: Context, bytes: Long, count: Int) {
     if (!canNotify(context)) return
     val nm = context.getSystemService(NotificationManager::class.java)
@@ -205,6 +231,12 @@ object CleanupReminder {
             notifyForecast(applicationContext, days)
             p.edit().putLong("forecast_warned", System.currentTimeMillis()).apply()
           }
+        }
+        // Once a month: last month's report.
+        if (remind && MonthlyReport.dueForLastMonth(applicationContext)) {
+          val now = System.currentTimeMillis()
+          val r = MonthlyReport.build(applicationContext, MonthlyReport.monthStart(now, 1), MonthlyReport.monthStart(now))
+          notifyMonthly(applicationContext, r)
         }
         var files = result.files
         if (auto) {
