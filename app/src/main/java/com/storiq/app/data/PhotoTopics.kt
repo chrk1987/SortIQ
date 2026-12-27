@@ -46,6 +46,10 @@ object PhotoTopics {
     const val JOB = "job"
     /** Payment receipts, bank messages, bills: always personal. */
     const val PAYMENT = "payment"
+    /** One-time codes: OTPs and verification codes (only useful for a few minutes). */
+    const val OTP = "otp"
+    /** Order and delivery updates: shipped, out for delivery, arriving. */
+    const val DELIVERY = "delivery"
   }
 
   private val JEWELLERY_LABELS = setOf("jewellery", "jewelry", "necklace", "chain", "bangle", "bracelet", "earrings", "earring", "ring", "pendant", "gemstone", "locket", "gold")
@@ -83,6 +87,9 @@ object PhotoTopics {
   /** Indian mobile numbers: 10 digits starting 6-9, with or without +91 and spaces. */
   private val phone = Regex("""(?<![\d])(?:\+?91[\s-]?)?([6-9]\d{4})[\s-]?(\d{5})(?![\d@])""")
 
+  private val otp = Regex("""(\botp\b|one[- ]time (password|code|pin)|verification code|security code|\bis your (\w+ )?code\b|do not share (this|the) (code|otp))""")
+  private val delivery = Regex("""(out for delivery|\bdelivered\b|\bshipped\b|arriving (today|tomorrow|by)|order (id|no|number|#)|tracking (id|no|number)|\bawb\b|track (your )?(order|package|shipment))""")
+
   /** Clue tags in [text] (any case) and in QR codes [qr]. */
   fun clues(text: String, qr: List<String> = emptyList()): Set<String> {
     val t = text.lowercase()
@@ -97,6 +104,8 @@ object PhotoTopics {
     if (food.containsMatchIn(t)) out += Clue.FOOD
     if (devotional.containsMatchIn(t)) out += Clue.DEVOTIONAL
     if (payment.containsMatchIn(t)) out += Clue.PAYMENT
+    if (otp.containsMatchIn(t)) out += Clue.OTP
+    if (delivery.containsMatchIn(t)) out += Clue.DELIVERY
     if (jobStrong.containsMatchIn(t) || jobWeak.findAll(t).map { it.value }.distinct().count() >= 2) out += Clue.JOB
     qr.forEach { v ->
       val q = v.lowercase()

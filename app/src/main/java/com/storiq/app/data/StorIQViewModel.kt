@@ -181,6 +181,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
       val (total, free) = scanner.deviceStorage()
       StorageTrend.record(getApplication(), total, free)
       runCatching { AppGrowth.record(getApplication()) }
+      SpaceWidget.refresh(getApplication())
       _storageSummary.update { it.copy(totalBytes = total, freeBytes = free) }
       _volumes.value = scanner.storageVolumes()
     }
@@ -538,6 +539,27 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   fun estimateSaving(item: FileItem): Long =
     optimizer.estimateSaving(item, settings.value.photoLevel, settings.value.videoLevel)
 
+  /** Saves trimmed copies (blank start/end cut off) of these videos to Movies/StorIQ; the originals stay. */
+  fun trimVideos(items: List<FileItem>) {
+    if (items.isEmpty() || _optimizeProgress.value != null) return
+    viewModelScope.launch {
+      events.send(UiEvent.Message("Trimming ${items.size} ${if (items.size == 1) "video" else "videos"}… this takes a moment"))
+      var done = 0; var saved = 0L
+      items.forEachIndexed { i, item ->
+        _optimizeProgress.value = OptimizeProgress("Trimming ${item.title}", i, items.size, i.toFloat() / items.size)
+        val range = VideoChecks.keepRange(getApplication(), item.id, item.durationMs) ?: return@forEachIndexed
+        val r = runCatching { optimizer.trimVideo(item, range.first, range.second) }.getOrNull()
+        if (r?.outputUri != null) { done++; saved += r.savedBytes }
+      }
+      _optimizeProgress.value = null
+      events.send(UiEvent.Message(
+        if (done == 0) "Couldn't trim these videos."
+        else "Saved $done trimmed ${if (done == 1) "copy" else "copies"} to Movies/StorIQ (${Formatters.size(saved)} smaller). " +
+          "Play them, then delete the originals here if they look right."
+      ))
+    }
+  }
+
   fun startOptimize() {
     val selected = _optimizable.value.filter { it.isSelected }
     if (selected.isEmpty() || optimizeJob?.isActive == true) return
@@ -653,4 +675,9 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.FLOOR_SHOT -> "floor and ceiling shots"
   FileCategory.RESIZED_COPY -> "smaller copies"
   FileCategory.DARK_VIDEO -> "dark videos"
+  FileCategory.ONE_TIME_SHOT -> "one-time screenshots"
+  FileCategory.EDITED_COPY -> "edited copies"
+  FileCategory.VIDEO_COPY -> "video copies"
+  FileCategory.TRIM_VIDEO -> "videos to trim"
+  FileCategory.HIDDEN_APP_MEDIA -> "hidden app media"
 }

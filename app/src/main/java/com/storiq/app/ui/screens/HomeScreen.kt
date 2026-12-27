@@ -73,7 +73,12 @@ fun HomeScreen(
     "screen photos" to listOf(FileCategory.SCREEN_PHOTO),
     "floor shots" to listOf(FileCategory.FLOOR_SHOT),
     "smaller copies" to listOf(FileCategory.RESIZED_COPY),
+    "edited copies" to listOf(FileCategory.EDITED_COPY),
     "dark videos" to listOf(FileCategory.DARK_VIDEO),
+    "video copies" to listOf(FileCategory.VIDEO_COPY),
+    "videos to trim" to listOf(FileCategory.TRIM_VIDEO),
+    "hidden app media" to listOf(FileCategory.HIDDEN_APP_MEDIA),
+    "one-time screenshots" to listOf(FileCategory.ONE_TIME_SHOT),
     "other apps" to listOf(FileCategory.OTHER_APPS_MEDIA),
     "documents" to listOf(FileCategory.DOCUMENT_PHOTO),
     "memes" to listOf(FileCategory.MEME_TEXT),
@@ -413,6 +418,28 @@ fun HomeScreen(
             )
           }
 
+          if (shows(listOf(FileCategory.ONE_TIME_SHOT))) {
+            CategoryCard(
+              title = "One-Time Screenshots",
+              subtitle = "${catFiles(FileCategory.ONE_TIME_SHOT).size} OTPs, payments and delivery updates",
+              sizeText = catSize(FileCategory.ONE_TIME_SHOT),
+              icon = Icons.Default.Sms,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.ONE_TIME_SHOT) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.EDITED_COPY))) {
+            CategoryCard(
+              title = "Edited Copies",
+              subtitle = "${catFiles(FileCategory.EDITED_COPY).size} cropped or filtered versions next to the original",
+              sizeText = catSize(FileCategory.EDITED_COPY),
+              icon = Icons.Default.AutoFixHigh,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.EDITED_COPY) }
+            )
+          }
+
           if (shows(listOf(FileCategory.EYES_CLOSED))) {
             CategoryCard(
               title = "Eyes Closed",
@@ -515,6 +542,39 @@ fun HomeScreen(
               icon = Icons.Default.ShoppingBag,
               accentColor = categoryAccent(),
               onClick = { onNavigateToCategory(FileCategory.PRODUCT_PHOTO) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.VIDEO_COPY))) {
+            CategoryCard(
+              title = "Same Video Twice",
+              subtitle = "${catFiles(FileCategory.VIDEO_COPY).size} second copies, often WhatsApp's smaller one",
+              sizeText = catSize(FileCategory.VIDEO_COPY),
+              icon = Icons.Default.VideoLibrary,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.VIDEO_COPY) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.TRIM_VIDEO))) {
+            CategoryCard(
+              title = "Videos to Trim",
+              subtitle = "${catFiles(FileCategory.TRIM_VIDEO).size} long videos with blank seconds at the start or end",
+              sizeText = catSize(FileCategory.TRIM_VIDEO),
+              icon = Icons.Default.ContentCut,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.TRIM_VIDEO) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.HIDDEN_APP_MEDIA))) {
+            CategoryCard(
+              title = "Hidden App Media",
+              subtitle = "${catFiles(FileCategory.HIDDEN_APP_MEDIA).size} files apps keep out of the gallery",
+              sizeText = catSize(FileCategory.HIDDEN_APP_MEDIA),
+              icon = Icons.Default.FolderOff,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.HIDDEN_APP_MEDIA) }
             )
           }
 

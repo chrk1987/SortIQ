@@ -345,6 +345,9 @@ private fun LazyListScope.cleanAudioItems(
   if (lib.view == LibraryView.SONGS && open == null && lib.query.isBlank()) {
     item(key = "c_tips") { SuggestionsRow(allAudio, onRenamed) }
   }
+  if (lib.query.trim().length >= 4) item(key = "c_lyric_hits") {
+    Box(Modifier.padding(horizontal = 10.dp)) { LyricMatches(lib.query, allAudio, onPlayAudio) }
+  }
 
   if (open != null) {
     item(key = "c_open") {

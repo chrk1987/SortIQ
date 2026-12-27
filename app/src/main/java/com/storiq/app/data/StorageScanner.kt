@@ -176,6 +176,7 @@ class StorageScanner(
     onProgress(ScanProgress("Looking for large files you haven't touched in months…", 0.10f))
     val oldFiles = if (hasAllFilesAccess()) scanLargeOldFiles(downloads.map { it.id }.toSet()) else emptyList()
     val emptyFolders = if (hasAllFilesAccess()) scanEmptyFolders() else emptyList()
+    val hiddenAppMedia = if (hasAllFilesAccess()) scanHiddenAppMedia() else emptyList()
 
     val cache = cacheDao.all().associateBy { it.uri }.toMutableMap()
     // Topics the user chose to always keep: never suggested.
@@ -253,6 +254,20 @@ class StorageScanner(
       }
     }
     if (current.size > 1) similarGroups += current
+    // Camera bursts ("…_BURST001.jpg", "Burst" folders): one group per burst, even when the frames
+    // differ too much to look alike (fast motion). Overlapping similar groups are merged into it.
+    val burstGroupKeys = HashSet<String>()
+    run {
+      val bursts = analysable.filter { burstKey(it) != null }.groupBy { burstKey(it)!! }.values.filter { it.size > 1 }
+      bursts.forEach { frames ->
+        val keys = frames.map { it.key }.toHashSet()
+        val touching = similarGroups.filter { g -> g.any { it.key in keys } }
+        similarGroups.removeAll(touching.toSet())
+        val merged = (frames + touching.flatten()).distinctBy { it.key }.sortedBy { it.dateMillis }
+        similarGroups += merged
+        burstGroupKeys += merged.first().key
+      }
+    }
     val similarIds = similarGroups.flatten().map { it.key }.toSet()
 
     // ---- 3a. eyes open or closed in similar shots, to keep the one where nobody blinked
@@ -304,6 +319,23 @@ class StorageScanner(
       }
     }
 
+    // ---- 3a2b. edited copies: an app saved a cropped or filtered version, keeping the original's
+    // capture time (to the second). Different file, same moment, and a different folder, name or shape.
+    val editedOf = HashMap<String, RawMedia>()
+    run {
+      val pool = images.filter { it.key !in duplicateIds && it.key !in similarIds && it.key !in resizedOf && !it.isScreenshot &&
+        !it.isWaSent && !it.isWaStickerOrGif && it.dateMillis > 0 && it.width > 0 }
+      pool.groupBy { it.dateMillis / 1000 }.values.filter { it.size in 2..4 }.forEach { same ->
+        // The original: from the camera, then the earliest written.
+        val original = same.sortedWith(compareByDescending<RawMedia> { it.isCamera && !looksEdited(it) }.thenBy { it.dateModified }).first()
+        same.filter { it !== original }.forEach { e ->
+          val differs = e.folderName() != original.folderName() || looksEdited(e) ||
+            kotlin.math.abs(e.width.toDouble() / e.height - original.width.toDouble() / original.height) > 0.02
+          if (differs) editedOf[e.key] = original
+        }
+      }
+    }
+
     // ---- 3a3. dark videos: three frames sampled; all of them almost black means a pocket recording.
     // The result is cached in the video's brightness column.
     val videoPool = videos.filter { it.isCamera && !it.isScreenRecording && entryFor(it).brightness == null }
@@ -314,6 +346,64 @@ class StorageScanner(
         coroutineContext.ensureActive()
         videoBrightness(m)?.let { updates[m.key] = entryFor(m).copy(brightness = it) }
       }
+    }
+
+    // ---- 3a4. the same video saved twice (re-encoded, so bytes differ: compare frames), and
+    // blank seconds at the start or end of long camera videos that could be trimmed.
+    val videoCopyOf = HashMap<String, RawMedia>()
+    val trims = HashMap<String, Pair<Long, Long>>()
+    run {
+      fun stamp(m: RawMedia) = "${m.size}:${m.dateModified}"
+      var budget = VIDEO_CHECKS_PER_SCAN
+      val byDur = videos.filter { it.durationMs > 3_000 && it.key !in duplicateIds && it.size > 0 }.sortedBy { it.durationMs }
+      val candidates = byDur.filterIndexed { i, m ->
+        (i > 0 && m.durationMs - byDur[i - 1].durationMs <= 1_000) || (i < byDur.lastIndex && byDur[i + 1].durationMs - m.durationMs <= 1_000)
+      }
+      if (candidates.isNotEmpty()) onProgress(ScanProgress("Comparing videos…", 0.945f))
+      val fps = HashMap<String, LongArray>()
+      candidates.forEach { m ->
+        coroutineContext.ensureActive()
+        val info = VideoChecks.get(context, m.key, stamp(m))
+        val fp = info?.fp ?: if (budget-- > 0) VideoChecks.fingerprint(context, m.uri, m.durationMs)?.also {
+          VideoChecks.put(context, m.key, VideoChecks.Info(stamp(m), it, info?.cutStartMs ?: -1, info?.cutEndMs ?: -1))
+        } else null
+        if (fp != null) fps[m.key] = fp
+      }
+      val withFp = candidates.filter { it.key in fps }
+      val used = HashSet<String>()
+      withFp.forEachIndexed { i, a ->
+        if (a.key in used) return@forEachIndexed
+        val group = mutableListOf(a)
+        for (j in i + 1 until withFp.size) {
+          val b = withFp[j]
+          if (b.durationMs - a.durationMs > 1_000) break
+          if (b.key !in used && VideoChecks.sameVideo(fps.getValue(a.key), fps.getValue(b.key))) group += b
+        }
+        if (group.size > 1) {
+          // Keep the camera original, then the sharpest, then the biggest.
+          val keep = group.sortedWith(
+            compareByDescending<RawMedia> { it.isCamera }.thenByDescending { it.width.toLong() * it.height }.thenByDescending { it.size }
+          ).first()
+          group.forEach { used += it.key; if (it !== keep) videoCopyOf[it.key] = keep }
+        }
+      }
+      var trimBudget = TRIM_CHECKS_PER_SCAN
+      val trimPool = videos.filter {
+        it.isCamera && !it.isScreenRecording && it.durationMs >= TRIM_MIN_VIDEO_MS && it.key !in videoCopyOf && it.key !in duplicateIds &&
+          (entryFor(it).brightness ?: 255.0) >= DARK_VIDEO_LUMA
+      }.sortedByDescending { it.dateMillis }
+      if (trimPool.isNotEmpty()) onProgress(ScanProgress("Looking for blank starts and ends in videos…", 0.95f))
+      trimPool.forEach { m ->
+        coroutineContext.ensureActive()
+        val info = VideoChecks.get(context, m.key, stamp(m))
+        var cuts = info?.takeIf { it.cutStartMs >= 0 }?.let { it.cutStartMs to it.cutEndMs }
+        if (cuts == null && trimBudget-- > 0) {
+          cuts = VideoChecks.edges(context, m.uri, m.durationMs) ?: (0L to 0L)
+          VideoChecks.put(context, m.key, VideoChecks.Info(stamp(m), info?.fp, cuts.first, cuts.second))
+        }
+        if (cuts != null && cuts.first + cuts.second >= TRIM_MIN_MS) trims[m.key] = cuts
+      }
+      VideoChecks.save(context, videos.map { it.key }.toSet())
     }
 
     // ---- 3b. WhatsApp junk buckets and image types use ML features cached by sortMedia(), which runs after the scan
@@ -497,8 +587,12 @@ class StorageScanner(
         open.ifEmpty { listOf(withFaces.maxBy { entryFor(it).eyesOpen!! }) }
       } else group
       val best = pool.maxBy { entryFor(it).sharpness ?: 0.0 }
+      val burst = group.first().key in burstGroupKeys
       group.forEach { m ->
-        items += m.toItem(FileCategory.SIMILAR, isOriginal = m === best, groupTag = "Similar set ${gi + 1} · ${group.size} photos")
+        items += m.toItem(
+          FileCategory.SIMILAR, isOriginal = m === best,
+          groupTag = if (burst) "Burst ${gi + 1} · ${group.size} shots" else "Similar set ${gi + 1} · ${group.size} photos"
+        )
       }
     }
     val claimed = duplicateIds + similarIds
@@ -510,6 +604,8 @@ class StorageScanner(
       val lit = entryFor(m).highlightShare ?: 0.0
       val type = if (m.isScreenshot || m.isWhatsApp || m.otherApp != null) null else typeFor(m)
       when {
+        m.isScreenshot && System.currentTimeMillis() - m.dateMillis > ONE_TIME_AGE_MS && oneTimeKind(entryFor(m)) != null ->
+          items += m.toItem(FileCategory.ONE_TIME_SHOT, groupTag = oneTimeKind(entryFor(m))!!)
         m.isScreenshot -> items += m.toItem(FileCategory.SCREENSHOT, groupTag = if (isOld(m)) "Older than 30 days" else "Recent")
         // Messaging apps recompress media, so quality checks would flag them unfairly.
         m.isWhatsApp -> {
@@ -540,6 +636,9 @@ class StorageScanner(
         // A blink in a photo with no better twin (similar sets already keep the open-eyes shot).
         m.isCamera && (entryFor(m).eyesOpen ?: -1.0) in 0.0..EYES_SHUT ->
           items += m.toItem(FileCategory.EYES_CLOSED, groupTag = "Eyes closed")
+        m.key in editedOf -> editedOf.getValue(m.key).let { o ->
+          items += m.toItem(FileCategory.EDITED_COPY, groupTag = "Edited copy · original ${o.name} in ${o.folderName()}")
+        }
         m.key in resizedOf -> resizedOf.getValue(m.key).let { big ->
           items += m.toItem(FileCategory.RESIZED_COPY, groupTag = "Smaller copy · ${big.width}×${big.height} kept in ${big.folderName()}")
         }
@@ -553,6 +652,16 @@ class StorageScanner(
     }
     videos.filter { it.key !in claimed }.forEach { m ->
       when {
+        m.key in videoCopyOf -> videoCopyOf.getValue(m.key).let { k ->
+          items += m.toItem(FileCategory.VIDEO_COPY, groupTag = "Copy · ${k.name} kept in ${k.folderName()}")
+        }
+        m.key in trims -> trims.getValue(m.key).let { (a, b) ->
+          val parts = listOfNotNull(
+            if (a > 0) "first ${a / 1000} s" else null,
+            if (b > 0) "last ${b / 1000} s" else null
+          )
+          items += m.toItem(FileCategory.TRIM_VIDEO, groupTag = "Blank " + parts.joinToString(" and "))
+        }
         m.size >= LARGE_VIDEO_BYTES -> items += m.toItem(FileCategory.LARGE_VIDEO)
         m.isScreenRecording -> items += m.toItem(FileCategory.SCREEN_RECORDING, groupTag = "Screen recording")
         m.isCamera && (entryFor(m).brightness ?: 255.0) < DARK_VIDEO_LUMA ->
@@ -575,6 +684,7 @@ class StorageScanner(
     items += downloads
     items += oldFiles
     items += emptyFolders
+    items += hiddenAppMedia
 
     // ---- compression candidates (Optimize tab): sizeable photos/videos that are not already junk
     val junkIds = items.filter { isSafeSuggestion(it) }.map { it.id }.toSet()
@@ -706,7 +816,8 @@ class StorageScanner(
     return (queryMedia(Kind.IMAGE) + queryMedia(Kind.VIDEO)).filter {
       val wanted = when (it.kind) {
         // Screenshots-folder files, sent copies, stickers, GIFs and StorIQ's own output are already classified.
-        Kind.IMAGE -> it.size > 0 && !it.isScreenshot && !it.isWaSent && !it.isWaStickerOrGif && !it.isStorIQOutput && it.mime != "image/gif"
+        // Screenshots only once they're a week old: their text tells one-time ones (OTPs, payments, deliveries).
+        Kind.IMAGE -> it.size > 0 && (!it.isScreenshot || System.currentTimeMillis() - it.dateMillis > ONE_TIME_AGE_MS) && !it.isWaSent && !it.isWaStickerOrGif && !it.isStorIQOutput && it.mime != "image/gif"
         Kind.VIDEO -> it.isWhatsApp && !it.isWaSent && it.durationMs in 1..WA_SHORT_VIDEO_MS
         Kind.AUDIO -> false
       }
@@ -872,6 +983,41 @@ class StorageScanner(
       sum
     } ?: 0L
   }.getOrDefault(0L)
+
+  /**
+   * Files apps keep under Android/media that the gallery never shows (folders with .nomedia, dot
+   * folders): Telegram downloads, WhatsApp's viewed statuses and trash, Instagram drafts…
+   * Anything the media library indexes is left out (the other checks cover it). 100 KB and up.
+   */
+  @Suppress("DEPRECATION")
+  private fun scanHiddenAppMedia(): List<FileItem> = runCatching {
+    val root = File(Environment.getExternalStorageDirectory(), "Android/media")
+    val apps = root.listFiles()?.filter { it.isDirectory && it.name != context.packageName } ?: return emptyList()
+    val indexed = HashSet<String>()
+    context.contentResolver.query(
+      MediaStore.Files.getContentUri("external"), arrayOf(MediaStore.MediaColumns.DATA),
+      "${MediaStore.MediaColumns.DATA} LIKE ?", arrayOf("%/Android/media/%"), null
+    )?.use { c -> while (c.moveToNext()) c.getString(0)?.let { indexed += it } }
+    val pm = context.packageManager
+    val out = mutableListOf<FileItem>()
+    apps.forEach { dir ->
+      val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(dir.name, 0)).toString() }.getOrDefault(dir.name)
+      dir.walkTopDown().maxDepth(8).filter { it.isFile && it.length() >= HIDDEN_MIN_BYTES && it.absolutePath !in indexed && it.name != ".nomedia" }
+        .forEach { f ->
+          val ext = f.extension.lowercase()
+          val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+          val sub = f.parentFile?.name.orEmpty()
+          out += FileItem(
+            id = "file:${f.absolutePath}", title = f.name, category = FileCategory.HIDDEN_APP_MEDIA,
+            fileSize = Formatters.size(f.length()), fileSizeBytes = f.length(),
+            date = Formatters.date(f.lastModified()), dateMillis = f.lastModified(),
+            groupTag = "$label · $sub", filePath = f.absolutePath, uri = Uri.fromFile(f), mimeType = mime,
+            source = FileSource.FILE_SYSTEM, storage = "Phone", folder = sub
+          )
+        }
+    }
+    out.sortedByDescending { it.fileSizeBytes }
+  }.onFailure { Log.w(TAG, "Hidden app media scan failed", it) }.getOrDefault(emptyList())
 
   @Suppress("DEPRECATION")
   private fun scanDownloads(): List<FileItem> {
@@ -1044,6 +1190,30 @@ class StorageScanner(
     return out.sortedByDescending { it.fileSizeBytes }
   }
 
+  /** Frames of one camera burst share this key; null when the file isn't part of a burst. */
+  private fun burstKey(m: RawMedia): String? {
+    val n = m.name.substringBeforeLast('.')
+    BURST_NAME.find(n)?.let { return m.path + "|" + n.substring(0, it.range.first).lowercase() }
+    // A "Burst" folder holds many bursts: frames of one burst are taken within the same few seconds.
+    if (m.path.contains("burst", ignoreCase = true)) return m.path.lowercase() + "|" + m.dateMillis / 10_000
+    return null
+  }
+
+  /** Names editing apps give their saves ("…_edited", "…-01", Snapseed, PicsArt, Lightroom…). */
+  private fun looksEdited(m: RawMedia): Boolean =
+    EDIT_HINTS.any { m.name.contains(it, ignoreCase = true) || m.path.contains(it, ignoreCase = true) }
+
+  /** What a one-time screenshot shows, from the words read in it; null for anything else. */
+  private fun oneTimeKind(e: AnalysisCacheEntity): String? {
+    val c = PhotoTopics.parseClues(e.textClues)
+    return when {
+      PhotoTopics.Clue.OTP in c -> "OTP or verification code"
+      PhotoTopics.Clue.DELIVERY in c -> "Order or delivery update"
+      PhotoTopics.Clue.PAYMENT in c || PhotoTopics.Clue.QR_UPI in c -> "Payment or bank message"
+      else -> null
+    }
+  }
+
   private fun RawMedia.folderName(): String =
     path.trimEnd('/').substringBeforeLast('/', "").substringAfterLast('/').ifEmpty { "another folder" }
 
@@ -1190,6 +1360,12 @@ class StorageScanner(
     private const val DARK_VIDEO_LUMA = 16.0
     /** Videos sampled for darkness per scan (cached). */
     private const val VIDEO_CHECKS_PER_SCAN = 150
+    /** Videos checked for blank edges per scan (10 frames each; cached). */
+    private const val TRIM_CHECKS_PER_SCAN = 60
+    private const val HIDDEN_MIN_BYTES = 100L * 1024
+    private const val TRIM_MIN_VIDEO_MS = 20_000L
+    /** Worth trimming: at least this much blank in all. */
+    private const val TRIM_MIN_MS = 5_000L
     /** A finger patch covering at least this share of the picture. */
     private const val FINGER_SHARE = 0.08
     /** Brightness spread (3rd-97th percentile) below this is hazy. */
@@ -1200,6 +1376,9 @@ class StorageScanner(
     private const val NIGHT_LIGHTS_SHARE = 0.015
     const val OLD_MS = 30L * 24 * 60 * 60 * 1000
     const val DUPLICATE_DOWNLOAD = "Duplicate download"
+    private const val ONE_TIME_AGE_MS = 7L * 24 * 60 * 60 * 1000
+    private val BURST_NAME = Regex("""[_-]?BURST\d*""", RegexOption.IGNORE_CASE)
+    private val EDIT_HINTS = listOf("edited", "_edit", "-edit", "snapseed", "picsart", "lightroom", "vsco", "photo editor", "photoeditor", "collage", "retouch")
     private val SCREEN_LABELS = setOf("monitor", "television", "computer", "display device", "screen", "laptop", "screenshot", "web page")
     private val SURFACE_LABELS = setOf("floor", "flooring", "tile", "ceiling", "carpet", "wall", "concrete", "hardwood", "laminate flooring", "asphalt")
     private val PLAIN_LABELS = setOf("pattern", "wood", "rectangle", "line", "material property", "font", "darkness", "shadow", "symmetry")
@@ -1344,7 +1523,8 @@ class StorageScanner(
       FileCategory.DOCUMENT_PHOTO, FileCategory.MEME_TEXT, FileCategory.PRODUCT_PHOTO, FileCategory.AUDIO,
       FileCategory.LARGE_OLD_FILE, FileCategory.EMPTY_FOLDER, FileCategory.FINGER_PHOTO, FileCategory.HAZY_PHOTO,
       FileCategory.EYES_CLOSED, FileCategory.SCREEN_PHOTO, FileCategory.FLOOR_SHOT, FileCategory.RESIZED_COPY,
-      FileCategory.DARK_VIDEO -> false
+      FileCategory.DARK_VIDEO, FileCategory.ONE_TIME_SHOT, FileCategory.EDITED_COPY,
+      FileCategory.VIDEO_COPY, FileCategory.TRIM_VIDEO, FileCategory.HIDDEN_APP_MEDIA -> false
     }
   }
 }

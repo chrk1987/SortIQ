@@ -370,6 +370,7 @@ object AudioHub {
     prefs = context.getSharedPreferences("storiq_audio_resume", Context.MODE_PRIVATE)
     optionPrefs = context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE)
     _playOnConnect.value = optionPrefs?.getBoolean("play_on_connect", false) == true
+    _finishSong.value = optionPrefs?.getBoolean("sleep_finish_song", false) == true
     SmartQueue.init(context)
     _lyricsScript.value = optionPrefs?.getInt("lyrics_script", 0) ?: 0
     _lyricsOnLock.value = optionPrefs?.getBoolean("lyrics_on_lock", true) != false
@@ -378,6 +379,7 @@ object AudioHub {
     HandsFree.init(context)
     ScreenCare.init(context)
     SoundLab.init(context)
+    if (SoundLab.auto.value) { SmartQueue.want(context); tuneSound(context, p.currentMediaItem) }
     Ambience.init(context)
     p.playbackParameters = androidx.media3.common.PlaybackParameters(p.playbackParameters.speed, SoundLab.loadKey(p.currentMediaItem?.mediaId))
     if (HandsFree.announce.value) Announcer.warmUp(context)
@@ -442,6 +444,7 @@ object AudioHub {
         fadingIn = natural && _fadeSec.value > 0 && !handing && !straightOn
         straightOn = false
         Gapless.check(context, mediaItem?.mediaId, mediaItem?.localConfiguration?.uri)
+        tuneSound(context, mediaItem)
         if (handing) applyVolume(0f)
         else if (_fadeSec.value > 0) applyVolume(if (fadingIn) 0f else 1f)
         if (!natural) lastJumpAt = SystemClock.elapsedRealtime()
@@ -838,6 +841,27 @@ object AudioHub {
   val memory: StateFlow<String?> = _memory.asStateFlow()
   private val clearMemory = Runnable { _memory.value = null }
 
+  /** Automatic sound: this song's bass and voice lift from its measured feel (measured now if new). */
+  internal fun tuneSound(context: Context, item: MediaItem?) {
+    if (!SoundLab.auto.value) return
+    val id = item?.mediaId ?: return SoundLab.tuneFor(null)
+    val known = SmartQueue.feelOf(id)
+    SoundLab.tuneFor(known)
+    if (known != null) return
+    val uri = item.localConfiguration?.uri ?: return
+    val app = context.applicationContext
+    Thread({
+      val f = SmartQueue.feelNow(app, id, uri, item.mediaMetadata.durationMs ?: 0L)
+      main.post { if (player?.currentMediaItem?.mediaId == id) SoundLab.tuneFor(f) }
+    }, "StorIQ-tune").apply { isDaemon = true; start() }
+  }
+
+  /** Turns automatic sound on or off and tunes the song playing now. */
+  fun setAutoSound(context: Context, on: Boolean) {
+    SoundLab.setAuto(on)
+    if (on) { SmartQueue.want(context); tuneSound(context, player?.currentMediaItem) } else SoundLab.tuneFor(null)
+  }
+
   /** Play the paused song when wired or Bluetooth headphones (or a car / speaker) connect. Off by default. */
   private val _playOnConnect = MutableStateFlow(false)
   val playOnConnect: StateFlow<Boolean> = _playOnConnect.asStateFlow()
@@ -845,6 +869,15 @@ object AudioHub {
   fun setPlayOnConnect(context: Context, on: Boolean) {
     _playOnConnect.value = on
     context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE).edit().putBoolean("play_on_connect", on).apply()
+  }
+
+  /** When the sleep timer runs out mid-song, let the song finish instead of fading it out. */
+  private val _finishSong = MutableStateFlow(false)
+  val finishSong: StateFlow<Boolean> = _finishSong.asStateFlow()
+
+  fun setFinishSong(context: Context, on: Boolean) {
+    _finishSong.value = on
+    context.getSharedPreferences(OPTIONS, Context.MODE_PRIVATE).edit().putBoolean("sleep_finish_song", on).apply()
   }
 
   private val resumeOnConnect = Runnable {
@@ -984,6 +1017,13 @@ object AudioHub {
   }
 
   private val sleepRunnable = Runnable {
+    val p = player
+    // Finish the song first (up to 10 minutes more), then stop as "end of song" does.
+    if (p != null && _finishSong.value && p.isPlaying && p.duration > 0 && p.duration - p.currentPosition in 1..FINISH_MAX_MS) {
+      p.pauseAtEndOfMediaItems = true
+      _sleepAt.value = -1L
+      return@Runnable
+    }
     player?.pause()
     _sleepAt.value = 0L
     restoreAfterSleep()
@@ -992,12 +1032,14 @@ object AudioHub {
   /** The sleep timer lowers the volume over its last minute (or the song's last seconds). */
   private const val SLEEP_FADE_MS = 60_000L
   private const val SLEEP_END_FADE_MS = 12_000L
+  private const val FINISH_MAX_MS = 10 * 60_000L
   private var sleepFading = false
 
   /** 1 normally; falls towards 0 as the sleep timer runs out. */
   private fun sleepLevel(p: ExoPlayer): Float {
     val at = _sleepAt.value
     val (left, window) = when {
+      at > 0 && _finishSong.value -> return 1f
       at > 0 -> (at - System.currentTimeMillis()) to SLEEP_FADE_MS
       at == -1L && p.duration > 0 && !p.isCurrentMediaItemLive -> (p.duration - p.currentPosition) to SLEEP_END_FADE_MS
       else -> return 1f

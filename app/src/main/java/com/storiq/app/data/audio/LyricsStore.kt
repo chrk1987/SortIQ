@@ -30,6 +30,7 @@ object LyricsStore {
     file(context, songId).takeIf { it.exists() }?.runCatching { readText() }?.getOrNull()?.takeIf { it.isNotBlank() }
 
   fun save(context: Context, songId: String, text: String) {
+    LyricSearch.forget(songId)
     runCatching { file(context, songId).writeText(text) }.onFailure { Log.w(TAG, "Save failed", it) }
   }
 

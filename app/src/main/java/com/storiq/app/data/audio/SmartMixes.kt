@@ -49,9 +49,40 @@ object SmartMixes {
     val forgotten = favourites.mapNotNull { byId[it] }.filter { (plays[it.id]?.lastMillis ?: 0L) < now - 14 * DAY }.shuffled(seed)
     if (forgotten.size >= 3) out += Mix("Forgotten favourites", "Favourites you haven't played for two weeks", forgotten.take(50))
 
+    // Moods, from each song's measured tempo, energy and brightness (measured in the background, once).
+    SmartQueue.wantIfReady()
+    out += moods(music, SmartQueue.allFeels(), seed)
+
     // Not played for a month, or never.
     val idle = music.filter { (plays[it.id]?.lastMillis ?: 0L) < now - 30 * DAY }.shuffled(seed)
     if (idle.size >= 5) out += Mix("Not played in a while", "Songs you haven't played for a month or more", idle.take(50))
+    return out
+  }
+
+  /** Fewer measured songs than this: no mood mixes yet. */
+  private const val MOOD_MIN_MEASURED = 24
+  private const val MOOD_MIN_SONGS = 8
+
+  /** Calm, Upbeat and Workout mixes. Energy is compared within your own library, since recordings differ in loudness. */
+  internal fun moods(music: List<FileItem>, feels: Map<String, SmartQueue.Feel>, seed: java.util.Random): List<Mix> {
+    val measured = music.mapNotNull { s -> feels[s.id]?.let { s to it } }
+    if (measured.size < MOOD_MIN_MEASURED) return emptyList()
+    val energies = measured.map { it.second.energy }.sorted()
+    fun rank(e: Float) = energies.binarySearch(e).let { if (it < 0) -it - 1 else it }.toFloat() / energies.size
+    val calm = measured.filter { (_, f) -> rank(f.energy) < 0.45f && (f.bpm < 100f || f.bright < 0.3f) }
+    val workout = measured.filter { (_, f) -> rank(f.energy) >= 0.6f && f.bpm >= 118f }
+    val workoutIds = workout.map { it.first.id }.toHashSet()
+    val upbeat = measured.filter { (s, f) -> s.id !in workoutIds && rank(f.energy) >= 0.4f && f.bpm in 98f..140f }
+    val out = ArrayList<Mix>()
+    fun add(name: String, note: String, list: List<Pair<FileItem, SmartQueue.Feel>>, sortFast: Boolean) {
+      if (list.size < MOOD_MIN_SONGS) return
+      // A gentle shape: shuffled, then sorted so the tempo builds (or settles) along the mix.
+      val picked = list.shuffled(seed).take(50).sortedBy { if (sortFast) it.second.bpm else -it.second.bpm }
+      out += Mix(name, note, picked.map { it.first })
+    }
+    add("Calm", "Slow, soft songs from your library", calm, sortFast = false)
+    add("Upbeat", "Lively songs at a happy pace", upbeat, sortFast = true)
+    add("Workout", "Your fastest, loudest songs", workout, sortFast = true)
     return out
   }
 }

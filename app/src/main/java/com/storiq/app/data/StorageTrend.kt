@@ -36,6 +36,38 @@ object StorageTrend {
     }.sortedBy { it.day }.toList()
   }
 
+  /**
+   * Days until the phone is full at the pace of the last 30 days (a straight line through the daily
+   * readings), or null when space isn't filling up, there are too few days yet, or it's over 6 months away.
+   */
+  fun daysUntilFull(context: Context): Int? = forecast(history(context))
+
+  internal fun forecast(points: List<Point>): Int? {
+    val last = points.lastOrNull() ?: return null
+    val recent = points.filter { it.day > last.day - 30 }
+    if (recent.size < 7 || last.day - recent.first().day < 7) return null
+    val n = recent.size.toDouble()
+    val mx = recent.sumOf { it.day.toDouble() } / n
+    val my = recent.sumOf { it.usedBytes.toDouble() } / n
+    val sxx = recent.sumOf { (it.day - mx) * (it.day - mx) }
+    if (sxx <= 0) return null
+    val perDay = recent.sumOf { (it.day - mx) * (it.usedBytes - my) } / sxx
+    if (perDay < MIN_FILL_PER_DAY) return null
+    val free = (last.totalBytes - last.usedBytes).coerceAtLeast(0)
+    val days = (free / perDay).toInt()
+    return days.takeIf { it <= 180 }
+  }
+
+  /** "5 days", "3 weeks", "2 months". */
+  fun describeDays(days: Int): String = when {
+    days < 14 -> "$days ${if (days == 1) "day" else "days"}"
+    days < 60 -> "${(days + 3) / 7} weeks"
+    else -> "${(days + 15) / 30} months"
+  }
+
+  /** Under 20 MB a day is noise (app updates, caches), not a trend. */
+  private const val MIN_FILL_PER_DAY = 20.0 * 1024 * 1024
+
   /** Midnight (local) of [day] in millis, for dates on the chart. */
   fun dayMillis(day: Long): Long = day * DAY_MS - java.util.TimeZone.getDefault().getOffset(day * DAY_MS)
 }

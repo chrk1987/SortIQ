@@ -68,6 +68,35 @@ object SoundLab {
   val night: StateFlow<Boolean> = _night.asStateFlow()
   private val _smallBass = MutableStateFlow(false)
   val smallBass: StateFlow<Boolean> = _smallBass.asStateFlow()
+  private val _auto = MutableStateFlow(false)
+  /** Automatic sound per song: more bass for fast, loud songs; a clearer voice for slow, quiet ones. */
+  val auto: StateFlow<Boolean> = _auto.asStateFlow()
+  private val _autoNote = MutableStateFlow<String?>(null)
+  /** What automatic sound is doing for the song playing now. */
+  val autoNote: StateFlow<String?> = _autoNote.asStateFlow()
+  @Volatile var autoBassDb = 0f
+  @Volatile var autoVoiceDb = 0f
+
+  /** Picks the bass and voice lift for a song from how it feels; null (not measured yet) means none. */
+  fun tuneFor(feel: SmartQueue.Feel?) {
+    val (bass, voice, note) = autoFor(feel)
+    autoBassDb = bass; autoVoiceDb = voice
+    _autoNote.value = note
+  }
+
+  internal fun autoFor(feel: SmartQueue.Feel?): Triple<Float, Float, String?> {
+    if (feel == null) return Triple(0f, 0f, null)
+    val fast = feel.bpm >= 115f && feel.energy > -17f
+    val slow = feel.bpm < 95f || feel.energy < -21f
+    var (bass, voice, note) = when {
+      fast -> Triple(4f, 0.5f, "More bass for a fast song")
+      slow -> Triple(0.5f, 3f, "Clearer voice for a slow song")
+      else -> Triple(2f, 1.5f, "A little more bass and voice")
+    }
+    // Already bright recordings don't need more presence.
+    if (feel.bright > 0.6f) voice = maxOf(0f, voice - 1.5f)
+    return Triple(bass, voice, note)
+  }
 
   /** What the processor found in the song playing: an old recording, a mono one. */
   private val _oldSong = MutableStateFlow(false)
@@ -104,6 +133,7 @@ object SoundLab {
     _fullness.value = p.getBoolean("fullness", false)
     _night.value = p.getBoolean("night", false)
     _smallBass.value = p.getBoolean("small_bass", false)
+    _auto.value = p.getBoolean("auto", false)
   }
 
   private fun save(key: String, on: Boolean) { prefs?.edit()?.putBoolean(key, on)?.apply() }
@@ -121,6 +151,7 @@ object SoundLab {
   fun setFullness(on: Boolean) { _fullness.value = on; save("fullness", on) }
   fun setNight(on: Boolean) { _night.value = on; save("night", on) }
   fun setSmallBass(on: Boolean) { _smallBass.value = on; save("small_bass", on) }
+  fun setAuto(on: Boolean) { _auto.value = on; save("auto", on) }
 
   // ------------------------------------------------------------ hearing test → curve
 
@@ -179,7 +210,7 @@ object SoundLab {
   /** Anything for the processor to do on two-channel sound. */
   internal fun anyOn(): Boolean =
     (_earsOn.value && _ears.value != null) || _balance.value != 0f || _restore.value || _widen.value ||
-      _room.value != Room.OFF || _eightD.value || _crossfeed.value || _fullness.value || _night.value || _smallBass.value
+      _room.value != Room.OFF || _eightD.value || _crossfeed.value || _fullness.value || _night.value || _smallBass.value || _auto.value
 }
 
 /** RBJ cookbook filters with their own state (one per channel). */
@@ -311,6 +342,10 @@ class SoundLabProcessor : BaseAudioProcessor() {
   private val bassLp1 = Filter(); private val bassLp2 = Filter()
   private val bassHp = Filter(); private val bassBpHp = Filter(); private val bassBpLp = Filter()
 
+  private val autoBassL = Filter(); private val autoBassR = Filter()
+  private val autoVoiceL = Filter(); private val autoVoiceR = Filter()
+  private var autoApplied = Float.NaN to Float.NaN
+
   private var nightEnv = 0f
   private var nightGain = 1f
   private val LN10 = ln(10f)
@@ -343,14 +378,14 @@ class SoundLabProcessor : BaseAudioProcessor() {
     bassHp.highPass(40.0, f); bassBpHp.highPass(140.0, f); bassBpLp.lowPass(500.0, f)
     cfL.lowPass(700.0, f); cfR.lowPass(700.0, f)
     revL = Reverb(fs, 0); revR = Reverb(fs, 23)
-    roomApplied = null; earApplied = null; fullApplied = -1f
+    roomApplied = null; earApplied = null; fullApplied = -1f; autoApplied = Float.NaN to Float.NaN
     // One channel in: two out, so a mono song can be spread.
     return AudioFormat(inputAudioFormat.sampleRate, 2, inputAudioFormat.encoding)
   }
 
   override fun onFlush() {
     listOf(presL, presR, airL, airR, hissL, hissR, detHi, detAll, widenHp, fullLowL, fullLowR, fullHighL, fullHighR,
-      bassLp1, bassLp2, bassHp, bassBpHp, bassBpLp, cfL, cfR).forEach { it.reset() }
+      bassLp1, bassLp2, bassHp, bassBpHp, bassBpLp, cfL, cfR, autoBassL, autoBassR, autoVoiceL, autoVoiceR).forEach { it.reset() }
     earL.forEach { it.reset() }; earR.forEach { it.reset() }
     widenDelay.fill(0f); preDelay.fill(0f)
     revL?.reset(); revR?.reset()
@@ -435,6 +470,13 @@ class SoundLabProcessor : BaseAudioProcessor() {
     val nightRel = exp(-1.0 / (0.25 * fs)).toFloat()
     val envCoef = exp(-1.0 / (0.05 * fs)).toFloat()
     val widenOn = L.widen.value; val restoreOn = L.restore.value; val bassOn = L.smallBass.value
+    val autoOn = L.auto.value && (L.autoBassDb != 0f || L.autoVoiceDb != 0f)
+    if (autoOn && autoApplied != L.autoBassDb to L.autoVoiceDb) {
+      autoApplied = L.autoBassDb to L.autoVoiceDb
+      val f = fs.toDouble()
+      autoBassL.shelf(true, 110.0, f, L.autoBassDb.toDouble()); autoBassR.shelf(true, 110.0, f, L.autoBassDb.toDouble())
+      autoVoiceL.peak(2500.0, f, L.autoVoiceDb.toDouble(), 0.9); autoVoiceR.peak(2500.0, f, L.autoVoiceDb.toDouble(), 0.9)
+    }
     val nightOn = L.night.value; val crossOn = L.crossfeed.value && !speaker; val roomOn = room != SoundLab.Room.OFF; val eightOn = L.eightD.value
 
     for (n in 0 until frames) {
@@ -487,6 +529,13 @@ class SoundLabProcessor : BaseAudioProcessor() {
         val h = bassBpLp.process(bassBpHp.process(bassHp.process(abs(low) * 2f + tanh(low * 3f) * 0.3f)))
         l += h * 0.9f * bMix; r += h * 0.9f * bMix
       }
+
+      // 5b. Automatic sound for this song (a little headroom first, so the lift never clips).
+      val aMix = ramp(8, autoOn)
+      if (aMix > 0f) {
+        val al = autoVoiceL.process(autoBassL.process(l * 0.84f)); val ar = autoVoiceR.process(autoBassR.process(r * 0.84f))
+        l += (al - l) * aMix; r += (ar - r) * aMix
+      } else { autoVoiceL.process(autoBassL.process(l)); autoVoiceR.process(autoBassR.process(r)) }
 
       // 6. Night mode.
       val nMix = ramp(4, nightOn)

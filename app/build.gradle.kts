@@ -96,6 +96,7 @@ dependencies {
   implementation(platform(libs.firebase.bom))
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.biometric)
+  implementation(libs.androidx.heifwriter)
   implementation(libs.media3.transformer)
   implementation(libs.media3.effect)
   implementation(libs.media3.common)

@@ -41,13 +41,17 @@ fun VideosScreen(
   estimateSaving: (FileItem) -> Long = { 0L },
   /** Opens Optimize with these videos selected. */
   onCompress: (Set<String>) -> Unit = {},
+  /** Saves trimmed copies of these videos (blank start/end cut off). */
+  onTrim: (List<FileItem>) -> Unit = {},
   onNavigateToCleanup: () -> Unit
 ) {
   val tabs = listOf(
     "Large" to FileCategory.LARGE_VIDEO,
     "Short clips" to FileCategory.SHORT_VIDEO,
     "Screen recordings" to FileCategory.SCREEN_RECORDING,
-    "Dark" to FileCategory.DARK_VIDEO
+    "Dark" to FileCategory.DARK_VIDEO,
+    "Copies" to FileCategory.VIDEO_COPY,
+    "Trim" to FileCategory.TRIM_VIDEO
   )
   var tab by remember(initialCategory) { mutableIntStateOf(tabs.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0)) }
   val activeCategory = tabs[tab].second
@@ -122,6 +126,8 @@ fun VideosScreen(
                   activeCategory == FileCategory.SHORT_VIDEO -> "${videoFiles.size} clips of 3 seconds or less (${Formatters.size(totalBytes)}) are usually accidental recordings."
                   activeCategory == FileCategory.SCREEN_RECORDING -> "${videoFiles.size} screen recordings use ${Formatters.size(totalBytes)}. Most are only needed once."
                   activeCategory == FileCategory.DARK_VIDEO -> "${videoFiles.size} videos (${Formatters.size(totalBytes)}) are almost black all through, likely recorded in a pocket or bag."
+                  activeCategory == FileCategory.VIDEO_COPY -> "${videoFiles.size} videos (${Formatters.size(totalBytes)}) are second copies of a video you also have, often WhatsApp's smaller copy."
+                  activeCategory == FileCategory.TRIM_VIDEO -> "${videoFiles.size} long videos start or end with blank seconds (dark or covered lens). Trim saves a copy without them."
                   else -> "${videoFiles.size} videos over 100 MB use ${Formatters.size(totalBytes)}. Tap to play before deleting, or compress them in Optimize."
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -163,6 +169,8 @@ fun VideosScreen(
                   FileCategory.SHORT_VIDEO -> "3 seconds or less: usually recorded by accident"
                   FileCategory.SCREEN_RECORDING -> "Most are only needed once"
                   FileCategory.DARK_VIDEO -> "Almost black all through: play one to be sure"
+                  FileCategory.VIDEO_COPY -> "Another copy of each is kept (the camera's, or the sharpest)"
+                  FileCategory.TRIM_VIDEO -> "Select, then Trim to save copies without the blank parts"
                   else -> "Over 100 MB each"
                 },
                 extra = { SourceDropdown(inTab, originFilter) { originFilter = it } }
@@ -216,6 +224,11 @@ fun VideosScreen(
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onTertiaryContainer
           )
+          if (activeCategory == FileCategory.TRIM_VIDEO) OutlinedButton(
+            onClick = { onTrim(files.filter { it.isSelected && it.category == FileCategory.TRIM_VIDEO }) },
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+          ) { Text("Trim", fontSize = 11.sp) }
           Button(
             onClick = onNavigateToCleanup,
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),

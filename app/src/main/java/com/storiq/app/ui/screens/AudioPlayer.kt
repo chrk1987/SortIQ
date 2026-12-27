@@ -816,6 +816,13 @@ private fun PlayerTools(
           SleepOption.entries.forEach { o ->
             DropdownMenuItem(text = { Text(o.label, fontSize = 13.sp) }, onClick = { AudioHub.setSleepTimer(o.minutes); sleepMenu = false })
           }
+          val finish by AudioHub.finishSong.collectAsStateWithLifecycle()
+          DropdownMenuItem(
+            text = { Text("Finish the song first", fontSize = 13.sp) },
+            leadingIcon = { if (finish) Icon(Icons.Default.Check, null, Modifier.size(18.dp)) else Spacer(Modifier.size(18.dp)) },
+            onClick = { AudioHub.setFinishSong(context, !finish) },
+            modifier = Modifier.height(40.dp)
+          )
         }
       }
       ToolIcon(

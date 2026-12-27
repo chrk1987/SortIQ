@@ -202,6 +202,7 @@ fun LazyListScope.audioLibraryItems(
   }
 
   item(key = "lib_search") { SearchField(lib.query, { lib.query = it }, "Search songs, artists, albums, folders") }
+  if (lib.query.trim().length >= 4) item(key = "lib_lyric_hits") { LyricMatches(lib.query, allAudio, onPlayAudio) }
 
   val open = lib.open
   val browsingGroups = content.groups != null
@@ -375,6 +376,15 @@ internal fun OpenGroupHeader(lib: AudioLibraryState, songs: List<FileItem>, onPl
   val name = lib.open ?: return
   var menu by remember { mutableStateOf(false) }
   var renaming by remember { mutableStateOf(false) }
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
+    if (uri == null) return@rememberLauncherForActivityResult
+    scope.launch {
+      val n = withContext(Dispatchers.IO) { runCatching { com.storiq.app.data.audio.PlaylistFiles.export(context, uri, songs) }.getOrDefault(-1) }
+      Toast.makeText(context, if (n < 0) "Couldn't save the playlist" else "Saved $n songs. Other music apps can open this file.", Toast.LENGTH_LONG).show()
+    }
+  }
   Column {
     Row(verticalAlignment = Alignment.CenterVertically) {
       IconButton(onClick = { lib.open = null }, modifier = Modifier.size(36.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
@@ -387,6 +397,10 @@ internal fun OpenGroupHeader(lib: AudioLibraryState, songs: List<FileItem>, onPl
           IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "Playlist options") }
           DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text("Rename", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { menu = false; renaming = true })
+            DropdownMenuItem(
+              text = { Text("Save as .m3u file", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.SaveAlt, null) },
+              onClick = { menu = false; exporter.launch("$name.m3u") }
+            )
             DropdownMenuItem(
               text = { Text("Delete playlist", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Delete, null) },
               onClick = { menu = false; MusicLibrary.deletePlaylist(name); lib.open = null }
@@ -546,10 +560,48 @@ internal fun ArtistPhotosCard() {
 @Composable
 internal fun NewPlaylistRow() {
   var creating by remember { mutableStateOf(false) }
-  OutlinedButton(onClick = { creating = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
-    Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("New playlist", fontSize = 12.sp)
+  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    OutlinedButton(onClick = { creating = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
+      Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("New playlist", fontSize = 12.sp)
+    }
+    ImportPlaylistButton()
   }
   if (creating) NameDialog(title = "New playlist", initial = "", onDismiss = { creating = false }) { MusicLibrary.createPlaylist(it) }
+}
+
+/** Imports a playlist from an .m3u file made by another music app (songs matched by file name, then title). */
+@Composable
+internal fun ImportPlaylistButton() {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    if (uri == null) return@rememberLauncherForActivityResult
+    scope.launch {
+      val (ids, missing) = withContext(Dispatchers.IO) {
+        runCatching {
+          com.storiq.app.data.audio.PlaylistFiles.import(context, uri, com.storiq.app.data.audio.BrowseTree(context).songs())
+        }.getOrDefault(emptyList<String>() to 0)
+      }
+      val base = (runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+      }.getOrNull() ?: "Imported")
+        .substringBeforeLast('.').ifBlank { "Imported" }
+      val name = generateSequence(base) { prev -> "$base ${(prev.substringAfterLast(' ').toIntOrNull() ?: 1) + 1}" }
+        .first { it !in MusicLibrary.playlists.value }
+      val msg = if (ids.isEmpty()) "No songs from that playlist are on this phone"
+      else {
+        MusicLibrary.createPlaylist(name, ids)
+        "Playlist \"$name\": ${ids.size} songs" + if (missing > 0) " · $missing not on this phone" else ""
+      }
+      Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+    }
+  }
+  OutlinedButton(
+    onClick = { picker.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl", "text/plain", "application/octet-stream")) },
+    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)
+  ) {
+    Icon(Icons.Default.FileOpen, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Import .m3u", fontSize = 12.sp)
+  }
 }
 
 @Composable
@@ -993,6 +1045,33 @@ internal fun NameCleanupCard(messy: List<FileItem>, onRenamed: (Map<String, Stri
         }
         Spacer(Modifier.weight(1f))
         if (messy.size > 3) TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "Show less" else "See all ${messy.size}", fontSize = 12.sp) }
+      }
+    }
+  }
+}
+
+/** Songs whose saved lyrics contain the words being searched (also typed in English letters). */
+@Composable
+internal fun LyricMatches(query: String, songs: List<FileItem>, onPlayAudio: (List<FileItem>, Int) -> Unit) {
+  val context = LocalContext.current
+  val hits by produceState<List<com.storiq.app.data.audio.LyricSearch.Hit>>(emptyList(), query, songs) {
+    kotlinx.coroutines.delay(350) // typing: wait for a pause
+    value = withContext(Dispatchers.IO) { com.storiq.app.data.audio.LyricSearch.search(context, query, songs) }
+  }
+  if (hits.isEmpty()) return
+  Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+    Text("In the lyrics", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+    hits.forEach { h ->
+      Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onPlayAudio(listOf(h.song), 0) }.padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Icon(Icons.Default.Lyrics, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+          Text(h.song.songTitle, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text("“${h.line}”", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
       }
     }
   }

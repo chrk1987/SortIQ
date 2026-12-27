@@ -90,12 +90,13 @@ class MediaOptimizer(private val context: Context) {
         val bitmap = scaleAndRotate(decoded, level.maxImageEdge, exif?.rotationDegrees() ?: 0)
 
         val tmp = File(context.cacheDir, "opt_${System.nanoTime()}.${format.ext}")
-        tmp.outputStream().use { out ->
+        if (format == OutputImageFormat.HEIC) writeHeic(bitmap, tmp, level.imageQuality)
+        else tmp.outputStream().use { out ->
           val compressFormat = when (format) {
-            OutputImageFormat.JPEG -> Bitmap.CompressFormat.JPEG
             OutputImageFormat.WEBP ->
               if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY
               else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+            else -> Bitmap.CompressFormat.JPEG
           }
           bitmap.compress(compressFormat, level.imageQuality, out)
         }
@@ -113,6 +114,21 @@ class MediaOptimizer(private val context: Context) {
         OptimizeResult(item, size, out)
       }.onFailure { Log.w(TAG, "Photo compression failed: ${item.title}", it) }.getOrNull()
     }
+
+  /** HEIC through the phone's HEVC encoder (Android 9+). The date is kept in the media library; EXIF isn't copied. */
+  private fun writeHeic(bitmap: Bitmap, target: File, quality: Int) {
+    check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) { "HEIC needs Android 9" }
+    val w = androidx.heifwriter.HeifWriter.Builder(target.absolutePath, bitmap.width, bitmap.height, androidx.heifwriter.HeifWriter.INPUT_MODE_BITMAP)
+      .setQuality(quality.coerceIn(0, 100))
+      .build()
+    try {
+      w.start()
+      w.addBitmap(bitmap)
+      w.stop(30_000)
+    } finally {
+      w.close()
+    }
+  }
 
   private fun scaleAndRotate(src: Bitmap, maxEdge: Int, rotation: Int): Bitmap {
     val edge = maxOf(src.width, src.height)
@@ -233,6 +249,51 @@ class MediaOptimizer(private val context: Context) {
     }
   }
 
+  /**
+   * A copy of [item] with only [startMs]..[endMs] kept, saved to Movies/StorIQ (the original stays).
+   * Cut at the nearest key frames where possible, so most of the video isn't re-encoded.
+   */
+  @androidx.annotation.OptIn(UnstableApi::class)
+  suspend fun trimVideo(item: FileItem, startMs: Long, endMs: Long): OptimizeResult? {
+    val src = item.uri ?: return null
+    if (endMs - startMs < 1_000) return null
+    val tmp = File(context.cacheDir, "trim_${System.nanoTime()}.mp4")
+    val main = Handler(Looper.getMainLooper())
+    val exported = runCatching {
+      withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { cont ->
+          val media = MediaItem.Builder().setUri(src)
+            .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs).setEndPositionMs(endMs).build())
+            .build()
+          val transformer = Transformer.Builder(context)
+            .experimentalSetTrimOptimizationEnabled(true)
+            .addListener(object : Transformer.Listener {
+              override fun onCompleted(composition: Composition, exportResult: ExportResult) { if (cont.isActive) cont.resume(Unit) }
+              override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                if (cont.isActive) cont.resumeWithException(exportException)
+              }
+            })
+            .build()
+          transformer.start(EditedMediaItem.Builder(media).build(), tmp.absolutePath)
+          cont.invokeOnCancellation { main.post { transformer.cancel() }; tmp.delete() }
+        }
+      }
+    }
+    if (exported.isFailure) {
+      Log.w(TAG, "Trim failed: ${item.title}", exported.exceptionOrNull())
+      tmp.delete()
+      if (exported.exceptionOrNull() is kotlinx.coroutines.CancellationException) throw exported.exceptionOrNull()!!
+      return null
+    }
+    return withContext(Dispatchers.IO) {
+      if (tmp.length() == 0L) { tmp.delete(); return@withContext null }
+      val out = saveToMediaStore(tmp, item.title.substringBeforeLast('.') + "_trimmed.mp4", "video/mp4", isVideo = true, dateTaken = item.dateMillis)
+      val size = tmp.length()
+      tmp.delete()
+      OptimizeResult(item, size, out)
+    }
+  }
+
   // ---------------------------------------------------------------- output
 
   @Suppress("DEPRECATION")
@@ -261,10 +322,19 @@ class MediaOptimizer(private val context: Context) {
     return Uri.fromFile(dest)
   }
 
-  private companion object {
-    const val TAG = "MediaOptimizer"
-    const val AUDIO_BITRATE = 128_000
+  companion object {
+    /** HEIC needs Android 9 and an HEVC encoder (almost every phone since 2018 has one). */
+    fun heicSupported(): Boolean = heic
+    private val heic: Boolean by lazy { heicCheck() }
+    private fun heicCheck(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && runCatching {
+      android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { c ->
+        c.isEncoder && c.supportedTypes.any { it.equals("video/hevc", true) || it.equals("image/vnd.android.heic", true) }
+      }
+    }.getOrDefault(false)
+
+    private const val TAG = "MediaOptimizer"
+    private const val AUDIO_BITRATE = 128_000
     /** Keep the result only if it is at least 10% smaller. */
-    const val MIN_RATIO = 0.9
+    private const val MIN_RATIO = 0.9
   }
 }

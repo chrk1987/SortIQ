@@ -253,6 +253,18 @@ private fun StorageTrendCard(summary: StorageSummary) {
         else "${Formatters.size(last.usedBytes)} used of ${Formatters.size(last.totalBytes)} now",
         fontSize = 11.sp, color = ink
       )
+      val full = androidx.compose.runtime.remember(points) { com.storiq.app.data.StorageTrend.forecast(points) }
+      if (p == null && full != null) Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+          if (full <= 28) Icons.Default.Warning else Icons.Default.Schedule, null, Modifier.size(14.dp),
+          tint = if (full <= 28) MaterialTheme.colorScheme.error else ink
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+          "At this pace, full in about ${com.storiq.app.data.StorageTrend.describeDays(full)}",
+          fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (full <= 28) MaterialTheme.colorScheme.error else ink
+        )
+      }
       val minY = shown.minOf { it.usedBytes }
       val maxY = shown.maxOf { it.usedBytes }
       val pad = ((maxY - minY) * 0.15).toLong().coerceAtLeast(256L * 1024 * 1024)

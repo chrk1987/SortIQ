@@ -61,6 +61,38 @@ object SmartQueue {
 
   fun measured() = feels.size
 
+  /** Other features (mood mixes, automatic sound) also need the library measured. */
+  @Volatile private var wanted = false
+
+  /** Starts measuring the library in the background even when the smart queue is off. */
+  fun want(context: Context) {
+    init(context)
+    wanted = true
+    startMeasuring(context)
+  }
+
+  fun feelOf(id: String?): Feel? = id?.let { feels[it] }
+
+  /** As [want], once the player has started (used where no context is at hand). */
+  fun wantIfReady() { appContext?.let { want(it) } }
+
+  /** Every song measured so far. */
+  fun allFeels(): Map<String, Feel> = HashMap(feels)
+
+  /** The feel of one song, measuring it now if needed (blocking: a second or two). */
+  fun feelNow(context: Context, id: String, uri: android.net.Uri, durationMs: Long): Feel? {
+    init(context)
+    feels[id]?.let { return it }
+    if (durationMs in 1 until 45_000) return null
+    val f = measure(context.applicationContext, FileItem(
+      id = id, title = "", category = com.storiq.app.data.FileCategory.AUDIO, fileSize = "", fileSizeBytes = 0, date = "",
+      uri = uri, durationMs = if (durationMs > 0) durationMs else 180_000
+    )) ?: return null
+    feels[id] = f
+    prefs?.edit()?.putString(id, "${f.bpm},${f.bright},${f.energy}")?.apply()
+    return f
+  }
+
   /** Measures the library slowly in the background (a second or two per song, once). */
   private fun startMeasuring(context: Context) {
     if (measuring?.isAlive == true) return
@@ -68,7 +100,7 @@ object SmartQueue {
     measuring = Thread({
       val songs = runCatching { BrowseTree(app).songs() }.getOrDefault(emptyList<FileItem>())
       for (s in songs) {
-        if (!_on.value) break
+        if (!_on.value && !wanted) break
         if (feels.containsKey(s.id) || s.uri == null || s.durationMs < 45_000) continue
         val f = measure(app, s) ?: continue
         feels[s.id] = f

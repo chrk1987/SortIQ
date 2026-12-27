@@ -1,6 +1,7 @@
 package com.storiq.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -185,7 +186,7 @@ fun OptimizeScreen(
               Icon(Icons.Default.Tune, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(6.dp))
               Text(
-                "Advanced" + if (custom || settings.imageFormat == OutputImageFormat.WEBP) " · customised" else "",
+                "Advanced" + if (custom || settings.imageFormat != OutputImageFormat.JPEG) " · customised" else "",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
@@ -201,26 +202,17 @@ fun OptimizeScreen(
               Text("Set photos and videos separately", fontSize = 10.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
               SegmentedPicker("Photos", CompressionLevel.entries, settings.photoLevel, { it.simpleName }, onPhotoLevel)
               SegmentedPicker("Videos", CompressionLevel.entries, settings.videoLevel, { it.simpleName }, onVideoLevel)
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .clickable { onFormat(if (settings.imageFormat == OutputImageFormat.WEBP) OutputImageFormat.JPEG else OutputImageFormat.WEBP) },
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Column(Modifier.weight(1f)) {
-                  Text("Save photos as WebP", fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
-                  Text(
-                    "About 25% smaller than JPEG. A few older apps can't open WebP.",
-                    fontSize = 10.sp, lineHeight = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                  )
-                }
-                Spacer(Modifier.width(8.dp))
-                com.storiq.app.ui.components.AppSwitch(
-                  checked = settings.imageFormat == OutputImageFormat.WEBP,
-                  onCheckedChange = { onFormat(if (it) OutputImageFormat.WEBP else OutputImageFormat.JPEG) }
-                )
-              }
+              val formats = OutputImageFormat.entries.filter { it != OutputImageFormat.HEIC || com.storiq.app.data.MediaOptimizer.heicSupported() }
+              SegmentedPicker("Save photos as", formats, settings.imageFormat, { it.ext.uppercase().replace("JPG", "JPEG") }, onFormat)
+              Text(
+                when (settings.imageFormat) {
+                  OutputImageFormat.JPEG -> "Opens everywhere. Camera details and location are kept."
+                  OutputImageFormat.WEBP -> "About 25% smaller than JPEG. A few older apps can't open WebP."
+                  OutputImageFormat.HEIC -> "About 40% smaller than JPEG, same look. The date is kept; location and camera details aren't copied."
+                },
+                fontSize = 10.sp, lineHeight = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
               Text(
                 "Photos: up to ${settings.photoLevel.maxImageEdge} px · Videos: ${settings.videoLevel.videoHeight}p",
                 fontSize = 10.sp, lineHeight = 13.sp,
@@ -230,6 +222,8 @@ fun OptimizeScreen(
           }
         }
       } }
+
+      item { Padded { MotionPhotosCard(hasScanned) } }
 
       // Tabs
       if (clean) item {
@@ -431,4 +425,97 @@ private fun OptimizeRow(file: FileItem, saving: Long, onToggle: (String) -> Unit
       Checkbox(checked = file.isSelected, onCheckedChange = { onToggle(file.id) })
     }
   }
+}
+
+/**
+ * Motion photos: the short video inside each "live" photo can be removed, keeping the photo itself.
+ * Found on request (reads the start of each camera photo once), changed only after a confirmation.
+ */
+@Composable
+private fun MotionPhotosCard(hasScanned: Boolean) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val scope = rememberCoroutineScope()
+  var found by remember { mutableStateOf<List<com.storiq.app.data.MotionPhotos.Found>?>(null) }
+  var progress by remember { mutableStateOf<String?>(null) }
+  var confirm by remember { mutableStateOf(false) }
+  val bytes = found.orEmpty().sumOf { it.videoBytes }
+  fun look() {
+    progress = "Looking at camera photos…"
+    scope.launch {
+      found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+          com.storiq.app.data.MotionPhotos.find(context) { done, total ->
+            progress = "Looking at camera photos… $done of $total"
+          }
+        }.getOrDefault(emptyList())
+      }
+      progress = null
+    }
+  }
+  Card(
+    shape = RoundedCornerShape(12.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(Modifier.padding(12.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.MotionPhotosOn, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+          Text("Motion photos", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+          Text(
+            progress ?: found?.let {
+              if (it.isEmpty()) "No motion photos found in the camera folder."
+              else "${it.size} photos carry a short video · ${Formatters.size(bytes)}"
+            } ?: "Live photos hide a 2–3 second video. Remove it and keep the photo.",
+            fontSize = 10.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+        val list = found
+        if (progress != null) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        else if (list == null) TextButton(onClick = { look() }, enabled = hasScanned) { Text("Find", fontSize = 12.sp) }
+        else if (list.isNotEmpty()) TextButton(onClick = {
+          if (com.storiq.app.data.MotionPhotos.canWrite()) confirm = true
+          else runCatching {
+            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:${context.packageName}")))
+          }
+        }) { Text(if (com.storiq.app.data.MotionPhotos.canWrite()) "Save ${Formatters.size(bytes)}" else "Allow access", fontSize = 12.sp) }
+      }
+    }
+  }
+  if (confirm) AlertDialog(
+    onDismissRequest = { confirm = false },
+    title = { Text("Remove the moving part?", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+    text = {
+      Text(
+        "${found.orEmpty().size} photos stay exactly as they are, in the same place. Only the short video inside each is removed, " +
+          "so they won't move in the gallery any more. This can't be undone.",
+        fontSize = 13.sp
+      )
+    },
+    confirmButton = {
+      TextButton(onClick = {
+        confirm = false
+        val list = found.orEmpty()
+        progress = "Removing videos…"
+        scope.launch {
+          var saved = 0L; var done = 0
+          kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            list.forEachIndexed { i, f ->
+              val s = com.storiq.app.data.MotionPhotos.strip(context, f)
+              if (s > 0) { saved += s; done++ }
+              progress = "Removing videos… ${i + 1} of ${list.size}"
+            }
+          }
+          progress = null
+          found = list.filter { f -> java.io.File(f.path).let { it.exists() && it.length() == f.item.fileSizeBytes } }
+          android.widget.Toast.makeText(
+            context, "Saved ${Formatters.size(saved)} from $done photos" + if (done < list.size) " · ${list.size - done} couldn't be changed" else "",
+            android.widget.Toast.LENGTH_LONG
+          ).show()
+        }
+      }) { Text("Remove", fontSize = 13.sp) }
+    },
+    dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel", fontSize = 13.sp) } }
+  )
 }

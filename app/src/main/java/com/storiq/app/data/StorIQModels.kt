@@ -166,7 +166,17 @@ enum class FileCategory {
   /** A smaller copy of a photo that is also kept at a bigger size elsewhere. */
   RESIZED_COPY,
   /** Camera videos that are almost black all through (recorded in a pocket or bag). */
-  DARK_VIDEO
+  DARK_VIDEO,
+  /** Screenshots of OTPs, payment confirmations and delivery updates, older than a week. */
+  ONE_TIME_SHOT,
+  /** A cropped or filtered version saved by an editing app, next to an original from the same moment. */
+  EDITED_COPY,
+  /** The same video saved twice in different quality (e.g. a camera video and WhatsApp's copy). */
+  VIDEO_COPY,
+  /** Long camera videos with blank (dark or covered) seconds at the start or end. */
+  TRIM_VIDEO,
+  /** Files apps keep in hidden folders under Android/media (not shown in the gallery). */
+  HIDDEN_APP_MEDIA
 }
 
 /** Quality presets for photo/video compression. */
@@ -187,7 +197,9 @@ enum class CompressionLevel(
 
 enum class OutputImageFormat(val displayName: String, val mime: String, val ext: String) {
   JPEG("JPEG (most compatible)", "image/jpeg", "jpg"),
-  WEBP("WebP (smaller)", "image/webp", "webp")
+  WEBP("WebP (smaller)", "image/webp", "webp"),
+  /** Android 9+ with a hardware HEVC encoder; about 40% smaller than JPEG. */
+  HEIC("HEIC (smallest)", "image/heic", "heic")
 }
 
 data class CleanupHistoryEntry(

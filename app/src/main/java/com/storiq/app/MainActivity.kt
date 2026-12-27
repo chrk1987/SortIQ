@@ -160,7 +160,8 @@ class MainActivity : FragmentActivity() {
       var initialPhotoCategory by remember { mutableStateOf(FileCategory.DUPLICATE) }
       val goToCategory: (FileCategory) -> Unit = { cat ->
         when (cat) {
-          FileCategory.LARGE_VIDEO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.DARK_VIDEO -> {
+          FileCategory.LARGE_VIDEO, FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.DARK_VIDEO,
+          FileCategory.VIDEO_COPY, FileCategory.TRIM_VIDEO -> {
             initialVideoCategory = cat; currentScreen = "videos"
           }
           FileCategory.AUDIO -> currentScreen = "audio"
@@ -430,6 +431,7 @@ class MainActivity : FragmentActivity() {
                     viewModel.selectOnlyOptimize(ids)
                     currentScreen = "optimize"
                   },
+                  onTrim = { viewModel.trimVideos(it) },
                   onNavigateToCleanup = { showCleanupModal = true }
                 )
                 "audio" -> AudioScreen(

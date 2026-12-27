@@ -135,6 +135,34 @@ object CleanupReminder {
       .onFailure { Log.w(TAG, "Notify failed", it) }
   }
 
+  private const val FORECAST_WARN_DAYS = 28
+
+  private fun notifyForecast(context: Context, days: Int) {
+    if (!canNotify(context)) return
+    val nm = context.getSystemService(NotificationManager::class.java)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      nm.createNotificationChannel(
+        NotificationChannel(CHANNEL, "Weekly cleanup reminder", NotificationManager.IMPORTANCE_DEFAULT).apply {
+          description = "Tells you when there's space you can free safely"
+        }
+      )
+    }
+    val open = PendingIntent.getActivity(
+      context, 4,
+      Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_CLEANUP, true)
+        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+    val n = NotificationCompat.Builder(context, CHANNEL)
+      .setSmallIcon(R.drawable.ic_stat_storiq)
+      .setContentTitle("Phone full in about ${StorageTrend.describeDays(days)}")
+      .setContentText("At this pace your storage runs out soon. Tap to see what you can free.")
+      .setAutoCancel(true)
+      .setContentIntent(open)
+      .build()
+    runCatching { NotificationManagerCompat.from(context).notify(NOTIFICATION_ID + 2, n) }
+  }
+
   private fun notifyAutoClean(context: Context, bytes: Long, count: Int) {
     if (!canNotify(context)) return
     val nm = context.getSystemService(NotificationManager::class.java)
@@ -169,6 +197,15 @@ object CleanupReminder {
         val app = applicationContext as StorIQApp
         val result = app.scanner.scan { }
         app.scanner.deviceStorage().let { (total, free) -> StorageTrend.record(applicationContext, total, free) }
+        SpaceWidget.refresh(applicationContext)
+        // A gentle heads-up when the phone will be full within four weeks (at most every two weeks).
+        StorageTrend.daysUntilFull(applicationContext)?.takeIf { it <= FORECAST_WARN_DAYS }?.let { days ->
+          val last = p.getLong("forecast_warned", 0L)
+          if (remind && System.currentTimeMillis() - last > 14L * 24 * 3600_000) {
+            notifyForecast(applicationContext, days)
+            p.edit().putLong("forecast_warned", System.currentTimeMillis()).apply()
+          }
+        }
         var files = result.files
         if (auto) {
           val junk = files.filter { autoCleanable(it) }

@@ -51,6 +51,7 @@ fun PhotosScreen(
     "Similar" to FileCategory.SIMILAR,
     "Blurry" to FileCategory.BLURRY,
     "Screenshots" to FileCategory.SCREENSHOT,
+    "One-time" to FileCategory.ONE_TIME_SHOT,
     "Dark" to FileCategory.DARK_PHOTO,
     "Overexposed" to FileCategory.OVEREXPOSED,
     "Low-res" to FileCategory.LOW_RES,
@@ -60,6 +61,7 @@ fun PhotosScreen(
     "Screens" to FileCategory.SCREEN_PHOTO,
     "Floor & ceiling" to FileCategory.FLOOR_SHOT,
     "Smaller copies" to FileCategory.RESIZED_COPY,
+    "Edited copies" to FileCategory.EDITED_COPY,
     "Documents" to FileCategory.DOCUMENT_PHOTO,
     "Memes" to FileCategory.MEME_TEXT,
     "Forwards" to FileCategory.PRODUCT_PHOTO,
@@ -67,6 +69,7 @@ fun PhotosScreen(
     "Other apps" to FileCategory.OTHER_APPS_MEDIA,
     "Downloads" to FileCategory.DOWNLOADS_CACHE,
     "Large old files" to FileCategory.LARGE_OLD_FILE,
+    "Hidden app media" to FileCategory.HIDDEN_APP_MEDIA,
     "Empty folders" to FileCategory.EMPTY_FOLDER
   )
   var selectedTab by remember(initialCategory) {

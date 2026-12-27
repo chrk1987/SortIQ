@@ -46,10 +46,11 @@ fun rememberSoundLabActive(): Boolean {
   val fullness by SoundLab.fullness.collectAsStateWithLifecycle()
   val night by SoundLab.night.collectAsStateWithLifecycle()
   val smallBass by SoundLab.smallBass.collectAsStateWithLifecycle()
+  val auto by SoundLab.auto.collectAsStateWithLifecycle()
   val key by SoundLab.key.collectAsStateWithLifecycle()
   val amb by Ambience.kind.collectAsStateWithLifecycle()
   return earsOn || balance != 0f || restore || widen || room != SoundLab.Room.OFF || eightD || crossfeed || fullness ||
-    night || smallBass || key != 0 || amb != Ambience.Kind.OFF
+    night || smallBass || auto || key != 0 || amb != Ambience.Kind.OFF
 }
 
 /** Sound lab: your hearing curve, balance, old songs, key change, rooms, 8D, comfort, background sounds. */
@@ -69,6 +70,8 @@ fun SoundLabPanel(onHearingTest: () -> Unit) {
   val fullness by SoundLab.fullness.collectAsStateWithLifecycle()
   val night by SoundLab.night.collectAsStateWithLifecycle()
   val smallBass by SoundLab.smallBass.collectAsStateWithLifecycle()
+  val auto by SoundLab.auto.collectAsStateWithLifecycle()
+  val autoNote by SoundLab.autoNote.collectAsStateWithLifecycle()
   val key by SoundLab.key.collectAsStateWithLifecycle()
   val oldSong by SoundLab.oldSong.collectAsStateWithLifecycle()
   val monoSong by SoundLab.monoSong.collectAsStateWithLifecycle()
@@ -158,6 +161,11 @@ fun SoundLabPanel(onHearingTest: () -> Unit) {
       LabToggle("Fuller at low volume", "Lifts bass and treble as you turn the volume down, so quiet listening still sounds full", fullness) { SoundLab.setFullness(it) }
       LabToggle("Night mode", "Quiet parts louder, sudden loud parts softer", night) { SoundLab.setNight(it) }
       LabToggle("Bass for small earbuds", "Adds the overtones of deep notes, so small earbuds seem to have real bass", smallBass) { SoundLab.setSmallBass(it) }
+      LabToggle(
+        "Automatic sound per song",
+        if (auto && autoNote != null) "Now: $autoNote" else "More bass for fast songs, a clearer voice for slow ones (each song is measured once)",
+        auto
+      ) { com.storiq.app.data.audio.AudioHub.setAutoSound(context, it) }
     }
 
     LabSection("Background sounds") {
