@@ -54,6 +54,14 @@ android {
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
+    // One APK to share directly (outside Play): the release build with only the phone CPU types,
+    // arm64-v8a and armeabi-v7a, which cover practically every phone in use (about 69 MB instead of 150 MB).
+    // Play gets the app bundle from bundleRelease, with every CPU type; Play sends each phone only its own.
+    create("share") {
+      initWith(getByName("release"))
+      matchingFallbacks += listOf("release")
+      ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
     debug {
       applicationIdSuffix = ".debug"
       versionNameSuffix = "-debug"
@@ -72,6 +80,12 @@ android {
     generateLocaleConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  bundle {
+    abi { enableSplit = true }
+    density { enableSplit = true }
+    // All languages stay in every install: lyrics translation and transliteration need them.
+    language { enableSplit = false }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
