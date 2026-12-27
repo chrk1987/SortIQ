@@ -221,11 +221,12 @@ class StorageScanner(
     val analysed = AtomicInteger()
     parallelForEach(analysable) { m ->
       val e = entryFor(m)
-      if (e.dHash == null || e.sharpness == null || e.brightness == null || e.focusSharpness == null || e.highlightShare == null) {
+      if (e.dHash == null || e.sharpness == null || e.brightness == null || e.focusSharpness == null || e.highlightShare == null ||
+        e.contrast == null || e.finger == null) {
         val f = ImageAnalyzer.visualFeatures(resolver, m.uri)
         if (f != null) updates[m.key] = e.copy(
           dHash = f.dHash, sharpness = f.sharpness, brightness = f.brightness,
-          focusSharpness = f.focus, highlightShare = f.highlights
+          focusSharpness = f.focus, highlightShare = f.highlights, contrast = f.contrast, finger = f.finger
         )
       }
       val done = analysed.incrementAndGet()
@@ -253,6 +254,19 @@ class StorageScanner(
     }
     if (current.size > 1) similarGroups += current
     val similarIds = similarGroups.flatten().map { it.key }.toSet()
+
+    // ---- 3a. eyes open or closed in similar shots, to keep the one where nobody blinked
+    val eyePool = similarGroups.flatten().filter { entryFor(it).eyesOpen == null }
+    if (eyePool.isNotEmpty()) {
+      onProgress(ScanProgress("Checking eyes in similar shots…", 0.93f))
+      PhotoFaces().use { faces ->
+        eyePool.forEach { m ->
+          val bmp = ImageAnalyzer.loadThumbnail(resolver, m.uri, 640) ?: return@forEach
+          val eyes = try { faces.eyesOpen(bmp) } finally { bmp.recycle() }
+          if (eyes != null) updates[m.key] = entryFor(m).copy(eyesOpen = eyes)
+        }
+      }
+    }
 
     // ---- 3b. WhatsApp junk buckets and image types use ML features cached by sortMedia(), which runs after the scan
     // so results appear immediately. Files not analysed yet simply get no bucket (treated as personal).
@@ -428,7 +442,13 @@ class StorageScanner(
       }
     }
     similarGroups.forEachIndexed { gi, group ->
-      val best = group.maxBy { entryFor(it).sharpness ?: 0.0 }
+      // Keep the shot where everyone's eyes are open (when there are faces), then the sharpest.
+      val withFaces = group.filter { (entryFor(it).eyesOpen ?: -1.0) >= 0 }
+      val pool = if (withFaces.size == group.size) {
+        val open = withFaces.filter { entryFor(it).eyesOpen!! >= EYES_OPEN }
+        open.ifEmpty { listOf(withFaces.maxBy { entryFor(it).eyesOpen!! }) }
+      } else group
+      val best = pool.maxBy { entryFor(it).sharpness ?: 0.0 }
       group.forEach { m ->
         items += m.toItem(FileCategory.SIMILAR, isOriginal = m === best, groupTag = "Similar set ${gi + 1} · ${group.size} photos")
       }
@@ -458,10 +478,16 @@ class StorageScanner(
           items += m.toItem(FileCategory.DARK_PHOTO, groupTag = "Very dark · likely accidental")
         bright != null && bright > BRIGHT_THRESHOLD ->
           items += m.toItem(FileCategory.OVEREXPOSED, groupTag = "Almost all white · overexposed")
+        // A finger over the lens, in camera photos only (a skin-toned corner elsewhere may be on purpose).
+        m.isCamera && (entryFor(m).finger ?: 0.0) >= FINGER_SHARE ->
+          items += m.toItem(FileCategory.FINGER_PHOTO, groupTag = "Finger over the lens")
         sharp != null && sharp < BLUR_THRESHOLD && focus < FOCUS_THRESHOLD -> {
           val confidence = (0.5 + 0.5 * (1.0 - focus / FOCUS_THRESHOLD)).toFloat().coerceIn(0.5f, 0.99f)
           items += m.toItem(FileCategory.BLURRY, confidence = confidence, groupTag = "Low sharpness")
         }
+        // Hazy: almost no contrast and no sharp detail anywhere (a smudged or fogged lens).
+        m.isCamera && bright != null && bright in 35.0..225.0 && (entryFor(m).contrast ?: 255.0) < HAZY_CONTRAST && focus < FOCUS_THRESHOLD * 2 ->
+          items += m.toItem(FileCategory.HAZY_PHOTO, groupTag = "Hazy · very low contrast")
         type != null -> items += m.toItem(type.first, groupTag = type.second, forward = if (type.first == FileCategory.PRODUCT_PHOTO) forwardOf(m) else null)
         m.isLowRes && !m.isStorIQOutput ->
           items += m.toItem(FileCategory.LOW_RES, groupTag = "Under 0.3 MP · ${m.width}×${m.height}")
@@ -1039,6 +1065,12 @@ class StorageScanner(
     private const val SIMILAR_HAMMING = 10
     // Laplacian variance on a ~256px thumbnail; median real photo ≈ 3000, so <150 is the blurriest ~0.5%.
     private const val BLUR_THRESHOLD = 150.0
+    /** Eyes this open (0..1) count as open, for picking the best similar shot. */
+    private const val EYES_OPEN = 0.5
+    /** A finger patch covering at least this share of the picture. */
+    private const val FINGER_SHARE = 0.08
+    /** Brightness spread (3rd-97th percentile) below this is hazy. */
+    private const val HAZY_CONTRAST = 45.0
     /** The sharpest region must also be soft: then nothing in the photo is in focus. */
     private const val FOCUS_THRESHOLD = 320.0
     /** Dark photos with more than this share of lit pixels are night scenes, not pocket shots. */
@@ -1183,7 +1215,7 @@ class StorageScanner(
       FileCategory.SHORT_VIDEO, FileCategory.SCREEN_RECORDING, FileCategory.LARGE_PHOTO,
       FileCategory.OVEREXPOSED, FileCategory.LOW_RES, FileCategory.OTHER_APPS_MEDIA,
       FileCategory.DOCUMENT_PHOTO, FileCategory.MEME_TEXT, FileCategory.PRODUCT_PHOTO, FileCategory.AUDIO,
-      FileCategory.LARGE_OLD_FILE, FileCategory.EMPTY_FOLDER -> false
+      FileCategory.LARGE_OLD_FILE, FileCategory.EMPTY_FOLDER, FileCategory.FINGER_PHOTO, FileCategory.HAZY_PHOTO -> false
     }
   }
 }

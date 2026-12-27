@@ -67,6 +67,8 @@ fun HomeScreen(
     "dark photos" to listOf(FileCategory.DARK_PHOTO),
     "overexposed" to listOf(FileCategory.OVEREXPOSED),
     "low-res" to listOf(FileCategory.LOW_RES),
+    "finger over lens" to listOf(FileCategory.FINGER_PHOTO),
+    "hazy" to listOf(FileCategory.HAZY_PHOTO),
     "other apps" to listOf(FileCategory.OTHER_APPS_MEDIA),
     "documents" to listOf(FileCategory.DOCUMENT_PHOTO),
     "memes" to listOf(FileCategory.MEME_TEXT),
@@ -381,6 +383,28 @@ fun HomeScreen(
               icon = Icons.Default.WbSunny,
               accentColor = categoryAccent(),
               onClick = { onNavigateToCategory(FileCategory.OVEREXPOSED) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.FINGER_PHOTO))) {
+            CategoryCard(
+              title = "Finger Over the Lens",
+              subtitle = "${catFiles(FileCategory.FINGER_PHOTO).size} photos with a finger in the corner",
+              sizeText = catSize(FileCategory.FINGER_PHOTO),
+              icon = Icons.Default.PanTool,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.FINGER_PHOTO) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.HAZY_PHOTO))) {
+            CategoryCard(
+              title = "Hazy & Washed-Out Photos",
+              subtitle = "${catFiles(FileCategory.HAZY_PHOTO).size} foggy, smudged-lens shots",
+              sizeText = catSize(FileCategory.HAZY_PHOTO),
+              icon = Icons.Default.Cloud,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.HAZY_PHOTO) }
             )
           }
 

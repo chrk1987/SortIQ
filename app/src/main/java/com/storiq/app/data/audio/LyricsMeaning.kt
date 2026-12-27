@@ -71,6 +71,7 @@ object LyricsMeaning {
   }
 
   /** Saved meaning for these lines, if translated before. */
+  /** Earlier translation of these lyrics, if kept (reads a file: call off the main thread). */
   fun cached(context: Context, lines: List<String>): List<String?>? =
     cacheFile(context, lines).takeIf { it.exists() }?.readLines()?.map { it.ifBlank { null } }?.takeIf { it.size == lines.size }
 
@@ -78,8 +79,17 @@ object LyricsMeaning {
    * English for each line (null for blank lines or lines already in English). Downloads the
    * language pack first when [download] is true. Null when it couldn't translate.
    */
-  suspend fun translate(context: Context, lines: List<String>, code: String, download: Boolean): List<String?>? {
-    cached(context, lines)?.let { return it }
+  suspend fun translate(
+    context: Context,
+    lines: List<String>,
+    code: String,
+    download: Boolean,
+    /** Line being sung now: translated first, then the lines after it, then the ones before. */
+    startAt: Int = 0,
+    /** Called with what's translated so far, so meanings show up while the rest is worked out. */
+    onPartial: ((List<String?>) -> Unit)? = null
+  ): List<String?>? {
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cached(context, lines) }?.let { return it }
     val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(code).setTargetLanguage(TranslateLanguage.ENGLISH).build())
     try {
       val ready = suspendCancellableCoroutine { k ->
@@ -90,18 +100,27 @@ object LyricsMeaning {
       }
       if (!ready) return null
       val memo = HashMap<String, String?>()
-      val out = lines.map { line ->
-        val t = line.trim()
-        if (t.isEmpty() || languageOf(listOf(t)) == null) null
-        else memo.getOrPut(t) {
+      val out = arrayOfNulls<String>(lines.size)
+      val from = startAt.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+      val order = (from until lines.size) + (0 until from)
+      var sincePartial = 0
+      for (i in order) {
+        val t = lines[i].trim()
+        if (t.isEmpty() || languageOf(listOf(t)) == null) continue
+        out[i] = memo.getOrPut(t) {
           suspendCancellableCoroutine { k ->
             translator.translate(t).addOnSuccessListener { k.resume(it) }.addOnFailureListener { k.resume(null) }
           }
         }
+        // The first few lines at once (they're being sung), then in small batches.
+        if (onPartial != null && (i - from in 0..2 || ++sincePartial >= 4)) { sincePartial = 0; onPartial(out.toList()) }
       }
       if (out.none { it != null }) return null
-      runCatching { cacheFile(context, lines).writeText(out.joinToString("\n") { it.orEmpty().replace('\n', ' ') }) }
-      return out
+      val result = out.toList()
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { cacheFile(context, lines).writeText(result.joinToString("\n") { it.orEmpty().replace('\n', ' ') }) }
+      }
+      return result
     } finally {
       translator.close()
     }

@@ -642,4 +642,6 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.AUDIO -> "audio files"
   FileCategory.LARGE_OLD_FILE -> "large old files"
   FileCategory.EMPTY_FOLDER -> "empty folders"
+  FileCategory.FINGER_PHOTO -> "finger-over-lens photos"
+  FileCategory.HAZY_PHOTO -> "hazy photos"
 }

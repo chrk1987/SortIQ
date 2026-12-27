@@ -28,7 +28,11 @@ object ImageAnalyzer {
     /** Laplacian variance of the sharpest of 4×4 regions: the subject, if anything is in focus. */
     val focus: Double,
     /** Share of pixels brighter than mid-grey: street lights, candles, a lit face. */
-    val highlights: Double
+    val highlights: Double,
+    /** Spread of brightness, 3rd to 97th percentile (0..255): small = hazy, washed out. */
+    val contrast: Double,
+    /** Share of the picture covered by a finger at an edge or corner (0 = none). */
+    val finger: Double
   )
 
   /** SHA-256 of the whole file, or of size + head/middle/tail samples for files over 16 MB. */
@@ -74,7 +78,7 @@ object ImageAnalyzer {
   fun visualFeatures(resolver: ContentResolver, uri: Uri): VisualFeatures? {
     val bmp = loadThumbnail(resolver, uri) ?: return null
     return try {
-      VisualFeatures(dHash(bmp), sharpness(bmp), brightness(bmp), focus(bmp), highlights(bmp))
+      VisualFeatures(dHash(bmp), sharpness(bmp), brightness(bmp), focus(bmp), highlights(bmp), contrast(bmp), finger(bmp))
     } finally {
       bmp.recycle()
     }
@@ -183,6 +187,94 @@ object ImageAnalyzer {
     var sum = 0L
     for (c in px) sum += luma(c)
     return if (px.isEmpty()) 255.0 else sum.toDouble() / px.size
+  }
+
+  /** Brightness spread between the 3rd and 97th percentile, 0..255. */
+  fun contrast(src: Bitmap): Double {
+    val px = IntArray(src.width * src.height)
+    src.getPixels(px, 0, src.width, 0, 0, src.width, src.height)
+    if (px.isEmpty()) return 255.0
+    val hist = IntArray(256)
+    for (c in px) hist[luma(c)]++
+    fun at(q: Double): Int {
+      val target = (px.size * q).toLong()
+      var run = 0L
+      for (v in 0..255) { run += hist[v]; if (run > target) return v }
+      return 255
+    }
+    return (at(0.97) - at(0.03)).toDouble()
+  }
+
+  /**
+   * A finger over the lens: a smooth, skin-coloured (often dark, or glowing red against light)
+   * patch that comes in from one edge or a corner, while the rest of the picture has detail.
+   * Works on a 16×16 grid; returns the patch's share of the picture, or 0.
+   */
+  fun finger(src: Bitmap, grid: Int = 16): Double {
+    val w = src.width; val h = src.height
+    if (w < grid * 3 || h < grid * 3) return 0.0
+    val px = IntArray(w * h)
+    src.getPixels(px, 0, w, 0, 0, w, h)
+    val gray = IntArray(w * h) { luma(px[it]) }
+    val n = grid * grid
+    val r = DoubleArray(n); val g = DoubleArray(n); val b = DoubleArray(n)
+    val tex = DoubleArray(n); val lum = DoubleArray(n); val cnt = IntArray(n)
+    for (y in 1 until h - 1) {
+      val ty = (y * grid / h).coerceAtMost(grid - 1)
+      for (x in 1 until w - 1) {
+        val i = y * w + x
+        val t = ty * grid + (x * grid / w).coerceAtMost(grid - 1)
+        val c = px[i]
+        r[t] += (c shr 16) and 0xFF; g[t] += (c shr 8) and 0xFF; b[t] += c and 0xFF
+        lum[t] += gray[i]
+        tex[t] += kotlin.math.abs(gray[i - w] + gray[i + w] + gray[i - 1] + gray[i + 1] - 4 * gray[i])
+        cnt[t]++
+      }
+    }
+    for (t in 0 until n) if (cnt[t] > 0) { r[t] /= cnt[t]; g[t] /= cnt[t]; b[t] /= cnt[t]; lum[t] /= cnt[t]; tex[t] /= cnt[t] }
+    val medianLum = lum.sortedArray()[n / 2]
+    val skin = BooleanArray(n) { t ->
+      val mx = maxOf(r[t], g[t], b[t]); val mn = minOf(r[t], g[t], b[t])
+      if (mx < 25) return@BooleanArray false
+      val sat = (mx - mn) / mx
+      val reddish = r[t] >= g[t] && g[t] >= b[t] * 0.75 && r[t] > b[t] * 1.15 // red, orange, brown hues
+      val darker = lum[t] < medianLum * 0.85
+      val glowing = r[t] > 140 && r[t] > g[t] * 1.3
+      reddish && sat in 0.12..0.9 && tex[t] < 3.5 && (darker || glowing)
+    }
+    // The patch connected to the edges.
+    val seen = BooleanArray(n)
+    var best = 0; var bestCells: List<Int> = emptyList()
+    for (start in 0 until n) {
+      val sx = start % grid; val sy = start / grid
+      if (!skin[start] || seen[start] || (sx != 0 && sy != 0 && sx != grid - 1 && sy != grid - 1)) continue
+      val stack = ArrayDeque<Int>().apply { add(start) }
+      val cells = mutableListOf<Int>()
+      seen[start] = true
+      while (stack.isNotEmpty()) {
+        val t = stack.removeLast(); cells += t
+        val x = t % grid; val y = t / grid
+        for ((dx, dy) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)) {
+          val nx = x + dx; val ny = y + dy
+          if (nx !in 0 until grid || ny !in 0 until grid) continue
+          val k = ny * grid + nx
+          if (skin[k] && !seen[k]) { seen[k] = true; stack.add(k) }
+        }
+      }
+      if (cells.size > best) { best = cells.size; bestCells = cells }
+    }
+    val share = best.toDouble() / n
+    if (share < 0.06 || share > 0.5) return 0.0
+    // One edge or a corner only (not a frame all round), and detail in the rest of the picture.
+    val edges = listOf(
+      bestCells.any { it % grid == 0 }, bestCells.any { it % grid == grid - 1 },
+      bestCells.any { it / grid == 0 }, bestCells.any { it / grid == grid - 1 }
+    ).count { it }
+    if (edges > 2) return 0.0
+    val inside = bestCells.toHashSet()
+    val patchTex = bestCells.sumOf { tex[it] } / bestCells.size
+    val restTex = (0 until n).filter { it !in inside }.let { rest -> rest.sumOf { tex[it] } / rest.size.coerceAtLeast(1) }
+    return if (restTex >= maxOf(4.0, patchTex * 2.5)) share else 0.0
   }
 
   fun hamming(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)

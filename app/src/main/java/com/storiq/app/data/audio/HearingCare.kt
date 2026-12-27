@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Calendar
 import kotlin.math.log10
+import kotlin.math.roundToInt
 import kotlin.math.pow
 
 /**
@@ -43,6 +44,8 @@ object HearingCare {
   private const val REF_CONTENT_DB = -14f
   private const val BREAK_AFTER_SEC = 60 * 60f
   private const val LIMIT_HOLD_SEC = 3f
+
+  private var lastPublish = 0L
 
   data class State(
     /** Estimated level at the ear now (dB), or null when nothing plays through headphones. */
@@ -106,10 +109,17 @@ object HearingCare {
   private fun thisWeek(): Int = Calendar.getInstance().let { it.get(Calendar.YEAR) * 100 + it.get(Calendar.WEEK_OF_YEAR) }
 
   /** Phone media volume as attenuation in dB (0 = full volume). */
+  // dB for each volume step, asked of Android once (asking every tick held up the screen).
+  private val stepDb = HashMap<Int, Float>()
+
   private fun volumeDb(am: AudioManager): Float {
     val idx = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     if (idx <= 0) return -100f
+    return stepDb.getOrPut(idx) { stepToDb(am, idx) }
+  }
+
+  private fun stepToDb(am: AudioManager, idx: Int): Float {
+    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
       runCatching { am.getStreamVolumeDb(AudioManager.STREAM_MUSIC, idx, AudioDeviceInfo.TYPE_WIRED_HEADPHONES) }
         .getOrNull()?.takeIf { it.isFinite() && it <= 0f && it > -96f }?.let { return it }
@@ -152,12 +162,15 @@ object HearingCare {
       lastSave = now
       prefs?.edit()?.putFloat("dose", doseFraction)?.putFloat("listen", listenSec)?.apply()
     }
+    // Shown to the screen at most once a second (the dose creeps up every tick, and each change
+    // redrew the player), straight away when something you'd notice changes.
     val s = _state.value
     val next = s.copy(
-      levelDb = level?.toInt(), dose = doseFraction, listenMinutes = (listenSec / 60).toInt(),
+      levelDb = level?.toInt(), dose = (doseFraction * 1000).roundToInt() / 1000f, listenMinutes = (listenSec / 60).toInt(),
       headphones = headphones, lowered = now < loweredUntil
     )
-    if (next != s) _state.value = next
+    val urgent = next.headphones != s.headphones || next.lowered != s.lowered || (next.levelDb == null) != (s.levelDb == null)
+    if (next != s && (urgent || now - lastPublish >= 1_000)) { _state.value = next; lastPublish = now }
   }
 
   private fun checkLimit(am: AudioManager, level: Float, dtSec: Float) {

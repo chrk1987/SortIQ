@@ -66,6 +66,12 @@ internal enum class VisualMode(val label: String) {
   WARP("Warp speed"),
   LAVA("Lava lamp"),
   PIANO("Piano keys"),
+  DISCO("Disco floor"),
+  HELIX("DNA helix"),
+  BLOB("Sound blob"),
+  GALAXY("Galaxy"),
+  KALEIDO("Kaleidoscope"),
+  BARS3D("3D bars"),
   NAME("Name"),
   OFF("Off")
 }

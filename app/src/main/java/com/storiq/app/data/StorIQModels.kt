@@ -152,7 +152,11 @@ enum class FileCategory {
   /** Folders with nothing inside (left behind by removed apps or old downloads). */
   EMPTY_FOLDER,
   /** Non-media files of 50 MB+ untouched for 6+ months anywhere on the phone (backups, archives, PDFs…). */
-  LARGE_OLD_FILE
+  LARGE_OLD_FILE,
+  /** A finger over part of the lens: a smooth skin-coloured patch from an edge or corner. */
+  FINGER_PHOTO,
+  /** Hazy, washed-out photos with almost no contrast (a smudged or fogged lens). */
+  HAZY_PHOTO
 }
 
 /** Quality presets for photo/video compression. */

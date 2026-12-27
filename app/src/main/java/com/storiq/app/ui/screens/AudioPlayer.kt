@@ -913,6 +913,28 @@ private fun shareLyricCard(context: android.content.Context, scope: kotlinx.coro
   }
 }
 
+/**
+ * Where the sung part of [text] may end at most [n] characters in: never inside a letter. Telugu,
+ * Hindi and the other Indian scripts build one letter from several characters (a consonant, its
+ * vowel sign, a halant joining the next consonant); splitting there drew broken letters.
+ */
+internal fun safeSplit(text: String, n: Int): Int {
+  if (n <= 0) return 0
+  if (n >= text.length) return text.length
+  val bi = android.icu.text.BreakIterator.getCharacterInstance()
+  bi.setText(text)
+  var b = if (bi.isBoundary(n)) n else bi.preceding(n)
+  fun joined(at: Int): Boolean {
+    if (at <= 0 || at >= text.length) return false
+    val before = text[at - 1]; val here = text[at]
+    val halant = before in "\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D"
+    val mark = Character.getType(here).let { it == Character.NON_SPACING_MARK.toInt() || it == Character.COMBINING_SPACING_MARK.toInt() || it == Character.ENCLOSING_MARK.toInt() }
+    return halant || mark || here == '\u200C' || here == '\u200D' || before == '\u200D'
+  }
+  while (b > 0 && joined(b)) b = bi.preceding(b).let { if (it == android.icu.text.BreakIterator.DONE) 0 else it }
+  return b.coerceAtLeast(0)
+}
+
 /** Makes a 30 s video of the playing song from [fromMs] with its lyrics, and opens the share sheet. */
 private fun shareSongClip(context: android.content.Context, fromMs: Long, lines: List<com.storiq.app.data.audio.SongClip.Line>) {
   val song = AudioHub.currentSongItem() ?: return
@@ -1088,6 +1110,12 @@ private fun LedVisualizer(
         VisualMode.WARP -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawWarp(anim.clock, maxOf(meter[0], meter[1]), voice, big) }
         VisualMode.LAVA -> Canvas(Modifier.fillMaxSize().padding(top = 16.dp)) { tick; drawLava(shown, anim.clock, voice, big) }
         VisualMode.PIANO -> Canvas(Modifier.fillMaxSize().padding(top = 18.dp)) { tick; drawPiano(shown, voice) }
+        VisualMode.DISCO -> Canvas(Modifier.fillMaxSize().padding(top = 16.dp)) { tick; drawDisco(shown, anim.clock, voice, big) }
+        VisualMode.HELIX -> Canvas(Modifier.fillMaxSize().padding(top = 16.dp)) { tick; drawHelix(shown, anim.clock, voice, big) }
+        VisualMode.BLOB -> Canvas(Modifier.fillMaxSize().padding(top = 16.dp)) { tick; drawBlob(shown, maxOf(meter[0], meter[1]), anim.clock, voice) }
+        VisualMode.GALAXY -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawGalaxy(shown, anim.clock, voice, big) }
+        VisualMode.KALEIDO -> Canvas(Modifier.fillMaxSize().padding(top = 14.dp)) { tick; drawKaleidoscope(shown, anim.clock, voice) }
+        VisualMode.BARS3D -> Canvas(Modifier.fillMaxSize().padding(top = 16.dp)) { tick; draw3dBars(shown, peaks, voice) }
         VisualMode.NAME -> Canvas(Modifier.fillMaxSize().padding(top = 17.dp)) {
           tick
           drawName(name, nameStyle, shown, maxOf(meter[0], meter[1]), tick / 1e9f, playing)
@@ -1528,11 +1556,13 @@ internal fun LyricsView(
     val code = meaningLang ?: return@produceState
     if (!meaningOn) return@produceState
     val lines = l.lines.map { it.text }
-    com.storiq.app.data.audio.LyricsMeaning.cached(context, lines)?.let { value = it; return@produceState }
+    withContext(Dispatchers.IO) { com.storiq.app.data.audio.LyricsMeaning.cached(context, lines) }?.let { value = it; return@produceState }
     val have = com.storiq.app.data.audio.LyricsMeaning.isDownloaded(code)
     if (!have && !meaningDownload) { meaningNeedsPack = true; return@produceState }
     meaningBusy = true
-    value = com.storiq.app.data.audio.LyricsMeaning.translate(context, lines, code, download = !have)
+    // Starts at the line being sung, and shows each meaning as soon as it's ready.
+    val startAt = l.indexAt(AudioHub.positionNowMs() + AudioHub.lyricsOffset.value).coerceAtLeast(0)
+    value = com.storiq.app.data.audio.LyricsMeaning.translate(context, lines, code, download = !have, startAt = startAt) { partial -> value = partial }
     meaningBusy = false
     if (value == null && !have) Toast.makeText(context, "Couldn't download the language pack. Try again on Wi-Fi.", Toast.LENGTH_LONG).show()
   }
@@ -1605,8 +1635,16 @@ internal fun LyricsView(
       }
       return@Surface
     }
+    // The lyrics keep their own clock, read from the player 20 times a second (the screen's
+    // position only moves every 400 ms, which made lines change late and the fill jump).
+    val clock = remember { mutableLongStateOf(positionMs) }
+    LaunchedEffect(Unit) {
+      while (true) { clock.longValue = AudioHub.positionNowMs(); delay(50) }
+    }
+    LaunchedEffect(positionMs) { clock.longValue = AudioHub.positionNowMs() } // a seek shows at once
     // A timing nudge shows each line sooner (or later) without changing the saved lyrics.
-    val current = lyrics.indexAt(positionMs + offset)
+    // Only a new line changes the list; the fill below redraws just the line being sung.
+    val current by remember(lyrics, offset) { derivedStateOf { lyrics.indexAt(clock.longValue + offset) } }
     val listState = rememberLazyListState()
     // Reading ahead: scrolling by hand pauses the follow for 5 s after the finger lifts, then it
     // glides back to the line being sung.
@@ -1617,7 +1655,8 @@ internal fun LyricsView(
       else if (!following) { delay(5_000); following = true }
     }
     // Keep the sung line a little above the middle (further down on the big screen).
-    LaunchedEffect(current, following) {
+    // Also again when the meanings or the script change: the lines change height.
+    LaunchedEffect(current, following, meaning != null, latin != null, script) {
       if (current >= 0 && following) listState.animateScrollToItem((current - if (wide) 2 else if (large) 4 else 2).coerceAtLeast(0))
     }
     // Pinch to make the words bigger or smaller; remembered for next time.
@@ -1642,23 +1681,6 @@ internal fun LyricsView(
       }
     }) {
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = if (large) 24.dp else 16.dp, vertical = if (large) 40.dp else 14.dp)) {
-      if (meaningOn && meaningLang != null && (meaningNeedsPack || meaningBusy)) item(key = "meaning_pack") {
-        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-          Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (meaningBusy) {
-              CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
-              Text("Translating…", fontSize = 11.sp)
-            } else {
-              Text(
-                "To show the meaning, download ${com.storiq.app.data.audio.LyricsMeaning.languageName(meaningLang)} → English once (about 30 MB). After that it works offline.",
-                fontSize = 11.sp, modifier = Modifier.weight(1f)
-              )
-              Spacer(Modifier.width(6.dp))
-              SmallChip("Download", Icons.Default.Download) { meaningDownload = true }
-            }
-          }
-        }
-      }
       itemsIndexed(lyrics.lines) { i, line ->
         val active = i == current
         val english = latin?.getOrNull(i)
@@ -1694,7 +1716,19 @@ internal fun LyricsView(
         }
         val shownText = (if (script == AudioHub.SCRIPT_LATIN && english != null) english else line.text).ifBlank { "♪" }
         // The line being sung fills in word by word (karaoke style).
-        val sung = if (active && lyrics.synced && shownText == line.text) lyrics.sungChars(i, positionMs + offset).coerceAtMost(shownText.length) else -1
+        // In English letters the original's progress is carried over by proportion. Read inside
+        // a derived state, so only the sung line redraws as the clock moves, and only when the
+        // split moves to the next whole letter.
+        val sung by remember(active, lyrics, i, shownText, offset) {
+          derivedStateOf {
+            if (!active || !lyrics.synced || line.text.isBlank()) -1
+            else {
+              val done = lyrics.sungChars(i, clock.longValue + offset).coerceIn(0, line.text.length)
+              val n = if (shownText == line.text) done else (shownText.length * done / line.text.length)
+              safeSplit(shownText, n)
+            }
+          }
+        }
         Text(
           if (sung >= 0) androidx.compose.ui.text.buildAnnotatedString {
             withStyle(androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.primary)) { append(shownText.substring(0, sung)) }
@@ -1752,6 +1786,27 @@ internal fun LyricsView(
       }
       item {
         Text("From the ${lyrics.source}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+      }
+    }
+    // Meaning status sits over the top of the lyrics (not in the list, so the lines don't shift).
+    if (meaningOn && meaningLang != null && (meaningNeedsPack || meaningBusy)) {
+      Surface(
+        shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.align(Alignment.TopCenter).padding(8.dp).then(if (meaningBusy) Modifier else Modifier.fillMaxWidth())
+      ) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+          if (meaningBusy) {
+            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
+            Text("Translating…", fontSize = 11.sp)
+          } else {
+            Text(
+              "To show the meaning, download ${com.storiq.app.data.audio.LyricsMeaning.languageName(meaningLang)} → English once (about 30 MB). After that it works offline.",
+              fontSize = 11.sp, modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(6.dp))
+            SmallChip("Download", Icons.Default.Download) { meaningDownload = true }
+          }
+        }
       }
     }
     if (!following && lyrics.synced && current >= 0) {

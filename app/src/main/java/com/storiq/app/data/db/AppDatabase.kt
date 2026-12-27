@@ -50,7 +50,13 @@ data class AnalysisCacheEntity(
   /** First mobile number in the photo's text (catalogue seller), digits only. */
   val seller: String? = null,
   /** Fingerprint of the photo's words and numbers (0 = little text): tells look-alike receipts or posters apart. */
-  val textHash: Long? = null
+  val textHash: Long? = null,
+  /** Brightness spread (3rd-97th percentile), for hazy / washed-out photos. */
+  val contrast: Double? = null,
+  /** Share covered by a finger over the lens (0 = none). */
+  val finger: Double? = null,
+  /** Eyes open, 0..1, of the person with the most closed eyes; -1 = no faces. Similar sets only. */
+  val eyesOpen: Double? = null
 )
 
 @Dao
@@ -86,7 +92,7 @@ interface AnalysisCacheDao {
 
 @Database(
   entities = [CleanupHistoryEntity::class, AnalysisCacheEntity::class, PhotoVectorEntity::class],
-  version = 7,
+  version = 8,
   exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -121,6 +127,15 @@ abstract class AppDatabase : RoomDatabase() {
       }
     }
 
+    /** v8: contrast and finger-over-lens checks, eyes open for the best of similar shots. */
+    val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN contrast REAL")
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN finger REAL")
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN eyesOpen REAL")
+      }
+    }
+
     val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
       override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE analysis_cache ADD COLUMN textHash INTEGER")
@@ -143,7 +158,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     fun build(context: Context): AppDatabase =
       Room.databaseBuilder(context, AppDatabase::class.java, "storiq.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
   }

@@ -54,6 +54,8 @@ fun PhotosScreen(
     "Dark" to FileCategory.DARK_PHOTO,
     "Overexposed" to FileCategory.OVEREXPOSED,
     "Low-res" to FileCategory.LOW_RES,
+    "Finger" to FileCategory.FINGER_PHOTO,
+    "Hazy" to FileCategory.HAZY_PHOTO,
     "Documents" to FileCategory.DOCUMENT_PHOTO,
     "Memes" to FileCategory.MEME_TEXT,
     "Forwards" to FileCategory.PRODUCT_PHOTO,

@@ -1324,7 +1324,7 @@ object AudioHub {
     if (key != lineKey) {
       lineKey = key
       val raw = ly?.lines?.getOrNull(idx)?.text?.trim().orEmpty()
-      lineText = if (raw.isNotEmpty() && _lyricsScript.value != SCRIPT_ORIGINAL) Transliteration.toLatin(raw) ?: raw else raw
+      lineText = if (raw.isNotEmpty() && _lyricsScript.value != SCRIPT_ORIGINAL) latinLine(ly!!, idx) ?: raw else raw
     }
     val cover = _cover.value?.takeIf { it.id == id }
     val artist = if (lineText.isNotEmpty()) "\u266A $lineText" else base.artist?.toString()
@@ -1337,6 +1337,25 @@ object AudioHub {
     if (cover != null) b.setArtworkData(cover.bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER).setArtworkUri(artUri)
     runCatching { p.replaceMediaItem(index, item.buildUpon().setMediaMetadata(b.build()).build()) }
       .onFailure { Log.w(TAG, "Couldn't update the song details", it) }
+  }
+
+  // The lyrics in English letters for the lock screen, worked out once per song off the player's
+  // thread (converting on it at each line change held up playback and the lyrics).
+  private var latinFor: Lyrics? = null
+  private var latinLines: List<String?>? = null
+
+  /** Line [idx] in English letters, or null (not ready yet: the original shows meanwhile). */
+  private fun latinLine(ly: Lyrics, idx: Int): String? {
+    if (latinFor === ly) return latinLines?.getOrNull(idx)
+    latinFor = ly
+    latinLines = null
+    Thread({
+      val list = ly.lines.map { Transliteration.toLatin(it.text) }
+      main.post {
+        if (latinFor === ly) { latinLines = list; lineKey = ""; refreshLook() }
+      }
+    }, "StorIQ-latin").apply { priority = Thread.MIN_PRIORITY; start() }
+    return null
   }
 
   /** Puts the song's own details back on the song we changed (it may have moved or gone). */
