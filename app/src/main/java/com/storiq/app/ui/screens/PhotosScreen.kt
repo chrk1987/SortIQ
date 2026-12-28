@@ -428,7 +428,7 @@ fun PhotoFileCard(
       detailColor = MaterialTheme.colorScheme.secondary
     ) {
       if (file.isOriginal) Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(bottomEnd = 6.dp), modifier = Modifier.align(Alignment.TopStart)) {
-        Text("KEEP", fontSize = 7.sp, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp))
+        Text("KEEP", fontSize = 7.sp, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp))
       }
     }
     return
@@ -470,7 +470,7 @@ fun PhotoFileCard(
               text = "KEEP",
               style = MaterialTheme.typography.labelSmall,
               fontSize = 7.sp,
-              color = Color.White,
+              color = MaterialTheme.colorScheme.onPrimary,
               modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
             )
           }
