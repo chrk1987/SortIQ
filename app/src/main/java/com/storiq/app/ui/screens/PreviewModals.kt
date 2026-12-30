@@ -105,6 +105,8 @@ fun PhotoFullscreenPreview(
   var chromeVisible by remember { mutableStateOf(true) }
   var zoomed by remember { mutableStateOf(false) }
   var showInfo by remember { mutableStateOf(false) }
+  var textOf by remember { mutableStateOf<FileItem?>(null) }
+  textOf?.let { CopyTextDialog(it, onDismiss = { textOf = null }) }
   // Video full view (no bars, landscape for wide videos) and touch lock.
   var fullView by remember { mutableStateOf(false) }
   var locked by remember { mutableStateOf(false) }
@@ -216,6 +218,11 @@ fun PhotoFullscreenPreview(
             }
             IconButton(onClick = { shareFile(context, activeFile) }) {
               Icon(Icons.Default.Share, contentDescription = "Share or back up", tint = Color.White)
+            }
+          }
+          if (!activeFile.isVideo && com.storiq.app.data.TextReader.canRead(activeFile)) {
+            IconButton(onClick = { textOf = activeFile }) {
+              Icon(Icons.Default.TextSnippet, contentDescription = "Copy the text in this photo", tint = Color.White)
             }
           }
         }

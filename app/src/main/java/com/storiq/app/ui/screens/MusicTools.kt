@@ -54,7 +54,7 @@ fun MusicToolSheet(tool: MusicTool, allAudio: List<FileItem>, onClose: () -> Uni
         MusicTool.YEAR -> YearSheet(allAudio)
         MusicTool.DETAILS -> DetailsSheet(allAudio)
         MusicTool.SEND -> SendSongsSheet(allAudio)
-        MusicTool.TOGETHER -> ListenTogetherSheet()
+        MusicTool.TOGETHER -> ListenTogetherSheet(allAudio)
       }
     }
   }

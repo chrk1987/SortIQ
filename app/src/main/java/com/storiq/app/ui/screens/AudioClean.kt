@@ -116,6 +116,23 @@ internal fun CleanAudioScreen(
   }
   var sendList by remember { mutableStateOf<List<FileItem>?>(null) }
   sendList?.let { SendFilesSheet(it, onClose = { sendList = null }) }
+  val voiceContext = LocalContext.current
+  // Say a song: a clear match plays at once (with the other matches after it); otherwise the words go in the search.
+  val voice = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
+    val heard = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS).orEmpty()
+    if (heard.isEmpty()) return@rememberLauncherForActivityResult
+    val ranked = com.storiq.app.data.audio.VoicePick.rank(heard, allAudio)
+    val top = ranked.firstOrNull()
+    val second = ranked.getOrNull(1)?.second ?: 0f
+    if (top != null && top.second >= 0.75f && top.second - second >= 0.1f) {
+      onPlayAudio(ranked.map { it.first }, 0)
+      android.widget.Toast.makeText(voiceContext, "Playing ${top.first.songTitle}", android.widget.Toast.LENGTH_SHORT).show()
+    } else {
+      lib.query = heard.first()
+      searching = true
+      if (ranked.isEmpty()) android.widget.Toast.makeText(voiceContext, "No song matched \"${heard.first()}\"", android.widget.Toast.LENGTH_SHORT).show()
+    }
+  }
   BackHandler(enabled = selectMode) { endSelection() }
   BackHandler(enabled = !selectMode && searching) { searching = false; lib.query = "" }
   BackHandler(enabled = !selectMode && !searching && lib.open != null) { lib.open = null }
@@ -132,7 +149,15 @@ internal fun CleanAudioScreen(
         onSend = { sendList = selected }
       )
       searching -> SearchBar(lib) { searching = false; lib.query = "" }
-      else -> TitleBar(lib, allAudio, refreshing, onSearch = { searching = true }, onSelect = { selecting = true }, onRefresh = { onRefresh(true) }, onClassic = onClassic)
+      else -> TitleBar(lib, allAudio, refreshing, onSearch = { searching = true }, onSelect = { selecting = true }, onRefresh = { onRefresh(true) }, onClassic = onClassic, onVoice = {
+        val ask = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+          .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+          .putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+          .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Say a song, film or singer")
+        runCatching { voice.launch(ask) }.onFailure {
+          android.widget.Toast.makeText(voiceContext, "This phone has no voice typing. Turn on Google voice typing in Settings.", android.widget.Toast.LENGTH_LONG).show()
+        }
+      })
     }
     if (allAudio.isNotEmpty() && lib.open == null) CleanTabs(lib)
 
@@ -166,7 +191,7 @@ internal fun CleanAudioScreen(
 @Composable
 private fun TitleBar(
   lib: AudioLibraryState, allAudio: List<FileItem>, refreshing: Boolean,
-  onSearch: () -> Unit, onSelect: () -> Unit, onRefresh: () -> Unit, onClassic: () -> Unit
+  onSearch: () -> Unit, onSelect: () -> Unit, onRefresh: () -> Unit, onClassic: () -> Unit, onVoice: () -> Unit = {}
 ) {
   var menu by remember { mutableStateOf(false) }
   var tool by remember { mutableStateOf<MusicTool?>(null) }
@@ -174,6 +199,7 @@ private fun TitleBar(
   Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
     Text("Audio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
     if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+    IconButton(onClick = onVoice) { Icon(Icons.Default.Mic, "Say a song to play it") }
     IconButton(onClick = onSearch, modifier = Modifier.testTag("audio_search")) { Icon(Icons.Default.Search, "Search songs") }
     Box {
       IconButton(onClick = { menu = true }, modifier = Modifier.testTag("audio_menu")) { Icon(Icons.Default.MoreVert, "More options") }

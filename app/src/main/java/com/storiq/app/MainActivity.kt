@@ -448,6 +448,7 @@ class MainActivity : FragmentActivity() {
                   onMakePdfByMonth = { viewModel.makePdfByMonth(it) },
                   onStraighten = { viewModel.straighten(it) },
                   onHide = { items -> if (allFilesAccess) viewModel.hideInVault(items) else openAllFilesSettings() },
+                  onFine = { viewModel.markFine(it) },
                   onOpenVault = openVault,
                   onNavigateToCleanup = { showCleanupModal = true }
                 )

@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.QueueMusic
@@ -80,13 +89,28 @@ internal fun SendSongsSheet(allAudio: List<FileItem>) {
   var query by remember { mutableStateOf("") }
   val share by SongShare.state.collectAsStateWithLifecycle()
   var noWifi by remember { mutableStateOf(false) }
+  var history by remember { mutableStateOf(false) }
+  if (history) TransferHistoryDialog(onDismiss = { history = false })
   DisposableEffect(Unit) { onDispose { SongShare.stop() } }
   val chosen = songs.filter { it.id in picked }
   val bytes = chosen.sumOf { it.fileSizeBytes }
 
   Text("Send songs to a phone", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+  val move by com.storiq.app.data.audio.PhoneMove.state.collectAsStateWithLifecycle()
+  var scanning by remember { mutableStateOf(false) }
+  if (scanning) QrScanDialog(
+    title = "Scan the new phone's code",
+    note = "On the new phone open StorIQ → Music ⋮ → Send songs to a phone → Receive from another phone, and scan the code it shows. Both phones on the same Wi-Fi (or the new phone on this one's hotspot).",
+    onResult = { link ->
+      scanning = false
+      if (com.storiq.app.data.audio.PhoneMove.parse(link) == null) android.widget.Toast.makeText(context, "That isn't a StorIQ receive code", android.widget.Toast.LENGTH_LONG).show()
+      else scope.launch(Dispatchers.IO) { com.storiq.app.data.audio.PhoneMove.send(context, link, songs) }
+    },
+    onDismiss = { scanning = false }
+  )
+  move?.let { m -> PhoneMovePanel(m); return }
   val s = share
-  if (s != null) { WifiLinkPanel(s); return }
+  if (s != null) { WifiLinkPanel(s, allAudio); return }
   Text(
     "Pick songs, then send them by Quick Share (Android phones, about 10–50× faster than Bluetooth) or by a Wi-Fi link any phone can open, even an iPhone. Lyrics go along. Receive works the same way in reverse.",
     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
@@ -97,6 +121,16 @@ internal fun SendSongsSheet(allAudio: List<FileItem>) {
     if (favourites.isNotEmpty()) SmallChip("Favourites ${favourites.size}", Icons.Default.Favorite) { picked = picked + favourites.filter { id -> songs.any { it.id == id } } }
     playlists.forEach { (name, ids) -> SmallChip("$name ${ids.size}", Icons.Default.QueueMusic) { picked = picked + ids.filter { id -> songs.any { it.id == id } } } }
     if (picked.isNotEmpty()) SmallChip("Clear", Icons.Default.RadioButtonUnchecked) { picked = emptySet() }
+    SmallChip("History", Icons.Default.History) { history = true }
+  }
+  // Whole folders: every song in one tap.
+  val folders = remember(songs) { songs.groupBy { songFolder(it) }.filterKeys { it.isNotBlank() }.toList().sortedByDescending { it.second.size } }
+  if (folders.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    folders.forEach { (name, list) ->
+      val ids = list.map { it.id }
+      val on = ids.all { it in picked }
+      SmallChip("$name ${list.size}", Icons.Default.Folder, selected = on) { picked = if (on) picked - ids.toSet() else picked + ids }
+    }
   }
   OutlinedTextField(
     value = query, onValueChange = { query = it }, singleLine = true,
@@ -166,6 +200,37 @@ internal fun SendSongsSheet(allAudio: List<FileItem>) {
       }
     }
   ) { Icon(Icons.Default.Download, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Receive from another phone", fontSize = 12.sp) }
+  OutlinedButton(
+    enabled = songs.isNotEmpty(), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+    onClick = { scanning = true }
+  ) { Icon(Icons.Default.PhoneAndroid, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Move everything to a new phone", fontSize = 12.sp) }
+  Text(
+    "All ${songs.size} songs (${Formatters.size(songs.sumOf { it.fileSizeBytes })}), their lyrics, playlists, favourites and settings, straight to the new phone's StorIQ. Songs it already has are skipped.",
+    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp)
+  )
+}
+
+/** Progress of moving everything to a new phone. */
+@Composable
+private fun PhoneMovePanel(m: com.storiq.app.data.audio.PhoneMove.Progress) {
+  Text(if (m.finished) (if (m.error == null) "All sent to the new phone" else "Moving stopped") else "Moving to the new phone…",
+    fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
+  LinearProgressIndicator(
+    progress = { if (m.totalBytes > 0) (m.bytes.toFloat() / m.totalBytes).coerceIn(0f, 1f) else (m.done.toFloat() / m.total.coerceAtLeast(1)) },
+    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+  )
+  Text("${m.done} of ${m.total} · ${Formatters.size(m.bytes)} of ${Formatters.size(m.totalBytes)}" +
+    (if (m.skipped > 0) " · ${m.skipped} already there" else "") + (if (m.failed > 0) " · ${m.failed} not sent" else ""),
+    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  if (m.current.isNotBlank()) Text(m.current, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+  m.error?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp)) }
+  if (m.finished && m.error == null) Text("On the new phone tap Restore playlists, favourites and settings.", fontSize = 11.sp,
+    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+  Spacer(Modifier.size(10.dp))
+  OutlinedButton(
+    onClick = { if (m.finished) com.storiq.app.data.audio.PhoneMove.clear() else com.storiq.app.data.audio.PhoneMove.stop() },
+    shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()
+  ) { Text(if (m.finished) "Done" else "Stop", fontSize = 13.sp) }
 }
 
 /**
@@ -173,11 +238,11 @@ internal fun SendSongsSheet(allAudio: List<FileItem>) {
  * by All Files (send any files).
  */
 @Composable
-internal fun WifiLinkPanel(s: SongShare.State) {
+internal fun WifiLinkPanel(s: SongShare.State, allAudio: List<FileItem> = emptyList()) {
   val qr = remember(s.url) { PartyQueue.qr(s.url) }
   val what = if (s.onlySongs) "songs" else "files"
   Text(
-    if (s.receiving) "On the other phone (same Wi-Fi, or joined to your hotspot) scan this with the camera, tap Choose files and pick what to send. Songs go to Music, photos to Pictures, videos to Movies, the rest to Download, each in StorIQ Received."
+    if (s.receiving) "Moving from an old phone with StorIQ? On it open Send songs to a phone → Move everything to a new phone and scan this. Any other phone: scan this with the camera, tap Choose files and pick what to send. Songs go to Music, photos to Pictures, videos to Movies, the rest to Download, each in StorIQ Received."
     else "On the other phone (same Wi-Fi, or joined to your hotspot) scan this with the camera and tap Download all, or Save on single $what. Keep this open until it finishes.",
     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
   )
@@ -190,6 +255,8 @@ internal fun WifiLinkPanel(s: SongShare.State) {
       if (s.received == 0 && s.receivedBytes == 0L) "Waiting for files…" else "Received ${s.received} · ${Formatters.size(s.receivedBytes)}",
       fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp)
     )
+    if (s.skipped > 0) Text("${s.skipped} skipped: already on this phone", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    RestoreReceived(s.backupWaiting, allAudio)
     if (s.lastReceived.isNotBlank()) Text("Last: ${s.lastReceived}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
   } else {
     Text("${s.songs} $what · ${Formatters.size(s.bytes)}", fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
@@ -265,6 +332,58 @@ internal fun quickShare(context: android.content.Context, files: List<FileItem>)
     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
   }
   context.startActivity(Intent.createChooser(send, "Send with Quick Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  com.storiq.app.data.audio.TransferLog.add(context, com.storiq.app.data.audio.TransferLog.Entry(
+    System.currentTimeMillis(), true, if (files.size == 1) files[0].title else "${files.size} files by Quick Share", files.sumOf { it.fileSizeBytes },
+    if (files.size == 1) files[0].uri?.toString().orEmpty() else "", if (files.size == 1) files[0].mimeType else ""
+  ))
+}
+
+/** The folder a song is in (its own folder name). */
+internal fun songFolder(f: FileItem): String =
+  f.folder.ifBlank { f.filePath?.substringBeforeLast('/', "")?.substringAfterLast('/').orEmpty() }
+
+/** What was sent and received, newest first. Received files open from here. */
+@Composable
+internal fun TransferHistoryDialog(onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  var list by remember { mutableStateOf(com.storiq.app.data.audio.TransferLog.all(context)) }
+  val fmt = remember { java.text.SimpleDateFormat("d MMM, h:mm a", java.util.Locale.getDefault()) }
+  androidx.compose.material3.AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Sent and received", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+    text = {
+      if (list.isEmpty()) Text("Nothing yet. Files you send or receive show here.", fontSize = 13.sp)
+      else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+        items(list.size) { i ->
+          val e = list[i]
+          val canOpen = !e.sent && e.uri.isNotBlank()
+          Row(
+            Modifier.fillMaxWidth().clickable(enabled = canOpen) {
+              runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.parse(e.uri), e.mime.ifBlank { "*/*" })
+                  .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+              }
+            }.padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Icon(if (e.sent) Icons.Default.Send else Icons.Default.Download, null, Modifier.size(16.dp),
+              tint = if (e.sent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+              Text(e.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Text("${if (e.sent) "Sent" else "Received"} · ${fmt.format(java.util.Date(e.at))}${if (e.bytes > 0) " · " + Formatters.size(e.bytes) else ""}",
+                fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (canOpen) Text("Open", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+          }
+        }
+      }
+    },
+    confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Close") } },
+    dismissButton = {
+      if (list.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { com.storiq.app.data.audio.TransferLog.clear(context); list = emptyList() }) { Text("Clear") }
+    }
+  )
 }
 
 /**
@@ -272,14 +391,14 @@ internal fun quickShare(context: android.content.Context, files: List<FileItem>)
  * running when the sheet closes (so you can pick songs); stop it here, or it ends after 4 hours.
  */
 @Composable
-internal fun ListenTogetherSheet() {
+internal fun ListenTogetherSheet(allAudio: List<FileItem>) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val st by com.storiq.app.data.audio.ListenTogether.state.collectAsStateWithLifecycle()
   var noWifi by remember { mutableStateOf(false) }
   Text("Listen together", fontSize = 15.sp, fontWeight = FontWeight.Bold)
   Text(
-    "Other phones on your Wi-Fi (or joined to your hotspot) play the same song at the same moment, so the room sounds fuller. They scan the code with the camera and tap Join: no app needed, even an iPhone. Pause, skip or seek here and they follow.",
+    "Other phones on your Wi-Fi (or joined to your hotspot) play the same song at the same moment, so the room sounds fuller. They scan the code with the camera and tap Join: no app needed, even an iPhone. Pause, skip or seek here and they follow. They see the lyrics scroll and can ask for songs from your library.",
     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
   )
   val s = st
@@ -287,7 +406,7 @@ internal fun ListenTogetherSheet() {
     if (noWifi) Text("Connect to Wi-Fi or turn on your hotspot first, then try again.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(bottom = 6.dp))
     Button(
       shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth(),
-      onClick = { scope.launch { noWifi = withContext(Dispatchers.IO) { runCatching { com.storiq.app.data.audio.ListenTogether.start(context) }.getOrNull() } == null } }
+      onClick = { scope.launch { noWifi = withContext(Dispatchers.IO) { runCatching { com.storiq.app.data.audio.ListenTogether.start(context, allAudio) }.getOrNull() } == null } }
     ) { Icon(Icons.Default.Wifi, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Start", fontSize = 12.sp) }
     return
   }
@@ -300,6 +419,24 @@ internal fun ListenTogetherSheet() {
     when (s.listeners) { 0 -> "No one listening yet"; 1 -> "1 phone listening"; else -> "${s.listeners} phones listening" },
     fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp)
   )
+  Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Text("Add their requests without asking", fontSize = 13.sp, modifier = Modifier.weight(1f))
+    com.storiq.app.ui.components.AppSwitch(checked = s.autoAdd, onCheckedChange = { on -> com.storiq.app.data.audio.ListenTogether.setAutoAdd(on) })
+  }
+  if (s.requests.isNotEmpty()) {
+    Text("Asked for", fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
+    s.requests.forEach { r ->
+      Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+          Text(r.song.songTitle, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(listOf(r.song.songArtist, r.from).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+        SmallChip("Play next", Icons.Default.CheckCircle) { com.storiq.app.data.audio.ListenTogether.approve(context, r) }
+        Spacer(Modifier.width(6.dp))
+        SmallChip("No", Icons.Default.Close) { com.storiq.app.data.audio.ListenTogether.decline(r) }
+      }
+    }
+  }
   Text(
     "Each phone's speaker has its own small delay: if one sounds behind, tap Ahead on it. Bluetooth speakers add more delay than phone speakers. It stays on when you close this.",
     fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)
@@ -314,4 +451,88 @@ internal fun ListenTogetherSheet() {
 internal fun estimate(bytes: Long): String {
   fun t(sec: Long) = when { sec < 60 -> "${sec.coerceAtLeast(1)} s"; sec < 3600 -> "${sec / 60} min"; else -> "${sec / 3600} h ${sec % 3600 / 60} min" }
   return "about ${t(bytes / (8L * 1024 * 1024))} over Wi-Fi (Bluetooth: ${t(bytes / (200L * 1024))})"
+}
+
+/**
+ * The words in a photo or PDF, read on the phone, ready to select and copy. Phone numbers, emails
+ * and links found are shown as chips: tap one to copy just that.
+ */
+@Composable
+internal fun CopyTextDialog(item: FileItem, onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+  var text by remember(item.id) { mutableStateOf<String?>(null) }
+  var page by remember(item.id) { mutableStateOf("") }
+  LaunchedEffect(item.id) {
+    text = withContext(Dispatchers.Default) {
+      runCatching { com.storiq.app.data.TextReader.read(context, item) { p, n -> page = "page $p of $n" } }.getOrDefault("")
+    }
+  }
+  fun copy(s: String, what: String) {
+    clipboard.setText(androidx.compose.ui.text.AnnotatedString(s))
+    android.widget.Toast.makeText(context, "$what copied", android.widget.Toast.LENGTH_SHORT).show()
+  }
+  FullScreenDialog(onDismissRequest = onDismiss) {
+    androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+      Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 18.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          androidx.compose.material3.IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
+          Column(Modifier.weight(1f)) {
+            Text("Text in this file", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(item.title, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+          val t = text
+          if (!t.isNullOrBlank()) androidx.compose.material3.TextButton(onClick = { copy(t, "All the text") }) { Text("Copy all", fontSize = 12.sp) }
+        }
+        val t = text
+        when {
+          t == null -> {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
+            Text("Reading the words${if (page.isNotBlank()) ", $page" else ""}…", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+          }
+          t.isBlank() -> Text("No words found in this file.", fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp))
+          else -> {
+            val bits = remember(t) { com.storiq.app.data.TextReader.findBits(t) }
+            if (bits.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              bits.forEach { b -> SmallChip(b, Icons.Default.ContentCopy) { copy(b, b) } }
+            }
+            Text("Hold on the text to select part of it.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            androidx.compose.foundation.text.selection.SelectionContainer {
+              Text(t, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+
+/** Playlists, favourites and settings that came from the old phone: put them in place, then restart. */
+@Composable
+private fun RestoreReceived(arrived: Boolean, allAudio: List<FileItem>) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var restored by remember { mutableStateOf<String?>(null) }
+  val file = remember(arrived, restored) { SongShare.receivedBackup(context) }
+  if (restored != null) {
+    Text(restored!!, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+    SmallChip("Restart StorIQ", Icons.Default.RestartAlt, selected = true) { com.storiq.app.data.audio.MusicBackup.restartApp(context) }
+    return
+  }
+  if (file == null) return
+  Button(
+    shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    onClick = {
+      scope.launch {
+        val r = withContext(Dispatchers.IO) { runCatching { com.storiq.app.data.audio.MusicBackup.restore(context, android.net.Uri.fromFile(file), allAudio) }.getOrNull() }
+        restored = if (r == null) "Couldn't read the settings from the old phone." else {
+          file.delete()
+          "Restored ${r.summary.playlists} playlists, ${r.summary.favourites} favourites and ${r.summary.lyrics} lyrics for ${r.matched} songs" +
+            (if (r.missing > 0) " (${r.missing} songs aren't on this phone yet)" else "") + ". Restart StorIQ to use them."
+        }
+      }
+    }
+  ) { Text("Restore playlists, favourites and settings", fontSize = 12.sp) }
+  Text("Wait until all the songs have arrived first, so they're matched.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

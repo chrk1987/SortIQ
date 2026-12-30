@@ -90,6 +90,7 @@ object ScanSnapshot {
     if (f.origin.isNotEmpty()) put("or", f.origin)
     if (f.artist.isNotEmpty()) put("ar", f.artist)
     if (f.album.isNotEmpty()) put("al", f.album)
+    if (!f.measure.isNaN() && !f.measure.isInfinite()) put("me", f.measure)
   }
 
   private fun item(o: JSONObject): FileItem? = runCatching {
@@ -106,7 +107,7 @@ object ScanSnapshot {
       bucket = o.optString("b").takeIf { it.isNotEmpty() }?.let { WhatsAppBucket.valueOf(it) },
       topic = o.optString("tp"), seller = o.optString("sl"), repeats = o.optInt("rp"),
       storage = o.optString("st"), folder = o.optString("fo"), origin = o.optString("or"),
-      artist = o.optString("ar"), album = o.optString("al")
+      artist = o.optString("ar"), album = o.optString("al"), measure = o.optDouble("me", Double.NaN)
     )
   }.getOrNull() // a category from a newer or older version: skipped
 }

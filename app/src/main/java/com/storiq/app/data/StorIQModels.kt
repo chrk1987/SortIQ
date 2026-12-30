@@ -97,7 +97,9 @@ data class FileItem(
   val origin: String = "",
   /** Audio only: artist and album from the media library ("" when unknown). */
   val artist: String = "",
-  val album: String = ""
+  val album: String = "",
+  /** What a photo check measured (sharpness, brightness, grain, tilt…), for learning; NaN if none. */
+  val measure: Double = Double.NaN
 ) {
   val isVideo: Boolean get() = mimeType.startsWith("video/")
   val isImage: Boolean get() = mimeType.startsWith("image/")
@@ -191,7 +193,11 @@ enum class FileCategory {
   /** Camera photos whose horizon or walls lean: a straightened copy can be saved. */
   TILTED_PHOTO,
   /** Dark camera photos full of grain (noise). */
-  GRAINY_PHOTO
+  GRAINY_PHOTO,
+  /** WhatsApp's older daily chat backups (the newest one is kept). */
+  OLD_CHAT_BACKUP,
+  /** Folders under Android/media or Android/obb left by apps that were uninstalled. */
+  APP_LEFTOVER
 }
 
 /** Quality presets for photo/video compression. */

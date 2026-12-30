@@ -65,6 +65,8 @@ class MediaDeleter(private val context: Context) {
             // A thumbnail cache is emptied; the folder stays for the gallery to refill.
             f.isDirectory && item.category == FileCategory.THUMB_CACHE ->
               (f.listFiles() ?: emptyArray()).all { it.deleteRecursively() }
+            // An uninstalled app's folder: everything in it goes (the user confirmed the list).
+            f.isDirectory && item.category == FileCategory.APP_LEFTOVER -> f.deleteRecursively()
             f.isDirectory -> f.walkTopDown().none { it.isFile } && f.deleteRecursively()
             toBin && item.category == FileCategory.ALL_FILES && RecycleBin.moveIn(f) -> true
             else -> f.delete()

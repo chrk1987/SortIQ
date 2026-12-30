@@ -48,6 +48,8 @@ object SongShare {
     val receivedBytes: Long = 0,
     val lastReceived: String = "",
     val onlySongs: Boolean = true,
+    val skipped: Int = 0,
+    val backupWaiting: Boolean = false,
   )
 
   private val _state = MutableStateFlow<State?>(null)
@@ -180,6 +182,7 @@ object SongShare {
         val item = req.query["i"]?.toIntOrNull()?.let { list.getOrNull(it) } ?: return text(client, "404 Not Found", "text/plain", "")
         sendFile(client, item, rangeStart(req.headers["range"]), attachment = true)
         done()
+        appContext?.let { TransferLog.add(it, TransferLog.Entry(System.currentTimeMillis(), true, item.title, item.fileSizeBytes, item.uri?.toString().orEmpty(), item.mimeType)) }
       }
       "/lrc" -> {
         val song = req.query["i"]?.toIntOrNull()?.let { list.getOrNull(it) } ?: return text(client, "404 Not Found", "text/plain", "")
@@ -266,6 +269,7 @@ object SongShare {
     zip.finish()
     out.flush()
     done()
+    TransferLog.add(ctx, TransferLog.Entry(System.currentTimeMillis(), true, "${list.size} files in one .zip", list.sumOf { it.fileSizeBytes }, "", "application/zip"))
   }
 
   // ------------------------------------------------------------------ receiving
@@ -295,6 +299,17 @@ object SongShare {
     client.soTimeout = 60_000
     val length = req.headers["content-length"]?.toLongOrNull() ?: return text(client, "411 Length Required", "text/plain", "")
     val name = safeName(req.query["name"].orEmpty().substringAfterLast('/').substringAfterLast('\\')).ifBlank { "file" }
+    if (name.endsWith(PhoneMove.BACKUP_EXT)) {
+      // Playlists, favourites and settings from the old phone: kept until the user restores them.
+      if (length > 64L * 1024 * 1024) return text(client, "413 Payload Too Large", "text/plain", "")
+      val f = java.io.File(ctx.filesDir, "received" + PhoneMove.BACKUP_EXT)
+      f.outputStream().use { out ->
+        val buf = ByteArray(64 * 1024); var left = length
+        while (left > 0) { val n = req.body.read(buf, 0, minOf(buf.size.toLong(), left).toInt()); if (n < 0) throw java.io.EOFException(); out.write(buf, 0, n); left -= n }
+      }
+      _state.value?.let { _state.value = it.copy(backupWaiting = true, lastReceived = "Playlists, favourites and settings") }
+      return text(client, "200 OK", "text/plain", "ok")
+    }
     if (name.endsWith(".lrc", ignoreCase = true)) {
       if (length > 512 * 1024) return text(client, "413 Payload Too Large", "text/plain", "")
       val body = ByteArray(length.toInt()).also { readFully(req.body, it) }
@@ -306,10 +321,32 @@ object SongShare {
     val free = runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE)
     if (length > free - 200L * 1024 * 1024) return text(client, "507 Insufficient Storage", "text/plain", "This phone is nearly full.")
     val mime = mimeOf(name)
+    // Already here (same name and size): skip it, so there are no copies.
+    alreadyHere(ctx, name, length)?.let {
+      skipped(name)
+      return text(client, "200 OK", "text/plain", "already")
+    }
     val saved = runCatching { save(ctx, name, mime, req.body, length) }.onFailure { Log.w(TAG, "Receive failed: $name", it) }.getOrNull()
     if (saved == null) return text(client, "500 Internal Server Error", "text/plain", "Couldn't save $name")
     gotOne(name)
+    TransferLog.add(ctx, TransferLog.Entry(System.currentTimeMillis(), false, name, length, saved.toString(), mime))
     text(client, "200 OK", "text/plain", "ok")
+  }
+
+  /** The music backup that came from another phone, if one is waiting to be restored. */
+  fun receivedBackup(context: Context): java.io.File? = java.io.File(context.filesDir, "received" + PhoneMove.BACKUP_EXT).takeIf { it.exists() }
+
+  /** A file on this phone with the same name and size, or null. */
+  internal fun alreadyHere(ctx: Context, name: String, size: Long): Uri? = runCatching {
+    val files = MediaStore.Files.getContentUri("external")
+    ctx.contentResolver.query(
+      files, arrayOf(MediaStore.MediaColumns._ID),
+      "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.SIZE} = ?", arrayOf(name, size.toString()), null
+    )?.use { c -> if (c.moveToFirst()) android.content.ContentUris.withAppendedId(files, c.getLong(0)) else null }
+  }.getOrNull()
+
+  private fun skipped(name: String) {
+    _state.value?.let { _state.value = it.copy(skipped = it.skipped + 1, lastReceived = "$name (already here)") }
   }
 
   private fun gotOne(name: String) {
@@ -444,7 +481,7 @@ input{display:none}ul{list-style:none;padding:0;margin:14px 0}li{padding:8px 2px
 .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.s{font-size:11px;color:#999}
 progress{width:100%;height:6px}
 </style></head><body><h1>Send to this phone</h1>
-<p>Pick songs, photos, videos or any files. They go straight over Wi-Fi, many times faster than Bluetooth. Lyrics (.lrc) sent with songs are kept for them. Keep this page open until every file says Done.</p>
+<p>Pick songs, photos, videos or any files. They go straight over Wi-Fi, many times faster than Bluetooth. Lyrics (.lrc) sent with songs are kept for them. Files that phone already has are skipped. Keep this page open until every file says Done.</p>
 <label>Choose files<input id="f" type="file" multiple></label><ul id="list"></ul><script>
 const k=new URLSearchParams(location.search).get('k'),list=document.getElementById('list');
 function row(file){const li=document.createElement('li'),n=document.createElement('div'),s=document.createElement('div'),p=document.createElement('progress');
@@ -452,7 +489,7 @@ n.className='n';n.textContent=file.name;s.className='s';s.textContent='Waiting';
 function up(file,r){return new Promise(done=>{const x=new XMLHttpRequest();
 x.open('PUT','/up?k='+k+'&name='+encodeURIComponent(file.name));
 x.upload.onprogress=e=>{if(e.lengthComputable){r.p.value=e.loaded/e.total;r.s.textContent=Math.round(e.loaded/e.total*100)+'%'}};
-x.onload=()=>{r.s.textContent=x.status==200?'Done':'Not saved: '+(x.responseText||x.status);r.p.value=1;done()};
+x.onload=()=>{r.s.textContent=x.status==200?(x.responseText=='already'?'Already on that phone: skipped':'Done'):'Not saved: '+(x.responseText||x.status);r.p.value=1;done()};
 x.onerror=()=>{r.s.textContent='Stopped: check the Wi-Fi and send it again';done()};x.send(file)})}
 document.getElementById('f').onchange=async e=>{const fs=[...e.target.files];e.target.value='';
 const rows=fs.map(row);for(let i=0;i<fs.length;i++){rows[i].s.textContent='Sending';await up(fs[i],rows[i])}};

@@ -1,5 +1,9 @@
 package com.storiq.app.ui.screens
 
+import androidx.compose.foundation.combinedClickable
+
+import kotlinx.coroutines.launch
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -238,6 +242,7 @@ fun HomeScreen(
 
       item { PhoneHealthCard(onClearCache = onClearCache) }
       item { OnThisDayCard(reload = summary.lastScanMillis) }
+      item { TripsCard(reload = summary.lastScanMillis) }
 
       if (mediaAccess == MediaAccess.PARTIAL) {
         item { Padded {
@@ -648,6 +653,28 @@ fun HomeScreen(
               icon = Icons.Default.FolderOff,
               accentColor = categoryAccent(),
               onClick = { onNavigateToCategory(FileCategory.HIDDEN_APP_MEDIA) }
+            )
+          }
+
+          if (files.any { it.category == FileCategory.OLD_CHAT_BACKUP }) {
+            CategoryCard(
+              title = "Old Chat Backups",
+              subtitle = "${catFiles(FileCategory.OLD_CHAT_BACKUP).size} older WhatsApp backups; the newest is kept",
+              sizeText = catSize(FileCategory.OLD_CHAT_BACKUP),
+              icon = Icons.Default.Backup,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.OLD_CHAT_BACKUP) }
+            )
+          }
+
+          if (files.any { it.category == FileCategory.APP_LEFTOVER }) {
+            CategoryCard(
+              title = "Leftover App Folders",
+              subtitle = "${catFiles(FileCategory.APP_LEFTOVER).size} folders from apps you uninstalled",
+              sizeText = catSize(FileCategory.APP_LEFTOVER),
+              icon = Icons.Default.FolderDelete,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.APP_LEFTOVER) }
             )
           }
 
@@ -1186,6 +1213,122 @@ private fun OnThisDayCard(reload: Long) {
               "${m.year}", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold,
               modifier = Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 4.dp, vertical = 1.dp)
             )
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Trips: photos from days away from home, grouped and named. The first time it asks to read where
+ * photos were taken (Android 10+), then reads each photo once (kept for next time).
+ */
+@Composable
+private fun TripsCard(reload: Long) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  val prefs = remember { context.getSharedPreferences("storiq_trips", android.content.Context.MODE_PRIVATE) }
+  var on by remember { mutableStateOf(prefs.getBoolean("on", false)) }
+  var trips by remember { mutableStateOf<List<com.storiq.app.data.Trips.Trip>?>(null) }
+  var reading by remember { mutableStateOf<String?>(null) }
+  var open by remember { mutableStateOf<com.storiq.app.data.Trips.Trip?>(null) }
+  open?.let { t -> TripDialog(t, onDismiss = { open = null }) }
+  fun run() {
+    reading = "Reading where your photos were taken…"
+    scope.launch {
+      trips = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        com.storiq.app.data.Trips.find(context) { d, n -> if (n > 0) reading = "Reading where your photos were taken: $d of $n" }
+      }
+      reading = null
+    }
+  }
+  val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+    if (ok) { on = true; prefs.edit().putBoolean("on", true).apply(); run() }
+    else android.widget.Toast.makeText(context, "Trips needs to read where photos were taken", android.widget.Toast.LENGTH_SHORT).show()
+  }
+  fun start() {
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+      androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_MEDIA_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    ) ask.launch(android.Manifest.permission.ACCESS_MEDIA_LOCATION)
+    else { on = true; prefs.edit().putBoolean("on", true).apply(); run() }
+  }
+  LaunchedEffect(reload, on) { if (on && reading == null) run() }
+  val list = trips
+  if (on && list != null && list.isEmpty() && reading == null) return
+  Card(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+  ) {
+    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Text("Trips", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+      when {
+        !on -> {
+          Text("Your photos from days away, grouped by trip and named by place. Read on your phone from each photo's saved location.",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          SmallChip("Find my trips", Icons.Default.Place) { start() }
+        }
+        reading != null && list == null -> Text(reading!!, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        list != null -> {
+          Text("${list.size} ${if (list.size == 1) "trip" else "trips"} · ${list.sumOf { it.photos.size }} photos", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+            items(list.size) { i ->
+              val t = list[i]
+              Column(Modifier.width(120.dp).clickable { open = t }) {
+                Box(Modifier.size(120.dp, 84.dp).clip(RoundedCornerShape(8.dp))) {
+                  FileThumbnail(t.photos[t.photos.size / 2], Modifier.fillMaxSize())
+                  Text("${t.photos.size}", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 4.dp, vertical = 1.dp))
+                }
+                Text(t.name, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/** One trip's photos: tap to open, hold to select, send the picked ones (or all). */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun TripDialog(trip: com.storiq.app.data.Trips.Trip, onDismiss: () -> Unit) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var picked by remember { mutableStateOf(emptySet<String>()) }
+  var send by remember { mutableStateOf<List<FileItem>?>(null) }
+  send?.let { SendFilesSheet(it, onClose = { send = null }) }
+  FullScreenDialog(onDismissRequest = onDismiss) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+      Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
+          Column(Modifier.weight(1f)) {
+            Text(trip.name, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (picked.isEmpty()) "${trip.photos.size} photos · hold one to pick" else "${picked.size} picked", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          TextButton(onClick = { send = if (picked.isEmpty()) trip.photos else trip.photos.filter { it.id in picked } }) {
+            Text(if (picked.isEmpty()) "Send all" else "Send", fontSize = 12.sp)
+          }
+        }
+        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+          columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(96.dp),
+          horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp),
+          modifier = Modifier.fillMaxSize().padding(top = 6.dp)
+        ) {
+          items(trip.photos.size) { i ->
+            val f = trip.photos[i]
+            val sel = f.id in picked
+            Box(
+              Modifier.aspectRatio(1f).clip(RoundedCornerShape(4.dp)).combinedClickable(
+                onClick = { if (picked.isNotEmpty()) picked = if (sel) picked - f.id else picked + f.id else openWith(context, f) },
+                onLongClick = { picked = if (sel) picked - f.id else picked + f.id }
+              )
+            ) {
+              FileThumbnail(f, Modifier.fillMaxSize())
+              if (sel) Icon(Icons.Default.CheckCircle, contentDescription = "Picked", tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(20.dp).background(Color.White, androidx.compose.foundation.shape.CircleShape))
+            }
           }
         }
       }

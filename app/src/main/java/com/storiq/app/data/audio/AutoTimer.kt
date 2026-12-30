@@ -32,6 +32,12 @@ object AutoTimer {
     return place(voice, lines.map { weight(it) })
   }
 
+  /** Start times from levels already measured (see [levels]). */
+  fun timeFrom(voice: FloatArray, lines: List<String>): List<Long>? = if (lines.isEmpty()) emptyList() else place(voice, lines.map { weight(it) })
+
+  /** How much singing there is every 50 ms, for drawing and for [timeFrom]. Null when the song can't be read. */
+  fun levels(context: Context, uri: Uri, progress: (Float) -> Unit = {}): FloatArray? = voiceLevels(context, uri, progress)
+
   /** How much singing a line takes: its letters, at least a little for short calls like "Hey!". */
   internal fun weight(line: String): Float = max(4, line.count { it.isLetterOrDigit() }).toFloat()
 

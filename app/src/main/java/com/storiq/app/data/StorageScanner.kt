@@ -185,10 +185,21 @@ class StorageScanner(
     val emptyFolders = if (hasAllFilesAccess()) scanEmptyFolders() else emptyList()
     val hiddenAppMedia = if (hasAllFilesAccess()) scanHiddenAppMedia() else emptyList()
     val thumbCaches = if (hasAllFilesAccess()) scanThumbCaches() else emptyList()
+    val strayInstallers = if (hasAllFilesAccess()) scanStrayInstallers() else emptyList()
+    val chatBackups = if (hasAllFilesAccess()) scanChatBackups() else emptyList()
+    val appLeftovers = if (hasAllFilesAccess()) scanAppLeftovers() else emptyList()
 
     val cache = cacheDao.all().associateBy { it.uri }.toMutableMap()
     // Topics the user chose to always keep: never suggested.
     val keptTopics = TopicPrefs(context).keptTopics()
+    // Photo checks moved by the user's choices (PhotoTuning), and photos they said were fine.
+    val tBlur = PhotoTuning.threshold(context, PhotoTuning.Check.BLURRY)
+    val tDark = PhotoTuning.threshold(context, PhotoTuning.Check.DARK)
+    val tHazy = PhotoTuning.threshold(context, PhotoTuning.Check.HAZY)
+    val tGrain = PhotoTuning.threshold(context, PhotoTuning.Check.GRAINY)
+    val tTilt = PhotoTuning.threshold(context, PhotoTuning.Check.TILTED)
+    val fine = PhotoTuning.Check.entries.associateWith { PhotoTuning.keptIds(context, it) }
+    fun fine(c: PhotoTuning.Check, m: RawMedia) = m.key in fine.getValue(c)
     // Optional smarter recognition (downloaded by the user): fingerprints made by smartIndex().
     val clip = if (SmartRecognition.isReady(context, SmartRecognition.Feature.RECOGNITION)) ClipScores.get(context) else null
     val vectorRows = if (clip == null) emptyMap() else vectorDao.all().associateBy { it.uri }
@@ -661,27 +672,27 @@ class StorageScanner(
           FileCategory.OTHER_APPS_MEDIA, groupTag = "${m.otherApp} image",
           forward = forwardOf(m)?.takeIf { f -> f.topic.label !in keptTopics && !keepAsPersonal(m, entryFor(m).labels.orEmpty(), f) }
         )
-        bright != null && bright < DARK_THRESHOLD && lit < NIGHT_LIGHTS_SHARE ->
-          items += m.toItem(FileCategory.DARK_PHOTO, groupTag = "Very dark · likely accidental")
+        bright != null && bright < tDark && lit < NIGHT_LIGHTS_SHARE && !fine(PhotoTuning.Check.DARK, m) ->
+          items += m.toItem(FileCategory.DARK_PHOTO, groupTag = "Very dark · likely accidental").copy(measure = bright)
         bright != null && bright > BRIGHT_THRESHOLD ->
           items += m.toItem(FileCategory.OVEREXPOSED, groupTag = "Almost all white · overexposed")
         // A finger over the lens, in camera photos only (a skin-toned corner elsewhere may be on purpose).
         m.isCamera && (entryFor(m).finger ?: 0.0) >= FINGER_SHARE ->
           items += m.toItem(FileCategory.FINGER_PHOTO, groupTag = "Finger over the lens")
-        sharp != null && sharp < BLUR_THRESHOLD && focus < FOCUS_THRESHOLD -> {
+        sharp != null && sharp < tBlur && focus < FOCUS_THRESHOLD && !fine(PhotoTuning.Check.BLURRY, m) -> {
           val confidence = (0.5 + 0.5 * (1.0 - focus / FOCUS_THRESHOLD)).toFloat().coerceIn(0.5f, 0.99f)
-          items += m.toItem(FileCategory.BLURRY, confidence = confidence, groupTag = "Low sharpness")
+          items += m.toItem(FileCategory.BLURRY, confidence = confidence, groupTag = "Low sharpness").copy(measure = sharp)
         }
         // Hazy: almost no contrast and no sharp detail anywhere (a smudged or fogged lens).
-        m.isCamera && bright != null && bright in 35.0..225.0 && (entryFor(m).contrast ?: 255.0) < HAZY_CONTRAST && focus < FOCUS_THRESHOLD * 2 ->
-          items += m.toItem(FileCategory.HAZY_PHOTO, groupTag = "Hazy · very low contrast")
+        m.isCamera && bright != null && bright in 35.0..225.0 && (entryFor(m).contrast ?: 255.0) < tHazy && focus < FOCUS_THRESHOLD * 2 && !fine(PhotoTuning.Check.HAZY, m) ->
+          items += m.toItem(FileCategory.HAZY_PHOTO, groupTag = "Hazy · very low contrast").copy(measure = entryFor(m).contrast ?: Double.NaN)
         // Grainy: a dark camera photo full of noise (night shots without enough light).
-        m.isCamera && (entryFor(m).noise ?: -1.0) >= GRAIN_SIGMA ->
-          items += m.toItem(FileCategory.GRAINY_PHOTO, groupTag = "Grainy · low light")
+        m.isCamera && (entryFor(m).noise ?: -1.0) >= tGrain && !fine(PhotoTuning.Check.GRAINY, m) ->
+          items += m.toItem(FileCategory.GRAINY_PHOTO, groupTag = "Grainy · low light").copy(measure = entryFor(m).noise ?: Double.NaN)
         type != null -> items += m.toItem(type.first, groupTag = type.second, forward = if (type.first == FileCategory.PRODUCT_PHOTO) forwardOf(m) else null)
         // Leaning horizon or walls: a straightened copy can be saved, the original stays.
-        m.isCamera && kotlin.math.abs(entryFor(m).tilt ?: 0.0) >= 2.0 ->
-          items += m.toItem(FileCategory.TILTED_PHOTO, groupTag = "Tilted · about ${"%.0f".format(kotlin.math.abs(entryFor(m).tilt!!))}°")
+        m.isCamera && kotlin.math.abs(entryFor(m).tilt ?: 0.0) >= tTilt && !fine(PhotoTuning.Check.TILTED, m) ->
+          items += m.toItem(FileCategory.TILTED_PHOTO, groupTag = "Tilted · about ${"%.0f".format(kotlin.math.abs(entryFor(m).tilt!!))}°").copy(measure = kotlin.math.abs(entryFor(m).tilt!!))
         // A blink in a photo with no better twin (similar sets already keep the open-eyes shot).
         m.isCamera && (entryFor(m).eyesOpen ?: -1.0) in 0.0..EYES_SHUT ->
           items += m.toItem(FileCategory.EYES_CLOSED, groupTag = "Eyes closed")
@@ -743,6 +754,9 @@ class StorageScanner(
     items += emptyFolders
     items += hiddenAppMedia
     items += thumbCaches
+    items += strayInstallers
+    items += chatBackups
+    items += appLeftovers
 
     // ---- compression candidates (Optimize tab): sizeable photos/videos that are not already junk
     val junkIds = items.filter { isSafeSuggestion(it) }.map { it.id }.toSet()
@@ -1277,6 +1291,94 @@ class StorageScanner(
   }.getOrDefault("Installer package")
 
   /**
+   * Installers (.apk) outside Download: Bluetooth, WhatsApp Documents, Telegram and the like. Only
+   * ones whose app is already installed are listed (the same or a newer version): then they're
+   * not needed any more.
+   */
+  @Suppress("DEPRECATION")
+  private fun scanStrayInstallers(): List<FileItem> = runCatching {
+    val root = Environment.getExternalStorageDirectory()
+    val skip = setOf("Download", "Android")
+    root.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith('.') && it.name !in skip }
+      .flatMap { top -> top.walkTopDown().maxDepth(6).onEnter { !it.name.startsWith('.') }.filter { it.isFile && it.extension.equals("apk", true) }.toList() }
+      .plus(
+        // WhatsApp keeps received documents under Android/media.
+        listOf("com.whatsapp/WhatsApp", "com.whatsapp.w4b/WhatsApp Business", "org.telegram.messenger/Telegram")
+          .map { java.io.File(root, "Android/media/$it") }.filter { it.isDirectory }
+          .flatMap { d -> d.walkTopDown().maxDepth(6).filter { it.isFile && it.extension.equals("apk", true) }.toList() }
+      )
+      .mapNotNull { f ->
+        val tag = installerTag(f)
+        if (tag != INSTALLER_INSTALLED && tag != INSTALLER_OLDER) return@mapNotNull null
+        FileItem(
+          id = "file:${f.absolutePath}", title = f.name, category = FileCategory.DOWNLOADS_CACHE,
+          fileSize = Formatters.size(f.length()), fileSizeBytes = f.length(),
+          date = Formatters.date(f.lastModified()), dateMillis = f.lastModified(),
+          groupTag = tag, filePath = f.absolutePath, uri = Uri.fromFile(f),
+          mimeType = "application/vnd.android.package-archive", source = FileSource.FILE_SYSTEM,
+          folder = f.parentFile?.name.orEmpty(), storage = "Phone"
+        )
+      }
+  }.onFailure { Log.w(TAG, "Installer scan failed", it) }.getOrDefault(emptyList())
+
+  /**
+   * WhatsApp's daily chat backups (msgstore-2026-12-01.1.db.crypt14…). WhatsApp writes one a day
+   * and keeps a week or more; only the newest is ever used to restore, and msgstore.db.crypt14
+   * (the latest) is never listed. So every dated one except the newest is safe to delete.
+   */
+  @Suppress("DEPRECATION")
+  internal fun scanChatBackups(roots: List<java.io.File> = chatBackupFolders()): List<FileItem> = runCatching {
+    roots.filter { it.isDirectory }.flatMap { dir ->
+      val dated = dir.listFiles().orEmpty().filter { it.isFile && OLD_BACKUP.matches(it.name) }.sortedByDescending { it.name }
+      val app = if (dir.absolutePath.contains("w4b") || dir.absolutePath.contains("Business")) "WhatsApp Business" else "WhatsApp"
+      dated.drop(1).map { f ->
+        FileItem(
+          id = "file:${f.absolutePath}", title = f.name, category = FileCategory.OLD_CHAT_BACKUP,
+          fileSize = Formatters.size(f.length()), fileSizeBytes = f.length(),
+          date = Formatters.date(f.lastModified()), dateMillis = f.lastModified(),
+          groupTag = "Older $app chat backup · the newest is kept", filePath = f.absolutePath, uri = Uri.fromFile(f),
+          mimeType = "application/octet-stream", source = FileSource.FILE_SYSTEM, folder = app, storage = "Phone"
+        )
+      }
+    }.sortedByDescending { it.dateMillis }
+  }.onFailure { Log.w(TAG, "Chat backup scan failed", it) }.getOrDefault(emptyList())
+
+  @Suppress("DEPRECATION")
+  private fun chatBackupFolders(): List<java.io.File> {
+    val root = Environment.getExternalStorageDirectory()
+    return listOf(
+      "Android/media/com.whatsapp/WhatsApp/Databases", "Android/media/com.whatsapp.w4b/WhatsApp Business/Databases",
+      "WhatsApp/Databases", "WhatsApp Business/Databases"
+    ).map { java.io.File(root, it) }
+  }
+
+  /**
+   * Folders apps leave behind under Android/media and Android/obb after they're uninstalled: no
+   * app will ever use them again. One item per folder.
+   */
+  @Suppress("DEPRECATION")
+  private fun scanAppLeftovers(): List<FileItem> = runCatching {
+    val root = Environment.getExternalStorageDirectory()
+    val pm = context.packageManager
+    fun installed(pkg: String) = runCatching { pm.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+    listOf("Android/media", "Android/obb").flatMap { base ->
+      java.io.File(root, base).listFiles().orEmpty().filter { it.isDirectory && it.name.contains('.') && !installed(it.name) }.mapNotNull { d ->
+        val files = d.walkTopDown().filter { it.isFile }.toList()
+        val bytes = files.sumOf { it.length() }
+        if (files.isEmpty()) return@mapNotNull null
+        val newest = files.maxOf { it.lastModified() }
+        FileItem(
+          id = "file:${d.absolutePath}", title = d.name, category = FileCategory.APP_LEFTOVER,
+          fileSize = Formatters.size(bytes), fileSizeBytes = bytes,
+          date = Formatters.date(newest), dateMillis = newest,
+          groupTag = "${files.size} files left by an app that's no longer installed", filePath = d.absolutePath,
+          mimeType = "inode/directory", source = FileSource.FILE_SYSTEM, storage = "Phone", folder = base
+        )
+      }
+    }.sortedByDescending { it.fileSizeBytes }
+  }.onFailure { Log.w(TAG, "Leftover folder scan failed", it) }.getOrDefault(emptyList())
+
+  /**
    * Folders with no files anywhere inside them. Only the outermost empty folder is listed
    * (deleting it removes the empty ones inside). Android/, hidden folders and the standard
    * folders (DCIM, Music, Download…) are left alone, and so are folders changed this week.
@@ -1703,6 +1805,8 @@ class StorageScanner(
 
     private val SCREEN_REC_HINTS = listOf("screenrecord", "screen record", "screen_record", "screen-record", "screencast")
     private val INSTALLER_EXT = setOf("apk", "apks", "xapk", "apkm")
+    /** A dated WhatsApp backup: msgstore-2026-12-01.1.db.crypt14 (not msgstore.db.crypt14). */
+    private val OLD_BACKUP = Regex("""msgstore-\d{4}-\d{2}-\d{2}\.\d+\.db(\.crypt\d+)?""")
     const val INSTALLER_INSTALLED = "Installer · app already installed"
     const val INSTALLER_OLDER = "Installer · newer version installed"
     /** Standard folders Android or the phone recreate: never reported as empty themselves. */
@@ -1726,7 +1830,8 @@ class StorageScanner(
       FileCategory.DUPLICATE, FileCategory.SIMILAR -> !item.isOriginal
       FileCategory.BLURRY -> item.confidenceScore >= 0.75f
       FileCategory.SCREENSHOT -> item.groupTag != DETECTED_SCREENSHOT_TAG && System.currentTimeMillis() - item.dateMillis > OLD_MS
-      FileCategory.THUMB_CACHE -> true
+      FileCategory.THUMB_CACHE, FileCategory.OLD_CHAT_BACKUP -> true
+      FileCategory.APP_LEFTOVER -> false
       FileCategory.DOWNLOADS_CACHE -> item.groupTag == INSTALLER_INSTALLED || item.groupTag == INSTALLER_OLDER || item.groupTag == DUPLICATE_DOWNLOAD ||
         item.groupTag == "Installer package" || item.groupTag == "Incomplete download"
       FileCategory.LARGE_VIDEO, FileCategory.WHATSAPP_MEDIA, FileCategory.DARK_PHOTO,

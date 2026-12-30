@@ -1,6 +1,7 @@
 package com.storiq.app.ui.screens
 
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.layout.onSizeChanged
 import android.Manifest
 import android.graphics.Bitmap
 import android.widget.Toast
@@ -2684,6 +2685,20 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
   val stamps = remember { mutableStateListOf<Long>() }
   val scope = androidx.compose.runtime.rememberCoroutineScope()
   var timing by remember { mutableStateOf<Float?>(null) }
+  // The song's singing, every 50 ms: drawn under a line being fine-tuned.
+  var levels by remember { mutableStateOf<FloatArray?>(null) }
+  var editing by remember { mutableStateOf<Int?>(null) }
+  fun loadLevels(then: (FloatArray?) -> Unit) {
+    levels?.let { then(it); return }
+    val uri = AudioHub.currentSongItem()?.uri ?: run { then(null); return }
+    timing = 0f
+    scope.launch {
+      val got = withContext(Dispatchers.Default) { com.storiq.app.data.audio.AutoTimer.levels(context, uri) { p -> timing = p } }
+      timing = null
+      levels = got
+      then(got)
+    }
+  }
   var position by remember { mutableLongStateOf(0L) }
   var playing by remember { mutableStateOf(false) }
   LaunchedEffect(player) {
@@ -2721,21 +2736,15 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
             player?.let { if (it.isPlaying) it.pause() else it.play() }
           }
           SmallChip(timing?.let { "Listening ${(it * 100).toInt()}%" } ?: "Time it for me", Icons.Default.AutoAwesome) {
-            val song = AudioHub.currentSongItem()
-            val uri = song?.uri
             if (timing != null) return@SmallChip
-            if (uri == null) { Toast.makeText(context, "Play the song first", Toast.LENGTH_SHORT).show(); return@SmallChip }
-            timing = 0f
-            scope.launch {
-              val got = withContext(Dispatchers.Default) {
-                com.storiq.app.data.audio.AutoTimer.time(context, uri, lines) { p -> timing = p }
-              }
-              timing = null
+            if (AudioHub.currentSongItem()?.uri == null) { Toast.makeText(context, "Play the song first", Toast.LENGTH_SHORT).show(); return@SmallChip }
+            loadLevels { lv ->
+              val got = lv?.let { com.storiq.app.data.audio.AutoTimer.timeFrom(it, lines) }
               if (got == null || got.size != lines.size) {
                 Toast.makeText(context, "Couldn't hear the singing in this song. Tap along instead.", Toast.LENGTH_LONG).show()
               } else {
                 stamps.clear(); stamps.addAll(got)
-                Toast.makeText(context, "Timed roughly. Tap a line to check it; hold one to tap again from there.", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "Timed roughly. Tap a line to check and drag it; hold one to tap again from there.", Toast.LENGTH_LONG).show()
               }
             }
           }
@@ -2753,7 +2762,11 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
             Row(
               Modifier.fillMaxWidth().combinedClickable(
                 enabled = i < stamps.size,
-                onClick = { stamps.getOrNull(i)?.let { player?.seekTo((it - 1_000).coerceAtLeast(0)); player?.play() } },
+                onClick = {
+                  stamps.getOrNull(i)?.let { player?.seekTo((it - 1_000).coerceAtLeast(0)); player?.play() }
+                  editing = i
+                  loadLevels { }
+                },
                 onLongClick = {
                   stamps.getOrNull(i)?.let { at ->
                     // Tap again from this line: keep the ones before it.
@@ -2782,6 +2795,15 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
               )
             }
           }
+        }
+        editing?.takeIf { it < stamps.size }?.let { i ->
+          LineFineTune(
+            line = i, levels = levels, at = stamps[i], position = position,
+            min = (stamps.getOrNull(i - 1) ?: -100L) + 100, max = (stamps.getOrNull(i + 1) ?: Long.MAX_VALUE) - 100,
+            onMove = { stamps[i] = it },
+            onPlay = { player?.seekTo((stamps[i] - 1_500).coerceAtLeast(0)); player?.play() },
+            onDone = { editing = null }
+          )
         }
         Spacer(Modifier.height(8.dp))
         if (!done) {
@@ -2815,6 +2837,72 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
             shape = RoundedCornerShape(16.dp)
           ) { Text("Save synced lyrics", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
         }
+      }
+    }
+  }
+}
+
+/**
+ * Fine-tunes one line's start: six seconds of the song's singing drawn around it, with a marker to
+ * drag, small steps either way and Play from just before.
+ */
+@Composable
+private fun LineFineTune(line: Int, levels: FloatArray?, at: Long, position: Long, min: Long, max: Long, onMove: (Long) -> Unit, onPlay: () -> Unit, onDone: () -> Unit) {
+  val windowMs = 6_000L
+  // The view stays put while the line is dragged; it re-centres only if the line leaves it.
+  var start by remember(line) { mutableLongStateOf((at - windowMs / 2).coerceAtLeast(0)) }
+  if (at < start + 200 || at > start + windowMs - 200) start = (at - windowMs / 2).coerceAtLeast(0)
+  val bar = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+  val mark = MaterialTheme.colorScheme.primary
+  val now = MaterialTheme.colorScheme.tertiary
+  fun stamp(ms: Long) = String.format(java.util.Locale.US, "%d:%05.2f", ms / 60_000, (ms % 60_000) / 1000f)
+  Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+    Column(Modifier.padding(10.dp)) {
+      Text("Starts at ${stamp(at)}: drag the line to where the singing begins", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      var width by remember { mutableStateOf(1f) }
+      val atNow by androidx.compose.runtime.rememberUpdatedState(at)
+      val startNow by androidx.compose.runtime.rememberUpdatedState(start)
+      val range by androidx.compose.runtime.rememberUpdatedState(min.coerceAtLeast(0)..max)
+      val move by androidx.compose.runtime.rememberUpdatedState(onMove)
+      androidx.compose.foundation.Canvas(
+        Modifier.fillMaxWidth().height(64.dp).padding(vertical = 6.dp)
+          .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
+          .pointerInput(Unit) {
+            detectHorizontalDragGestures { change, dx ->
+              change.consume()
+              move((atNow + (dx / width * windowMs).toLong()).coerceIn(range.first, range.last))
+            }
+          }
+          .pointerInput(Unit) {
+            detectTapGestures { o -> move((startNow + (o.x / width * windowMs).toLong()).coerceIn(range.first, range.last)) }
+          }
+      ) {
+        val w = size.width; val h = size.height
+        val lv = levels
+        if (lv != null && lv.isNotEmpty()) {
+          val first = (start / com.storiq.app.data.audio.AutoTimer.FRAME_MS).toInt()
+          val count = (windowMs / com.storiq.app.data.audio.AutoTimer.FRAME_MS).toInt()
+          val peak = (first until (first + count)).maxOfOrNull { lv.getOrElse(it) { 0f } }?.coerceAtLeast(1e-9f) ?: 1f
+          val step = w / count
+          for (k in 0 until count) {
+            val v = (lv.getOrElse(first + k) { 0f } / peak).coerceIn(0f, 1f)
+            val bh = (h * (0.08f + 0.92f * kotlin.math.sqrt(v)))
+            drawRect(bar, topLeft = androidx.compose.ui.geometry.Offset(k * step, (h - bh) / 2), size = androidx.compose.ui.geometry.Size((step * 0.7f).coerceAtLeast(1f), bh))
+          }
+        }
+        if (position in start..(start + windowMs)) {
+          val px = (position - start).toFloat() / windowMs * w
+          drawLine(now, androidx.compose.ui.geometry.Offset(px, 0f), androidx.compose.ui.geometry.Offset(px, h), strokeWidth = 2f)
+        }
+        val mx = (at - start).toFloat() / windowMs * w
+        drawLine(mark, androidx.compose.ui.geometry.Offset(mx, 0f), androidx.compose.ui.geometry.Offset(mx, h), strokeWidth = 6f)
+      }
+      if (levels == null) Text("Drawing the sound…", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        SmallChip("−0.1 s", Icons.Default.Remove) { onMove((at - 100).coerceIn(min.coerceAtLeast(0), max)) }
+        SmallChip("+0.1 s", Icons.Default.Add) { onMove((at + 100).coerceIn(min.coerceAtLeast(0), max)) }
+        SmallChip("Play", Icons.Default.PlayArrow) { onPlay() }
+        SmallChip("Done", Icons.Default.Check) { onDone() }
       }
     }
   }

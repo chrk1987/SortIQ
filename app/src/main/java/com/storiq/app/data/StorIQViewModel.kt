@@ -548,6 +548,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   private suspend fun finalizeCleanup(requested: List<FileItem>, removed: List<FileItem>, trash: Boolean) {
+    runCatching { PhotoTuning.deleted(getApplication(), removed) }
     if (removed.isEmpty()) {
       events.send(UiEvent.Message("No files could be deleted."))
       return
@@ -723,6 +724,17 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   /** Moves these photos and videos into the private vault and out of the gallery. */
+  /** "Not blurry" (or dark, grainy…): out of that check for good, and the check learns from them. */
+  fun markFine(items: List<FileItem>) {
+    if (items.isEmpty()) return
+    PhotoTuning.notThis(getApplication(), items)
+    val ids = items.map { it.id }.toSet()
+    _files.update { list -> list.filter { it.id !in ids } }
+    viewModelScope.launch {
+      events.send(UiEvent.Message("Kept ${items.size}. StorIQ will learn what you count as fine."))
+    }
+  }
+
   fun hideInVault(items: List<FileItem>) {
     val media = items.filter { it.isImage || it.isVideo }
     if (media.isEmpty()) return
@@ -867,4 +879,6 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.EXPIRED_TICKET -> "expired tickets"
   FileCategory.TILTED_PHOTO -> "tilted photos"
   FileCategory.GRAINY_PHOTO -> "grainy photos"
+  FileCategory.OLD_CHAT_BACKUP -> "old chat backups"
+  FileCategory.APP_LEFTOVER -> "leftover app folders"
 }

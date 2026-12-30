@@ -52,6 +52,8 @@ fun PhotosScreen(
   onStraighten: ((List<FileItem>) -> Unit)? = null,
   /** Moves selected photos and videos into the private vault. */
   onHide: ((List<FileItem>) -> Unit)? = null,
+  /** "Not blurry" and the like: kept, and the check learns. */
+  onFine: ((List<FileItem>) -> Unit)? = null,
   onOpenVault: (() -> Unit)? = null,
   onNavigateToCleanup: () -> Unit
 ) {
@@ -84,7 +86,9 @@ fun PhotosScreen(
     "Large old files" to FileCategory.LARGE_OLD_FILE,
     "Hidden app media" to FileCategory.HIDDEN_APP_MEDIA,
     "Thumbnail cache" to FileCategory.THUMB_CACHE,
-    "Empty folders" to FileCategory.EMPTY_FOLDER
+    "Empty folders" to FileCategory.EMPTY_FOLDER,
+    "Chat backups" to FileCategory.OLD_CHAT_BACKUP,
+    "Leftover folders" to FileCategory.APP_LEFTOVER
   )
   var selectedTab by remember(initialCategory) {
     mutableStateOf(categories.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0))
@@ -425,6 +429,12 @@ fun PhotosScreen(
               Text("Straighten", fontSize = 11.sp)
             }
           }
+          com.storiq.app.data.PhotoTuning.Check.of(activeCategory)?.let { check ->
+            val these = picked.filter { it.category == activeCategory }
+            if (onFine != null && these.isNotEmpty()) TextButton(onClick = { onFine(these) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+              Text("Not ${check.label}", fontSize = 11.sp)
+            }
+          }
           val media = picked.filter { it.isImage || it.isVideo }
           if (onHide != null && media.isNotEmpty()) {
             TextButton(onClick = { onHide(media) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
@@ -626,6 +636,8 @@ fun FileThumbnail(file: FileItem, modifier: Modifier = Modifier) {
         imageVector = when {
           file.category == FileCategory.DOWNLOADS_CACHE -> Icons.Default.Android
           file.category == FileCategory.EMPTY_FOLDER -> Icons.Default.FolderOff
+          file.category == FileCategory.APP_LEFTOVER -> Icons.Default.FolderDelete
+          file.category == FileCategory.OLD_CHAT_BACKUP -> Icons.Default.Backup
           file.category == FileCategory.LARGE_OLD_FILE -> when (file.groupTag) {
             "Archive" -> Icons.Default.FolderZip
             "Document" -> Icons.Default.Description

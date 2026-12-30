@@ -142,6 +142,8 @@ fun AllFilesScreen(
   var selected by remember { mutableStateOf(emptySet<String>()) }
   var wifiSend by remember { mutableStateOf<List<FileItem>?>(null) }
   wifiSend?.let { SendFilesSheet(it, onClose = { wifiSend = null }) }
+  var textOf by remember { mutableStateOf<FileItem?>(null) }
+  textOf?.let { CopyTextDialog(it, onDismiss = { textOf = null }) }
   var confirm by remember { mutableStateOf(false) }
   val types = AllFiles.Type.entries
   val type = types[tab]
@@ -206,6 +208,11 @@ fun AllFilesScreen(
           }
           TextButton(onClick = { shareFiles(context, picked.map { it.item }) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
             Text("Share", fontSize = 11.sp)
+          }
+          picked.singleOrNull()?.item?.takeIf { com.storiq.app.data.TextReader.canRead(it) }?.let { one ->
+            TextButton(onClick = { textOf = one }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+              Text("Text", fontSize = 11.sp)
+            }
           }
           TextButton(onClick = { wifiSend = picked.map { it.item } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
             Text("Send", fontSize = 11.sp)
@@ -300,6 +307,8 @@ fun AllFilesScreen(
           "${"%,d".format(shown.size)} shown · ${Formatters.size(shown.sumOf { it.item.fileSizeBytes })} · ${if (newestFirst) "newest first" else "biggest first"}",
           fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)
         )
+        // A folder or app picked: send everything in it in one go.
+        if (source != null && shown.isNotEmpty()) TextButton(onClick = { wifiSend = shown.map { it.item } }) { Text("Send all", fontSize = 11.sp) }
         if (shown.isNotEmpty()) TextButton(onClick = {
           val ids = shown.map { it.item.id }.toSet()
           selected = if (ids.all { it in selected }) selected - ids else selected + ids
