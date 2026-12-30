@@ -186,6 +186,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
         scanAndApply { }
         refreshDeviceStorage()
         Log.i(TAG, "Auto refresh: ${_files.value.size} items")
+        withContext(Dispatchers.IO) { BigFileAlert.check(getApplication()) }
       } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -266,6 +267,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   private var restoredGeneration = -1L
   private var checkedRestored = false
   private val restoreJob = viewModelScope.launch {
+    withContext(Dispatchers.IO) { BigFileAlert.check(getApplication()) } // remembers where we start
     val saved = withContext(Dispatchers.IO) { ScanSnapshot.load(getApplication()) } ?: return@launch
     if (_storageSummary.value.hasScanned) return@launch // a scan already finished
     applyScan(saved.result)

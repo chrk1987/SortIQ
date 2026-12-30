@@ -36,6 +36,49 @@ object LyricsStore {
 
   fun delete(context: Context, songId: String) { file(context, songId).delete() }
 
+  /** The same song after a move, rename of its folder or re-index: its file name (its length is checked too). */
+  internal fun nameKey(fileName: String): String = fileName.substringBeforeLast('.').lowercase().trim()
+
+  /** Within 3 s: the same recording (a re-index can round the length differently). */
+  internal fun sameLength(a: Long, b: Long): Boolean = a <= 0 || b <= 0 || abs(a - b) <= 3_000
+
+  private const val LENGTH_TAG = "#storiq-length:"
+
+  private fun byName(context: Context, song: com.storiq.app.data.FileItem) = file(context, "name:" + nameKey(song.title))
+
+  /**
+   * Keeps lyrics you pasted or picked for good: in StorIQ (by the song and by its name and length,
+   * so a moved or re-indexed song still finds them) and as a standard .lrc file next to the song,
+   * which survives reinstalling StorIQ, travels with the song when you share it, and other players
+   * read too. The .lrc needs All files access (Android 11+); skipped quietly without it.
+   */
+  fun saveForSong(context: Context, song: com.storiq.app.data.FileItem, text: String): Boolean {
+    save(context, song.id, text)
+    runCatching { byName(context, song).writeText("$LENGTH_TAG${song.durationMs}\n$text") }
+    return writeSidecar(context, song, text)
+  }
+
+  /** Saved lyrics for [song]: by its id, else by its name and length. */
+  fun loadForSong(context: Context, song: com.storiq.app.data.FileItem): String? = load(context, song.id) ?: runCatching {
+    val f = byName(context, song).takeIf { it.exists() } ?: return null
+    val all = f.readText()
+    val length = all.substringBefore('\n').removePrefix(LENGTH_TAG).toLongOrNull() ?: 0L
+    if (!sameLength(length, song.durationMs)) return null
+    all.substringAfter('\n').takeIf { it.isNotBlank() }
+  }.getOrNull()
+
+  @Suppress("DEPRECATION")
+  private fun writeSidecar(context: Context, song: com.storiq.app.data.FileItem, text: String): Boolean = runCatching {
+    val path = song.filePath ?: song.uri?.let { uri ->
+      context.contentResolver.query(uri, arrayOf(android.provider.MediaStore.MediaColumns.DATA), null, null, null)
+        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    } ?: return false
+    val audio = File(path)
+    val lrc = File(audio.parentFile ?: return false, audio.nameWithoutExtension + ".lrc")
+    lrc.writeText(text)
+    true
+  }.onFailure { Log.i(TAG, "No .lrc next to the song: ${it.message}") }.getOrDefault(false)
+
   /**
    * Looks the song up on LRCLIB; prefers synced lyrics and a length within a few seconds.
    * Blocking network call: run off the main thread. Null when nothing suitable was found.

@@ -710,6 +710,20 @@ private fun VideoPlayer(
               }
             }
           }
+          ChoiceItem("Save as audio (keep the song)", false) {
+            menuOpen = false
+            flash = Icons.Default.MusicNote to "Saving the song as audio…"
+            val app = context.applicationContext
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main).launch {
+              val r = com.storiq.app.data.MediaOptimizer(app).saveAudio(file)
+              android.widget.Toast.makeText(
+                app,
+                if (r?.outputUri == null) "Couldn't take the sound out of this video"
+                else "Saved \"${file.title.substringBeforeLast('.')}.m4a\" (${Formatters.size(r.newBytes)}, the video is ${Formatters.size(file.fileSizeBytes)}) in Music/StorIQ. Delete the video to free the space.",
+                android.widget.Toast.LENGTH_LONG
+              ).show()
+            }
+          }
           if (songLyrics != null) ChoiceItem("Share lyrics as picture or clip…", false) {
             menuOpen = false
             if (player.isPlaying) player.pause()

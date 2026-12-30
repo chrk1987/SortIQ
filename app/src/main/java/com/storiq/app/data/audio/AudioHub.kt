@@ -380,7 +380,9 @@ object AudioHub {
     _lyricsScript.value = optionPrefs?.getInt("lyrics_script", 0) ?: 0
     _lyricsLetters.value = optionPrefs?.getString("lyrics_letters", null)?.takeIf { it in Transliteration.LETTERS } ?: Transliteration.LATIN
     _lyricsOnLock.value = optionPrefs?.getBoolean("lyrics_on_lock", true) != false
+    _meaningOnLock.value = optionPrefs?.getBoolean("meaning_on_lock", false) == true
     MusicLibrary.init(context)
+    LyricsMeaning.init(context)
     Loudness.init(context)
     HandsFree.init(context)
     ScreenCare.init(context)
@@ -547,15 +549,32 @@ object AudioHub {
     val ctx = appContext
     lyricsThread.execute {
       // Lyrics the user added (online, pasted, imported) win over everything else.
-      val saved = ctx?.let { LyricsStore.load(it, id) }
+      val song = queueItem(id)
+      val saved = ctx?.let { c -> song?.let { LyricsStore.loadForSong(c, it) } ?: LyricsStore.load(c, id) }
       val lrc = if (saved == null && ctx != null && uri != null) LyricsReader.sidecar(ctx, uri) else null
       val found = LyricsReader.parse(saved, "saved lyrics")
         ?: LyricsReader.parse(lrc, ".lrc file")?.takeIf { it.synced }
         ?: LyricsReader.parse(embedded, "song file")
         ?: LyricsReader.parse(lrc, ".lrc file")
-      main.post { if (player?.currentMediaItem?.mediaId == id) { _lyrics.value = found; refreshLook() } }
+      // Meanings translated before (kept on the phone), for the lock screen.
+      val meanings = if (found != null && ctx != null && _meaningOnLock.value && LyricsMeaning.on.value) runCatching {
+        val texts = found.lines.map { it.text }
+        val to = LyricsMeaning.target.value
+        val from = LyricsMeaning.fromFor(ctx, id)
+        if (from.startsWith("latin:") || LyricsMeaning.sourceOf(texts, to, from) == null) null else LyricsMeaning.cached(ctx, texts, to)
+      }.getOrNull() else null
+      main.post {
+        if (player?.currentMediaItem?.mediaId == id) {
+          _lyrics.value = found
+          meaningFor = if (meanings != null) found else null; meaningLines = meanings
+          lineKey = ""
+          refreshLook()
+        }
+      }
     }
   }
+
+  private fun queueItem(id: String): FileItem? = _queue.value.firstOrNull { it.id == id }
 
   private fun currentSong(): FileItem? {
     val id = player?.currentMediaItem?.mediaId ?: _controller.value?.currentMediaItem?.mediaId ?: return null
@@ -588,7 +607,7 @@ object AudioHub {
     val online = runCatching { LyricsStore.fetchOnline(song.songTitle, song.songArtist, song.songAlbum, song.durationMs) }.getOrNull()
     // Found only as "the film's song of the same length": said so, in case it's the wrong one.
     val parsed = LyricsReader.parse(online, if (LyricsStore.filmMatched) "online (LRCLIB, the film's song of the same length)" else "online (LRCLIB)")
-    if (parsed != null) LyricsStore.save(ctx, song.id, online!!)
+    if (parsed != null) LyricsStore.saveForSong(ctx, song, online!!)
     return online to parsed
   }
 
@@ -617,7 +636,7 @@ object AudioHub {
       for ((i, song) in list.withIndex()) {
         if (offlineStop) break
         if (!isOnline(ctx)) { _offlineLyrics.value = OfflineLyrics(i, list.size, found, already, finished = true, offline = true); return@execute }
-        if (LyricsStore.load(ctx, song.id) != null || song.uri?.let { LyricsReader.sidecar(ctx, it) } != null) already++
+        if (LyricsStore.loadForSong(ctx, song) != null || song.uri?.let { LyricsReader.sidecar(ctx, it) } != null) already++
         else {
           if (fetchAndSave(ctx, song).second != null) found++
           Thread.sleep(400)
@@ -638,7 +657,7 @@ object AudioHub {
     val ctx = appContext ?: return false
     val song = currentSong() ?: return false
     val parsed = LyricsReader.parse(text, "saved lyrics") ?: return false
-    lyricsThread.execute { LyricsStore.save(ctx, song.id, text) }
+    lyricsThread.execute { LyricsStore.saveForSong(ctx, song, text) }
     _lyrics.value = parsed
     _lyricsLookup.value = LyricsLookup.IDLE
     return true
@@ -715,7 +734,7 @@ object AudioHub {
     val ctx = appContext ?: return false
     val song = currentSong() ?: return false
     val parsed = LyricsReader.parse(text, "online (LRCLIB)") ?: return false
-    lyricsThread.execute { LyricsStore.save(ctx, song.id, text) }
+    lyricsThread.execute { LyricsStore.saveForSong(ctx, song, text) }
     _lyrics.value = parsed
     _lyricsLookup.value = LyricsLookup.IDLE
     return true
@@ -1406,6 +1425,25 @@ object AudioHub {
   private val _lyricsOnLock = MutableStateFlow(true)
   val lyricsOnLock: StateFlow<Boolean> = _lyricsOnLock.asStateFlow()
 
+  private val _meaningOnLock = MutableStateFlow(false)
+  /** The line's meaning (translated) after it on the lock screen and notification. */
+  val meaningOnLock: StateFlow<Boolean> = _meaningOnLock.asStateFlow()
+  @Volatile private var meaningFor: Lyrics? = null
+  @Volatile private var meaningLines: List<String?>? = null
+
+  fun setMeaningOnLock(on: Boolean) {
+    _meaningOnLock.value = on
+    optionPrefs?.edit()?.putBoolean("meaning_on_lock", on)?.apply()
+    lineKey = ""; refreshLook()
+  }
+
+  /** The meanings of these lyrics, worked out by the lyrics screen (or kept from before). */
+  fun setMeaningLines(lyrics: Lyrics?, lines: List<String?>?) {
+    if (lyrics != null && lyrics !== _lyrics.value) return
+    meaningFor = lyrics; meaningLines = lines
+    lineKey = ""; main.post { refreshLook() }
+  }
+
   fun setLyricsOnLock(on: Boolean) {
     _lyricsOnLock.value = on
     optionPrefs?.edit()?.putBoolean("lyrics_on_lock", on)?.apply()
@@ -1501,6 +1539,10 @@ object AudioHub {
       lineKey = key
       val raw = ly?.lines?.getOrNull(idx)?.text?.trim().orEmpty()
       lineText = if (raw.isNotEmpty() && _lyricsScript.value != SCRIPT_ORIGINAL) latinLine(ly!!, idx) ?: raw else raw
+      // "line · its meaning", when asked for and known.
+      if (lineText.isNotEmpty() && _meaningOnLock.value && meaningFor === ly) {
+        meaningLines?.getOrNull(idx)?.takeIf { it.isNotBlank() && it != lineText }?.let { lineText = "$lineText  ·  $it" }
+      }
     }
     val cover = _cover.value?.takeIf { it.id == id }
     val artist = if (lineText.isNotEmpty()) "\u266A $lineText" else base.artist?.toString()

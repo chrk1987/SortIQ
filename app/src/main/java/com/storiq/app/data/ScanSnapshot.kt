@@ -43,6 +43,7 @@ object ScanSnapshot {
     val tmp = File(context.filesDir, "$FILE.tmp")
     tmp.writeText(o.toString())
     tmp.renameTo(File(context.filesDir, FILE))
+    runCatching { WeekWidget.remember(context, result.files) }
   }.onFailure { Log.w(TAG, "Save failed", it) }
 
   /** Blocking. Null when there is none, or it is from an older app version. */

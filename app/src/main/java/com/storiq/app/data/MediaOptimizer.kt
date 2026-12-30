@@ -336,6 +336,67 @@ class MediaOptimizer(private val context: Context) {
     }
   }
 
+  /**
+   * The sound of a video (a song video from WhatsApp or YouTube downloads) as an .m4a in
+   * Music/StorIQ: the song stays, usually at a tenth of the size. The video is left alone.
+   */
+  suspend fun saveAudio(item: FileItem): OptimizeResult? {
+    val src = item.uri ?: return null
+    val tmp = File(context.cacheDir, "audio_${System.nanoTime()}.m4a")
+    val main = Handler(Looper.getMainLooper())
+    val exported = runCatching {
+      withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { cont ->
+          val transformer = Transformer.Builder(context)
+            .setAudioMimeType(androidx.media3.common.MimeTypes.AUDIO_AAC)
+            .addListener(object : Transformer.Listener {
+              override fun onCompleted(composition: Composition, exportResult: ExportResult) { if (cont.isActive) cont.resume(Unit) }
+              override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                if (cont.isActive) cont.resumeWithException(exportException)
+              }
+            })
+            .build()
+          transformer.start(EditedMediaItem.Builder(MediaItem.fromUri(src)).setRemoveVideo(true).build(), tmp.absolutePath)
+          cont.invokeOnCancellation { main.post { transformer.cancel() }; tmp.delete() }
+        }
+      }
+    }
+    if (exported.isFailure || tmp.length() == 0L) {
+      Log.w(TAG, "Audio from video failed: ${item.title}", exported.exceptionOrNull())
+      tmp.delete()
+      (exported.exceptionOrNull() as? kotlinx.coroutines.CancellationException)?.let { throw it }
+      return null
+    }
+    return withContext(Dispatchers.IO) {
+      val size = tmp.length()
+      val out = runCatching { saveAudioFile(tmp, item.title.substringBeforeLast('.') + ".m4a") }.getOrNull()
+      tmp.delete()
+      OptimizeResult(item, size, out)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun saveAudioFile(tmp: File, displayName: String): Uri? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+        put(MediaStore.MediaColumns.MIME_TYPE, "audio/mp4")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/StorIQ")
+        put(MediaStore.Audio.Media.IS_MUSIC, 1)
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+      }
+      val uri = resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values) ?: return null
+      resolver.openOutputStream(uri)?.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+      resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+      return uri
+    }
+    val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "StorIQ").apply { mkdirs() }
+    val dest = File(dir, displayName)
+    tmp.copyTo(dest, overwrite = true)
+    MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf("audio/mp4"), null)
+    return Uri.fromFile(dest)
+  }
+
   // ---------------------------------------------------------------- GIFs
 
   /**

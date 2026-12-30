@@ -237,6 +237,7 @@ fun HomeScreen(
       } }
 
       item { PhoneHealthCard(onClearCache = onClearCache) }
+      item { OnThisDayCard(reload = summary.lastScanMillis) }
 
       if (mediaAccess == MediaAccess.PARTIAL) {
         item { Padded {
@@ -1149,5 +1150,45 @@ private fun PhoneHealthCard(onClearCache: () -> Unit) {
 private fun HealthIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color) {
   Surface(shape = RoundedCornerShape(8.dp), color = color.copy(alpha = 0.15f), modifier = Modifier.size(36.dp)) {
     Box(contentAlignment = Alignment.Center) { Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp)) }
+  }
+}
+
+
+/** Photos from today's date in past years; tap one to open it. Hidden when there are none. */
+@Composable
+private fun OnThisDayCard(reload: Long) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val memories by androidx.compose.runtime.produceState(emptyList<com.storiq.app.data.OnThisDay.Memory>(), reload) {
+    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.storiq.app.data.OnThisDay.load(context) }
+  }
+  if (memories.isEmpty()) return
+  val years = memories.map { it.year }.distinct()
+  val now = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+  Card(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+  ) {
+    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Text("On this day", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+      Text(
+        "${memories.size} ${if (memories.size == 1) "photo" else "photos"} from " +
+          years.joinToString(", ") { y -> "${now - y} ${if (now - y == 1) "year" else "years"} ago" },
+        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+      )
+      androidx.compose.foundation.lazy.LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)
+      ) {
+        items(memories.size) { i ->
+          val m = memories[i]
+          Box(Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)).clickable { openWith(context, m.item) }) {
+            FileThumbnail(m.item, Modifier.fillMaxSize())
+            Text(
+              "${m.year}", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold,
+              modifier = Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 4.dp, vertical = 1.dp)
+            )
+          }
+        }
+      }
+    }
   }
 }

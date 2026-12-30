@@ -44,15 +44,35 @@ object Announcer {
         override fun onError(utteranceId: String?) { speaking = false }
         override fun onError(utteranceId: String?, errorCode: Int) { speaking = false }
       })
-      pending?.let { say(context, it) }
-      pending = null
+      val lang = pendingLang
+      pending?.let { if (lang != null) sayIn(context, it, lang) else say(context, it) }
+      pending = null; pendingLang = null
     }
+  }
+
+  @Volatile private var pendingLang: String? = null
+
+  /**
+   * Says [text] in [language] (a code such as "te", "hi", "ml") when the phone has that voice,
+   * else in the usual voice. False when the phone has no voice for it.
+   */
+  fun sayIn(context: Context, text: String, language: String): Boolean {
+    val t = tts
+    if (t == null || !ready) { pendingLang = language; pending = text; warmUp(context); return true }
+    val loc = if (language == "en") Locale("en", "IN") else Locale(language, "IN")
+    val ok = t.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE || t.isLanguageAvailable(Locale(language)) >= TextToSpeech.LANG_AVAILABLE
+    if (ok) t.language = if (t.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE) loc else Locale(language)
+    speaking = true
+    t.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), "storiq${counter++}")
+    return ok
   }
 
   /** Says [text] now, replacing anything still being said. */
   fun say(context: Context, text: String) {
     val t = tts
     if (t == null || !ready) { pending = text; warmUp(context); return }
+    // Back to the usual voice after a meaning was read in another language.
+    Locale("en", "IN").let { if (t.language?.language != "en" && t.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE) t.language = it }
     speaking = true // dip right away; the engine takes a moment to start
     t.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), "storiq${counter++}")
   }

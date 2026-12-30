@@ -207,6 +207,10 @@ private fun TitleBar(
           onClick = { menu = false; tool = MusicTool.EARLIER }
         )
         DropdownMenuItem(
+          text = { Text("Send songs to a phone", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Send, null) },
+          onClick = { menu = false; tool = MusicTool.SEND }
+        )
+        DropdownMenuItem(
           text = { Text("Lyrics for offline", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) },
           onClick = { menu = false; tool = MusicTool.OFFLINE_LYRICS }
         )

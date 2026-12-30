@@ -1582,6 +1582,9 @@ internal fun LyricsView(
   }
   val script by AudioHub.lyricsScript.collectAsStateWithLifecycle()
   val onLock by AudioHub.lyricsOnLock.collectAsStateWithLifecycle()
+  val meaningLock by AudioHub.meaningOnLock.collectAsStateWithLifecycle()
+  // Hand the meanings to the lock screen line.
+  LaunchedEffect(meaning, meaningOn, lyrics) { AudioHub.setMeaningLines(lyrics, if (meaningOn) meaning else null) }
   // Each line in English letters (null for lines already in them), worked out off the main thread.
   val letters by AudioHub.lyricsLetters.collectAsStateWithLifecycle()
   val latin by produceState<List<String?>?>(null, lyrics, letters) {
@@ -1775,7 +1778,12 @@ internal fun LyricsView(
           Text(
             m, fontSize = (if (large) 14.sp else 11.sp) * k, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
             color = MaterialTheme.colorScheme.tertiary.copy(alpha = if (active) 1f else 0.75f),
-            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 1.dp)
+            textAlign = TextAlign.Center,
+            // Tap the meaning to hear it read aloud (the music dips while it's said).
+            modifier = Modifier.fillMaxWidth().padding(top = 1.dp).clickable {
+              if (!com.storiq.app.data.audio.Announcer.sayIn(context, m, meaningTo))
+                Toast.makeText(context, "This phone has no ${com.storiq.app.data.audio.LyricsMeaning.languageName(meaningTo)} voice: add one in Settings → Text-to-speech", Toast.LENGTH_LONG).show()
+            }
           )
         }
         }
@@ -1933,6 +1941,19 @@ internal fun LyricsView(
             Text("Shows the line being sung on the lock screen and notification", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
           com.storiq.app.ui.components.AppSwitch(checked = onLock, onCheckedChange = { AudioHub.setLyricsOnLock(it) })
+        }
+        if (lyrics.synced && onLock && meaningOffered) Row(
+          Modifier.clickable { AudioHub.setMeaningOnLock(!meaningLock) }.padding(horizontal = 12.dp, vertical = 6.dp).widthIn(max = 230.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(Modifier.weight(1f, fill = false).padding(end = 8.dp)) {
+            Text("Meaning on the lock screen too", fontSize = 13.sp)
+            Text("The line, then what it means (when Meaning is on)", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          com.storiq.app.ui.components.AppSwitch(checked = meaningLock, onCheckedChange = {
+            AudioHub.setMeaningOnLock(it)
+            if (it) com.storiq.app.data.audio.LyricsMeaning.setOn(context, true)
+          })
         }
       }
     }
@@ -2779,7 +2800,7 @@ private fun PasteLyricsDialog(onDismiss: () -> Unit) {
     title = { Text("Lyrics for this song", fontSize = 16.sp) },
     text = {
       Column {
-        Text("Paste the lyrics you copied. Lines with [mm:ss] times will scroll along with the song.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Paste the lyrics you copied. They're kept for this song, also as a .lrc file next to it. Lines with [mm:ss] times scroll with the song; plain lyrics can be timed after with Tap to sync.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
           value = text, onValueChange = { text = it },
@@ -2790,7 +2811,10 @@ private fun PasteLyricsDialog(onDismiss: () -> Unit) {
     },
     confirmButton = {
       TextButton(enabled = text.isNotBlank(), onClick = {
-        if (AudioHub.saveLyrics(text)) onDismiss() else Toast.makeText(context, "Nothing to save", Toast.LENGTH_SHORT).show()
+        if (AudioHub.saveLyrics(text)) {
+          Toast.makeText(context, "Lyrics saved for this song: they'll show every time it plays", Toast.LENGTH_SHORT).show()
+          onDismiss()
+        } else Toast.makeText(context, "Nothing to save", Toast.LENGTH_SHORT).show()
       }) { Text("Save") }
     },
     dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

@@ -74,10 +74,77 @@ object DocumentPdf {
         ExifInterface.ORIENTATION_ROTATE_90 -> 90; ExifInterface.ORIENTATION_ROTATE_180 -> 180; ExifInterface.ORIENTATION_ROTATE_270 -> 270; else -> 0
       }
     } ?: 0
-    if (deg == 0) return bmp
-    val out = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(deg.toFloat()) }, true)
-    if (out !== bmp) bmp.recycle()
-    return out
+    val turned = if (deg == 0) bmp else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(deg.toFloat()) }, true)
+    if (turned !== bmp) bmp.recycle()
+    return scanLook(turned)
+  }
+
+  /** The photo as a scan: cut to the page and with a clean white background and dark text. */
+  private fun scanLook(src: Bitmap): Bitmap = runCatching {
+    val w = src.width; val h = src.height
+    val px = IntArray(w * h)
+    src.getPixels(px, 0, w, 0, 0, w, h)
+    val (out, ow, oh) = scanPixels(px, w, h)
+    Bitmap.createBitmap(out, ow, oh, Bitmap.Config.ARGB_8888).also { src.recycle() }
+  }.getOrDefault(src)
+
+  /**
+   * The page found in a photo (the biggest light block: paper against a table or a hand), cut
+   * out when it's clearly smaller than the photo; then the levels stretched so the paper turns
+   * white and the ink dark. Colour stays (stamps, signatures). Pure, for tests.
+   */
+  internal fun scanPixels(px: IntArray, w: Int, h: Int): Triple<IntArray, Int, Int> {
+    fun luma(c: Int) = (((c shr 16) and 0xFF) * 299 + ((c shr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
+    val l = IntArray(w * h) { luma(px[it]) }
+    // Otsu's threshold between paper and background.
+    val hist = IntArray(256); l.forEach { hist[it]++ }
+    val total = l.size.toDouble()
+    var sum = 0.0; for (i in 0..255) sum += i * hist[i].toDouble()
+    var sumB = 0.0; var wB = 0.0; var best = 0.0; var t = 128
+    for (i in 0..255) {
+      wB += hist[i]; if (wB == 0.0) continue
+      val wF = total - wB; if (wF == 0.0) break
+      sumB += i * hist[i].toDouble()
+      val mB = sumB / wB; val mF = (sum - sumB) / wF
+      val between = wB * wF * (mB - mF) * (mB - mF)
+      if (between > best) { best = between; t = i }
+    }
+    // Longest run of mostly-light rows, then of mostly-light columns inside it. Short dark gaps
+    // (a heavy line of text, a ruled line) don't end the page.
+    fun run(n: Int, light: (Int) -> Boolean): IntRange {
+      val gap = maxOf(2, n / 25)
+      var bs = 0; var bl = 0; var s = -1; var lastLight = -1
+      for (i in 0..n) {
+        val on = i < n && light(i)
+        if (on) { if (s < 0) s = i; lastLight = i }
+        else if (s >= 0 && (i == n || i - lastLight > gap)) {
+          val len = lastLight - s + 1
+          if (len > bl) { bl = len; bs = s }
+          s = -1
+        }
+      }
+      return if (bl == 0) 0 until n else bs until bs + bl
+    }
+    val rows = run(h) { y -> var c = 0; for (x in 0 until w) if (l[y * w + x] > t) c++; c > w * 0.5 }
+    val cols = run(w) { x -> var c = 0; for (y in rows) if (l[y * w + x] > t) c++; c > rows.count() * 0.5 }
+    val area = rows.count().toDouble() * cols.count() / (w.toDouble() * h)
+    val crop = area in 0.35..0.95
+    val x0 = if (crop) cols.first else 0; val y0 = if (crop) rows.first else 0
+    val cw = if (crop) cols.count() else w; val ch = if (crop) rows.count() else h
+    // Levels from the page itself: 2% darkest → black, paper (the 90% point) → white.
+    val ph = IntArray(256)
+    for (y in y0 until y0 + ch) for (x in x0 until x0 + cw) ph[l[y * w + x]]++
+    fun at(q: Double): Int { var acc = 0; val target = (cw.toLong() * ch * q).toLong(); for (i in 0..255) { acc += ph[i]; if (acc >= target) return i }; return 255 }
+    // A nearly blank page has almost no ink: keep black well below the paper so it isn't darkened.
+    val hi = at(0.90).coerceAtLeast(80)
+    val lo = at(0.02).coerceAtMost(hi - 80).coerceAtLeast(0)
+    val out = IntArray(cw * ch)
+    fun lv(v: Int) = ((v - lo) * 255 / (hi - lo)).coerceIn(0, 255)
+    for (y in 0 until ch) for (x in 0 until cw) {
+      val c = px[(y + y0) * w + x + x0]
+      out[y * cw + x] = (0xFF shl 24) or (lv((c shr 16) and 0xFF) shl 16) or (lv((c shr 8) and 0xFF) shl 8) or lv(c and 0xFF)
+    }
+    return Triple(out, cw, ch)
   }
 
   @Suppress("DEPRECATION")

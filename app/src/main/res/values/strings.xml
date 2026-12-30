@@ -61,6 +61,8 @@
     <string name="widget_play">Play or pause</string>
     <string name="widget_next">Next</string>
     <string name="widget_clean">Clean</string>
+    <string name="widget_week_description">New junk this week (forwards, screenshots, copies) with a one-tap Review</string>
+    <string name="widget_review">Review</string>
     <string name="widget_space_description">Free space on your phone, with a one-tap Clean button</string>
     <string name="tile_space_label">Free space</string>
 </resources>

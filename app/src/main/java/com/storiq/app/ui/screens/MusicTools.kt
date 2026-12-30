@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
@@ -38,13 +39,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The Audio tab's ⋮ → Music tools: which sheet is open. */
-enum class MusicTool { EARLIER, OFFLINE_LYRICS, BACKUP, ALARM, YEAR, DETAILS }
+enum class MusicTool { EARLIER, OFFLINE_LYRICS, BACKUP, ALARM, YEAR, DETAILS, SEND }
 
 @Composable
 fun MusicToolSheet(tool: MusicTool, allAudio: List<FileItem>, onClose: () -> Unit) {
   @OptIn(ExperimentalMaterial3Api::class)
   ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 18.dp)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 18.dp)) {
       when (tool) {
         MusicTool.EARLIER -> EarlierQueues(allAudio, onClose)
         MusicTool.OFFLINE_LYRICS -> OfflineLyrics(allAudio)
@@ -52,6 +53,7 @@ fun MusicToolSheet(tool: MusicTool, allAudio: List<FileItem>, onClose: () -> Uni
         MusicTool.ALARM -> AlarmSheet()
         MusicTool.YEAR -> YearSheet(allAudio)
         MusicTool.DETAILS -> DetailsSheet(allAudio)
+        MusicTool.SEND -> SendSongsSheet(allAudio)
       }
     }
   }
@@ -150,6 +152,21 @@ private fun OfflineLyrics(allAudio: List<FileItem>) {
       if (songs.isEmpty()) Toast.makeText(context, "Add songs to favourites or a playlist first", Toast.LENGTH_SHORT).show()
       else AudioHub.saveLyricsForOffline(context, songs)
     }
+  }
+  // The whole library, little by little, on Wi-Fi.
+  LaunchedEffect(Unit) { com.storiq.app.data.audio.LibraryLyrics.init(context) }
+  val libOn by com.storiq.app.data.audio.LibraryLyrics.on.collectAsStateWithLifecycle()
+  val libStatus by com.storiq.app.data.audio.LibraryLyrics.status.collectAsStateWithLifecycle()
+  Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+      Text("All my songs, on Wi-Fi", fontSize = 13.sp)
+      Text(
+        libStatus?.let { "${it.have} of ${it.total} songs have lyrics. " }.orEmpty() +
+          "Fetches up to 200 a day in the background, on Wi-Fi only, while the battery isn't low.",
+        fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+      )
+    }
+    AppSwitch(checked = libOn, onCheckedChange = { com.storiq.app.data.audio.LibraryLyrics.setOn(context, it) })
   }
   Text(
     "Only each song's name, singer, film and length are sent to the free lyrics service (LRCLIB).",

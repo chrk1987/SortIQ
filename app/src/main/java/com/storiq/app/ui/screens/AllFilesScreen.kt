@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +36,9 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Face
@@ -99,14 +103,34 @@ fun AllFilesScreen(
   var showBin by remember { mutableStateOf(false) }
   var binChanged by remember { mutableIntStateOf(0) }
   if (showBin) RecentlyDeletedDialog(onDismiss = { showBin = false }, onChanged = { binChanged++ })
+  // Photos StorIQ already found words in (from its earlier reading), for the words search.
+  var photosWithText by remember { mutableStateOf(emptySet<String>()) }
   LaunchedEffect(reloadKey, allFilesAccess, binChanged) {
     entries = withContext(Dispatchers.IO) {
       val list = AllFiles.load(context, allFilesAccess)
-      val cache = runCatching {
-        (context.applicationContext as com.storiq.app.StorIQApp).database.analysisCacheDao().all()
-          .associate { it.uri to (it.labels to it.faceCount) }
-      }.getOrDefault(emptyMap())
-      AllFiles.withSubjects(list, cache)
+      val rows = runCatching { (context.applicationContext as com.storiq.app.StorIQApp).database.analysisCacheDao().all() }.getOrDefault(emptyList())
+      photosWithText = rows.filter { (it.textChars ?: 0) >= 40 }.map { it.uri }.toSet()
+      AllFiles.withSubjects(list, rows.associate { it.uri to (it.labels to it.faceCount) })
+    }
+  }
+  // Search: by name, and with "Words inside files" by what's written in PDFs, text files and photos.
+  var query by rememberSaveable { mutableStateOf("") }
+  var words by rememberSaveable { mutableStateOf(false) }
+  var texts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+  var reading by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+  LaunchedEffect(words, entries) {
+    val list = entries ?: return@LaunchedEffect
+    if (!words) return@LaunchedEffect
+    val readable = list.filter { com.storiq.app.data.FileText.readable(it, photosWithText) }
+    texts = withContext(Dispatchers.IO) { com.storiq.app.data.FileText.known(context, readable) }
+    if (texts.size < readable.size) {
+      reading = texts.size to readable.size
+      val base = texts.size
+      withContext(Dispatchers.IO) {
+        com.storiq.app.data.FileText.index(context, readable) { d, _ -> reading = (base + d) to readable.size }
+      }
+      texts = withContext(Dispatchers.IO) { com.storiq.app.data.FileText.known(context, readable) }
+      reading = null
     }
   }
   var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -122,7 +146,14 @@ fun AllFilesScreen(
   val now = remember(entries) { System.currentTimeMillis() }
 
   val all = entries.orEmpty()
-  val inType = remember(entries, tab) { all.filter { it.type == type } }
+  val searching = query.isNotBlank()
+  val inType = remember(entries, tab, query, words, texts) {
+    val q = query.trim()
+    if (q.isEmpty()) all.filter { it.type == type }
+    else all.filter { e ->
+      e.item.title.contains(q, ignoreCase = true) || (words && texts[e.item.id]?.let { com.storiq.app.data.FileText.matches(it, q) } == true)
+    }
+  }
   val inCheck = remember(inType, check) {
     inType.filter {
       when (check) {
@@ -193,14 +224,32 @@ fun AllFilesScreen(
         }
         return@Column
       }
-      ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp) {
+      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.material3.OutlinedTextField(
+          value = query, onValueChange = { query = it; selected = emptySet() }, singleLine = true,
+          placeholder = { Text(if (words) "Name or words inside" else "Search by name", fontSize = 12.sp) },
+          textStyle = MaterialTheme.typography.bodySmall,
+          leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) },
+          trailingIcon = if (query.isNotEmpty()) ({ IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp)) } }) else null,
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        SmallChip("Words inside", Icons.Default.TextSnippet, selected = words) { words = !words }
+      }
+      if (words) Text(
+        reading?.let { (d, t) -> "Reading the words in PDFs, notes and photos with text… $d of $t (once; kept on the phone)" }
+          ?: "Searches the words in PDFs (first pages), text files and photos with writing, read on your phone.",
+        fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 18.dp)
+      )
+      if (!searching) ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp) {
         types.forEachIndexed { i, t ->
           val n = list.count { it.type == t }
           Tab(selected = tab == i, onClick = { tab = i; selected = emptySet() }, text = { Text("${t.title} ${"%,d".format(n)}", fontSize = 12.sp) })
         }
       }
       Text(
-        "${"%,d".format(inType.size)} ${type.title.lowercase()} · ${Formatters.size(inType.sumOf { it.item.fileSizeBytes })}",
+        (if (searching) "${"%,d".format(inType.size)} found" else "${"%,d".format(inType.size)} ${type.title.lowercase()}") +
+          " · ${Formatters.size(inType.sumOf { it.item.fileSizeBytes })}",
         fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp)
       )
       if (!allFilesAccess && (type == AllFiles.Type.DOCUMENT || type == AllFiles.Type.ARCHIVE || type == AllFiles.Type.OTHER)) {
