@@ -285,9 +285,32 @@ internal fun WifiLinkPanel(s: SongShare.State, allAudio: List<FileItem> = emptyL
     else "On the other phone (same Wi-Fi, or joined to your hotspot) scan this with the camera and tap Download all, or Save on single $what. Keep this open until it finishes.",
     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
   )
+  val context = LocalContext.current
+  val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
   Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-    Image(qr.asImageBitmap(), contentDescription = if (s.receiving) "QR code to send files to this phone" else "QR code to download", modifier = Modifier.size(220.dp))
-    Text(s.url, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+    // Always on white, so cameras find it in the dark theme too.
+    androidx.compose.material3.Surface(color = androidx.compose.ui.graphics.Color.White, shape = RoundedCornerShape(12.dp)) {
+      Image(qr.asImageBitmap(), contentDescription = if (s.receiving) "QR code to send files to this phone" else "QR code to download",
+        modifier = Modifier.padding(6.dp).size(220.dp))
+    }
+    Text("Camera not opening it? Type this in the other phone's browser:", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.padding(top = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    androidx.compose.foundation.text.selection.SelectionContainer {
+      Text(s.url, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 2.dp))
+    }
+    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      SmallChip("Copy link", Icons.Default.ContentCopy) {
+        clipboard.setText(androidx.compose.ui.text.AnnotatedString(s.url))
+        android.widget.Toast.makeText(context, "Link copied", android.widget.Toast.LENGTH_SHORT).show()
+      }
+      SmallChip("Send link", Icons.Default.Share) {
+        runCatching {
+          context.startActivity(android.content.Intent.createChooser(
+            android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, s.url), "Send the link"
+          ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+      }
+    }
   }
   if (s.receiving) {
     Text(

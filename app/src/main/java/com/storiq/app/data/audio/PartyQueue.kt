@@ -82,7 +82,12 @@ object PartyQueue {
 
   /** A QR code of [text], [size] px square, black on white. */
   fun qr(text: String, size: Int = 600): Bitmap {
-    val m = com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, size, size, mapOf(com.google.zxing.EncodeHintType.MARGIN to 1))
+    // A 4-module white border (the QR standard's quiet zone): with less, many phone cameras don't
+    // spot the code at all, above all when it sits on a dark screen.
+    val m = com.google.zxing.qrcode.QRCodeWriter().encode(
+      text, com.google.zxing.BarcodeFormat.QR_CODE, size, size,
+      mapOf(com.google.zxing.EncodeHintType.MARGIN to 4, com.google.zxing.EncodeHintType.ERROR_CORRECTION to com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.M)
+    )
     val px = IntArray(size * size) { i -> if (m.get(i % size, i / size)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }
     return Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888)
   }
