@@ -116,7 +116,8 @@ enum class WhatsAppBucket(val title: String, val hint: String) {
   STICKERS_GIFS("Stickers & GIFs", "WhatsApp stickers and animated GIFs."),
   SHORT_VIDEOS("Forwarded clips", "Short received videos (under a minute) without people in them."),
   REPEATS("Came more than once", "The same picture received again, in another chat or later. The clearest copy is kept out of this list."),
-  OLD("Older than a year", "Received more than a year ago and not in another group.")
+  OLD("Older than a year", "Received more than a year ago and not in another group."),
+  OLD_VOICE("Old voice notes", "Voice messages more than 6 months old. Play one before deleting if it might matter.")
 }
 
 enum class FileCategory {
@@ -180,7 +181,17 @@ enum class FileCategory {
   /** Files apps keep in hidden folders under Android/media (not shown in the gallery). */
   HIDDEN_APP_MEDIA,
   /** The gallery's thumbnail cache folders (DCIM/.thumbnails): rebuilt when needed, safe to empty. */
-  THUMB_CACHE
+  THUMB_CACHE,
+  /** Any file on the phone, listed in All files (never a cleanup suggestion by itself). */
+  ALL_FILES,
+  /** Photos of Aadhaar, PAN, passports, licences or bank cards: better kept in the private vault. */
+  ID_PHOTO,
+  /** Train, bus, flight or event tickets whose date has passed. */
+  EXPIRED_TICKET,
+  /** Camera photos whose horizon or walls lean: a straightened copy can be saved. */
+  TILTED_PHOTO,
+  /** Dark camera photos full of grain (noise). */
+  GRAINY_PHOTO
 }
 
 /** Quality presets for photo/video compression. */

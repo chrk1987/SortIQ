@@ -145,6 +145,7 @@ class MainActivity : FragmentActivity() {
       var showDriveScreen by rememberSaveable { mutableStateOf(false) }
       var showAppCacheScreen by rememberSaveable { mutableStateOf(false) }
       var showVaultScreen by rememberSaveable { mutableStateOf(false) }
+      var showAllFiles by rememberSaveable { mutableStateOf(false) }
       // The vault opens after the screen lock when one is set.
       val openVault: () -> Unit = {
         if (AppLock.canAuthenticate(this@MainActivity)) AppLock.authenticate(
@@ -304,7 +305,7 @@ class MainActivity : FragmentActivity() {
           return@CompositionLocalProvider
         }
 
-        BackHandler(enabled = currentScreen != "home" && !showHistoryScreen && !showCrashScreen && !showPremiumScreen && !showCloudScreen && !showDriveScreen && !showAppCacheScreen && !showVaultScreen) {
+        BackHandler(enabled = currentScreen != "home" && !showHistoryScreen && !showCrashScreen && !showPremiumScreen && !showCloudScreen && !showDriveScreen && !showAppCacheScreen && !showVaultScreen && !showAllFiles) {
           // AI is opened from Settings (or Home); back returns there.
           currentScreen = if (currentScreen == "ai_curator" && aiFromSettings) "settings" else "home"
         }
@@ -318,7 +319,16 @@ class MainActivity : FragmentActivity() {
           return@CompositionLocalProvider
         }
 
-        if (showVaultScreen) {
+        if (showAllFiles) {
+          AllFilesScreen(
+            allFilesAccess = allFilesAccess,
+            reloadKey = files,
+            onRequestAllFilesAccess = openAllFilesSettings,
+            onDelete = { viewModel.deleteFiles(it) },
+            onHide = { items -> if (allFilesAccess) viewModel.hideInVault(items) else openAllFilesSettings() },
+            onBack = { showAllFiles = false }
+          )
+        } else if (showVaultScreen) {
           VaultScreen(
             allFilesAccess = allFilesAccess,
             onRequestAllFilesAccess = openAllFilesSettings,
@@ -405,6 +415,7 @@ class MainActivity : FragmentActivity() {
                   onNavigateToCloud = { showCloudScreen = true },
                   onNavigateToOptimize = { currentScreen = "optimize" },
                   onNavigateToDrive = { showDriveScreen = true },
+                  onOpenAllFiles = { showAllFiles = true },
                   optimizableCount = optimizable.size,
                   driveLinked = settings.driveLinked,
                   volumes = volumes,
@@ -434,6 +445,8 @@ class MainActivity : FragmentActivity() {
                   onKeepTopic = { t, keep -> viewModel.setTopicKept(t, keep) },
                   onOpenSearch = { showPhotoSearch = true },
                   onMakePdf = { viewModel.makePdf(it) },
+                  onMakePdfByMonth = { viewModel.makePdfByMonth(it) },
+                  onStraighten = { viewModel.straighten(it) },
                   onHide = { items -> if (allFilesAccess) viewModel.hideInVault(items) else openAllFilesSettings() },
                   onOpenVault = openVault,
                   onNavigateToCleanup = { showCleanupModal = true }
@@ -483,6 +496,7 @@ class MainActivity : FragmentActivity() {
                   onFormat = { viewModel.setImageFormat(it) },
                   onDeleteOriginals = { viewModel.setDeleteOriginals(it) },
                   onStart = { viewModel.startOptimize() },
+                  onShrinkWhatsApp = { viewModel.shrinkWhatsAppVideos() },
                   onCancel = { viewModel.cancelOptimize() }
                 )
                 "ai_curator" -> AiAssistantScreen(

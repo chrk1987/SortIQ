@@ -1,6 +1,7 @@
 package com.storiq.app.data.audio
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.common.model.RemoteModelManager
@@ -31,12 +32,52 @@ object LyricsMeaning {
   /** Languages the meaning can be shown in (ML Kit codes). */
   val TARGETS = listOf(
     TranslateLanguage.ENGLISH, TranslateLanguage.TELUGU, TranslateLanguage.HINDI, TranslateLanguage.TAMIL,
-    TranslateLanguage.KANNADA, TranslateLanguage.MARATHI, TranslateLanguage.BENGALI, TranslateLanguage.GUJARATI, TranslateLanguage.URDU
+    TranslateLanguage.KANNADA, MALAYALAM, TranslateLanguage.MARATHI, TranslateLanguage.BENGALI, TranslateLanguage.GUJARATI, TranslateLanguage.URDU
   )
+
+  /** Not in Google's on-phone translator: translated online (MyMemory, free), line by line. */
+  const val MALAYALAM = "ml"
+  private val ONLINE = setOf(MALAYALAM)
+  fun isOnline(code: String) = code in ONLINE
 
   private val _target = MutableStateFlow(TranslateLanguage.ENGLISH)
   /** The language the meaning is shown in (English unless you pick another). */
   val target: StateFlow<String> = _target.asStateFlow()
+
+  /**
+   * What a song's lyrics are written in, when you set it: "" = work it out, "en", a language code,
+   * or "latin:te" for Telugu (or another language) typed in English letters, as most lyrics sites do.
+   */
+  val FROM_CHOICES = listOf("", TranslateLanguage.ENGLISH) +
+    listOf(TranslateLanguage.TELUGU, TranslateLanguage.HINDI, TranslateLanguage.TAMIL, TranslateLanguage.KANNADA).flatMap { listOf(it, "latin:$it") } +
+    MALAYALAM
+
+  fun fromName(choice: String): String = when {
+    choice.isEmpty() -> "Find out"
+    choice.startsWith("latin:") -> languageName(choice.removePrefix("latin:")) + " in English letters"
+    else -> languageName(choice)
+  }
+
+  private fun fromKey(songId: String) = "meaning_from_" + songId.hashCode()
+
+  /** Your choice for this song ("" when not set). */
+  fun fromFor(context: Context, songId: String): String =
+    context.getSharedPreferences("storiq_audio_options", Context.MODE_PRIVATE).getString(fromKey(songId), "").orEmpty()
+
+  fun setFrom(context: Context, songId: String, choice: String) {
+    context.getSharedPreferences("storiq_audio_options", Context.MODE_PRIVATE).edit().apply {
+      if (choice.isEmpty()) remove(fromKey(songId)) else putString(fromKey(songId), choice)
+    }.apply()
+  }
+
+  /**
+   * Lyrics typed in English letters back in their own script ("nuvvu" → "నువ్వు"), so they can be
+   * translated. Rough: lyric sites spell freely. Android 10+; null when it can't.
+   */
+  fun toScript(text: String, code: String): String? = when (code) {
+    TranslateLanguage.TELUGU -> "Telugu"; TranslateLanguage.HINDI, TranslateLanguage.MARATHI -> "Devanagari"
+    TranslateLanguage.TAMIL -> "Tamil"; TranslateLanguage.KANNADA -> "Kannada"; else -> null
+  }?.let { Transliteration.toScript(text, it) }
 
   fun init(context: Context) {
     val p = context.getSharedPreferences("storiq_audio_options", Context.MODE_PRIVATE)
@@ -54,7 +95,8 @@ object LyricsMeaning {
    * The language to translate these lyrics from into [to]: their Indian script, or English for
    * lyrics in English letters (when [to] isn't English). Null when there's nothing to translate.
    */
-  fun sourceOf(lines: List<String>, to: String): String? {
+  fun sourceOf(lines: List<String>, to: String, choice: String = ""): String? {
+    if (choice.isNotEmpty()) return choice.removePrefix("latin:").takeIf { it != to }
     val indic = languageOf(lines)
     val src = indic ?: if (to != TranslateLanguage.ENGLISH && mostlyEnglish(lines)) TranslateLanguage.ENGLISH else null
     return src?.takeIf { it != to }
@@ -87,7 +129,7 @@ object LyricsMeaning {
         in 0x0980..0x09FF -> TranslateLanguage.BENGALI
         in 0x0A80..0x0AFF -> TranslateLanguage.GUJARATI
         in 0x0600..0x06FF -> TranslateLanguage.URDU
-        in 0x0D00..0x0D7F -> null // Malayalam: not offered by ML Kit
+        in 0x0D00..0x0D7F -> MALAYALAM
         else -> null
       } ?: continue
       counts[lang] = (counts[lang] ?: 0) + 1
@@ -95,9 +137,10 @@ object LyricsMeaning {
     return counts.maxByOrNull { it.value }?.key
   }
 
-  fun languageName(code: String): String = java.util.Locale(code).getDisplayLanguage(java.util.Locale.ENGLISH)
+  fun languageName(code: String): String =
+    java.util.Locale(code).getDisplayLanguage(java.util.Locale.ENGLISH) + if (code in ONLINE) " (online)" else ""
 
-  suspend fun isDownloaded(code: String): Boolean = suspendCancellableCoroutine { k ->
+  suspend fun isDownloaded(code: String): Boolean = if (code in ONLINE) true else suspendCancellableCoroutine { k ->
     RemoteModelManager.getInstance().getDownloadedModels(TranslateRemoteModel::class.java)
       .addOnSuccessListener { set -> k.resume(set.any { it.language == code }) }
       .addOnFailureListener { k.resume(false) }
@@ -110,10 +153,63 @@ object LyricsMeaning {
     return File(File(context.filesDir, "lyrics_meaning").apply { mkdirs() }, "$hash.txt")
   }
 
+  /**
+   * Malayalam (not in the on-phone translator): each line through MyMemory's free service. Only
+   * the lyric lines are sent. The free allowance is about 5,000 letters a day; when it runs out,
+   * what's done so far is kept and shown.
+   */
+  private suspend fun translateOnline(
+    context: Context, lines: List<String>, key: List<String>, code: String, to: String,
+    startAt: Int, onPartial: ((List<String?>) -> Unit)?, romanized: Boolean
+  ): List<String?>? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val memo = HashMap<String, String?>()
+    val out = arrayOfNulls<String>(lines.size)
+    val from = startAt.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+    var stopped = false
+    for (i in (from until lines.size) + (0 until from)) {
+      if (stopped) break
+      val raw = lines[i].trim()
+      val t = if (romanized && raw.isNotEmpty() && !Transliteration.hasNonLatin(raw)) toScript(raw, code) ?: raw else raw
+      if (t.isEmpty() || !needs(t, code)) continue
+      out[i] = memo.getOrPut(t) {
+        val r = myMemory(t, code, to)
+        if (r == QUOTA) { stopped = true; null } else r
+      }
+      onPartial?.invoke(out.toList())
+    }
+    if (out.none { it != null }) return@withContext null
+    val result = out.toList()
+    // Kept only when complete, so a run cut short by the daily allowance tries again next time.
+    if (!stopped) runCatching { cacheFile(context, key, to).writeText(result.joinToString("\n") { it.orEmpty().replace('\n', ' ') }) }
+    result
+  }
+
+  private const val QUOTA = "\u0000quota"
+
+  /** One line through api.mymemory.translated.net; null on failure, [QUOTA] when today's allowance is used up. */
+  private fun myMemory(text: String, from: String, to: String): String? = runCatching {
+    val q = java.net.URLEncoder.encode(text.take(450), "UTF-8")
+    val url = java.net.URL("https://api.mymemory.translated.net/get?q=$q&langpair=$from%7C$to")
+    val conn = (url.openConnection() as java.net.HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 10000 }
+    try {
+      if (conn.responseCode == 429) return QUOTA
+      val o = org.json.JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+      val status = o.optInt("responseStatus", 200)
+      val t = o.optJSONObject("responseData")?.optString("translatedText").orEmpty()
+      when {
+        status == 429 || o.optBoolean("quotaFinished") || t.startsWith("MYMEMORY WARNING", true) -> QUOTA
+        status != 200 || t.isBlank() -> null
+        else -> android.text.Html.fromHtml(t, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+      }
+    } finally { conn.disconnect() }
+  }.onFailure { Log.w(TAG, "Online translation failed", it) }.getOrNull()
+
   /** Saved meaning for these lines, if translated before. */
   /** Earlier translation of these lyrics, if kept (reads a file: call off the main thread). */
   fun cached(context: Context, lines: List<String>, to: String = _target.value): List<String?>? =
-    cacheFile(context, lines, to).takeIf { it.exists() }?.readLines()?.map { it.ifBlank { null } }?.takeIf { it.size == lines.size }
+    cacheFile(context, lines, to).takeIf { it.exists() }?.readLines()?.map { it.ifBlank { null } }
+      // Blank last lines aren't kept in the file: filled back in.
+      ?.let { l -> if (l.size <= lines.size) l + List(lines.size - l.size) { null } else null }
 
   /**
    * English for each line (null for blank lines or lines already in English). Downloads the
@@ -128,9 +224,13 @@ object LyricsMeaning {
     startAt: Int = 0,
     /** Called with what's translated so far, so meanings show up while the rest is worked out. */
     onPartial: ((List<String?>) -> Unit)? = null,
-    to: String = _target.value
+    to: String = _target.value,
+    /** The lyrics are this language typed in English letters: turned back into its script first. */
+    romanized: Boolean = false
   ): List<String?>? {
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cached(context, lines, to) }?.let { return it }
+    val key = if (romanized) lines + "\u0001latin:$code" else lines
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cached(context, key, to) }?.let { return it.take(lines.size) }
+    if (code in ONLINE || to in ONLINE) return translateOnline(context, lines, key, code, to, startAt, onPartial, romanized)
     val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(code).setTargetLanguage(to).build())
     try {
       val ready = suspendCancellableCoroutine { k ->
@@ -146,7 +246,8 @@ object LyricsMeaning {
       val order = (from until lines.size) + (0 until from)
       var sincePartial = 0
       for (i in order) {
-        val t = lines[i].trim()
+        val raw = lines[i].trim()
+        val t = if (romanized && raw.isNotEmpty() && !Transliteration.hasNonLatin(raw)) toScript(raw, code) ?: raw else raw
         if (t.isEmpty() || !needs(t, code)) continue
         out[i] = memo.getOrPut(t) {
           suspendCancellableCoroutine { k ->
@@ -159,7 +260,7 @@ object LyricsMeaning {
       if (out.none { it != null }) return null
       val result = out.toList()
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching { cacheFile(context, lines, to).writeText(result.joinToString("\n") { it.orEmpty().replace('\n', ' ') }) }
+        runCatching { cacheFile(context, key, to).writeText(result.joinToString("\n") { it.orEmpty().replace('\n', ' ') }) }
       }
       return result
     } finally {

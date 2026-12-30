@@ -58,8 +58,9 @@ class WhatsAppClassifier {
   /** The text and QR side: character count, clue tags, seller number. */
   fun readText(bitmap: Bitmap): TextFeatures? = runCatching {
     val image = InputImage.fromBitmap(bitmap, 0)
-    val n = carefulFaceCount(image)
-    if (n > 0) TextFeatures(0, "", null, 0L, faceCount = n) else readText(image)
+    val found = Tasks.await(carefulFaces.process(image), TIMEOUT_S, TimeUnit.SECONDS)
+    if (found.isEmpty()) readText(image)
+    else TextFeatures(0, idCardClues(image, bitmap.width, found), null, 0L, faceCount = found.size)
   }.onFailure { Log.w(TAG, "ML Kit text failed: ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
 
   private fun readText(image: InputImage): TextFeatures {
@@ -78,9 +79,11 @@ class WhatsAppClassifier {
    */
   fun analyse(bitmap: Bitmap): Features? = runCatching {
     val image = InputImage.fromBitmap(bitmap, 0)
-    val faceCount = Tasks.await(faces.process(image), TIMEOUT_S, TimeUnit.SECONDS).size
-    if (faceCount > 0) return@runCatching Features(faceCount, 0, "")
-    carefulFaceCount(image).let { if (it > 0) return@runCatching Features(it, 0, "") }
+    val quick = Tasks.await(faces.process(image), TIMEOUT_S, TimeUnit.SECONDS)
+    if (quick.isNotEmpty()) return@runCatching Features(quick.size, 0, "", idCardClues(image, bitmap.width, quick))
+    Tasks.await(carefulFaces.process(image), TIMEOUT_S, TimeUnit.SECONDS).let {
+      if (it.isNotEmpty()) return@runCatching Features(it.size, 0, "", idCardClues(image, bitmap.width, it))
+    }
     val labels = Tasks.await(labeler.process(image), TIMEOUT_S, TimeUnit.SECONDS)
       .sortedByDescending { it.confidence }
       .take(6)
@@ -89,8 +92,17 @@ class WhatsAppClassifier {
     Features(0, t.textChars, labels, t.clues, t.seller, t.textHash)
   }.onFailure { Log.w(TAG, "ML Kit unavailable or failed: ${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
 
-  private fun carefulFaceCount(image: InputImage): Int =
-    Tasks.await(carefulFaces.process(image), TIMEOUT_S, TimeUnit.SECONDS).size
+  /**
+   * A photo with one or two small faces may be an ID card or a ticket with a photo: read its text, but
+   * keep only those private signals. The photo stays personal (it has faces), never junk.
+   */
+  private fun idCardClues(image: InputImage, width: Int, faces: List<com.google.mlkit.vision.face.Face>): String {
+    if (faces.size > 2 || faces.maxOf { it.boundingBox.width() } > width * 0.3f) return ""
+    return runCatching {
+      val text = Tasks.await(ocr.process(image), TIMEOUT_S, TimeUnit.SECONDS).text
+      PhotoTopics.privateOnly(PhotoTopics.clues(text)).joinToString(",")
+    }.getOrDefault("")
+  }
 
   fun close() {
     runCatching { carefulFaces.close(); faces.close(); labeler.close(); ocr.close(); qr.close() }
@@ -118,7 +130,7 @@ class WhatsAppClassifier {
     private fun has(labels: String, vararg wanted: String) = names(labels).any { n -> wanted.any { it.equals(n, ignoreCase = true) } }
 
     /** Photos of paper: bills, receipts, certificates, ID cards. Never treated as junk. */
-    fun isDocument(labels: String): Boolean = has(labels, "Paper", "Receipt", "Document", "Menu")
+    fun isDocument(labels: String): Boolean = has(labels, "Paper", "Receipt", "Document", "Menu", "Whiteboard", "Notebook", "Handwriting")
 
     /** Close-ups of hands, nails or skin (mehndi, nail art, injuries): personal even with no face. */
     fun isPersonal(labels: String): Boolean = has(labels, "Hand", "Nail", "Skin", "Flesh", "Selfie", "Baby")

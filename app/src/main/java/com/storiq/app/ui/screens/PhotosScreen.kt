@@ -46,6 +46,10 @@ fun PhotosScreen(
   onOpenSearch: (() -> Unit)? = null,
   /** Joins selected document photos into one PDF. */
   onMakePdf: ((List<FileItem>) -> Unit)? = null,
+  /** One PDF per month of the selected document photos. */
+  onMakePdfByMonth: ((List<FileItem>) -> Unit)? = null,
+  /** Saves levelled copies of the selected tilted photos. */
+  onStraighten: ((List<FileItem>) -> Unit)? = null,
   /** Moves selected photos and videos into the private vault. */
   onHide: ((List<FileItem>) -> Unit)? = null,
   onOpenVault: (() -> Unit)? = null,
@@ -57,11 +61,15 @@ fun PhotosScreen(
     "Blurry" to FileCategory.BLURRY,
     "Screenshots" to FileCategory.SCREENSHOT,
     "One-time" to FileCategory.ONE_TIME_SHOT,
+    "ID cards" to FileCategory.ID_PHOTO,
+    "Old tickets" to FileCategory.EXPIRED_TICKET,
     "Dark" to FileCategory.DARK_PHOTO,
     "Overexposed" to FileCategory.OVEREXPOSED,
     "Low-res" to FileCategory.LOW_RES,
     "Finger" to FileCategory.FINGER_PHOTO,
     "Hazy" to FileCategory.HAZY_PHOTO,
+    "Grainy" to FileCategory.GRAINY_PHOTO,
+    "Tilted" to FileCategory.TILTED_PHOTO,
     "Eyes closed" to FileCategory.EYES_CLOSED,
     "Screens" to FileCategory.SCREEN_PHOTO,
     "Floor & ceiling" to FileCategory.FLOOR_SHOT,
@@ -267,6 +275,33 @@ fun PhotosScreen(
             )
           } }
         }
+        if (activeCategory == FileCategory.TILTED_PHOTO || activeCategory == FileCategory.GRAINY_PHOTO) {
+          item { Padded {
+            Text(
+              if (activeCategory == FileCategory.TILTED_PHOTO)
+                "Camera photos whose horizon or walls lean. Select and tap Straighten to save a levelled copy in Pictures/StorIQ; the original stays."
+              else "Dark camera photos full of grain, measured on your phone. Keep the ones that matter; nothing is selected for you.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              fontSize = if (clean) 11.sp else MaterialTheme.typography.bodySmall.fontSize,
+              modifier = Modifier.padding(horizontal = 4.dp)
+            )
+          } }
+        }
+        if (activeCategory == FileCategory.ID_PHOTO || activeCategory == FileCategory.EXPIRED_TICKET) {
+          item { Padded {
+            Text(
+              if (activeCategory == FileCategory.ID_PHOTO)
+                "Read on your phone by on-device AI: photos showing an Aadhaar or PAN number, passport, licence, voter ID or bank card. " +
+                  "Anyone who opens your gallery can see them: select and tap Hide to move them into the private vault."
+              else "Tickets and passes whose travel or event date has passed, read on your phone. Nothing is selected for you.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              fontSize = if (clean) 11.sp else MaterialTheme.typography.bodySmall.fontSize,
+              modifier = Modifier.padding(horizontal = 4.dp)
+            )
+          } }
+        }
         // Clean layout: sources are a dropdown in the count line.
         if (originShown && !clean) {
           item { OriginChips(inSource, originFilter) { originFilter = it } }
@@ -373,6 +408,19 @@ fun PhotosScreen(
           if (onMakePdf != null && activeCategory == FileCategory.DOCUMENT_PHOTO && docs.isNotEmpty()) {
             TextButton(onClick = { onMakePdf(docs) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
               Text("PDF", fontSize = 11.sp)
+            }
+            // Bills from several months: one PDF per month.
+            val monthFmt = remember { java.text.SimpleDateFormat("yyyyMM", java.util.Locale.US) }
+            if (onMakePdfByMonth != null && docs.map { monthFmt.format(java.util.Date(it.dateMillis)) }.distinct().size > 1) {
+              TextButton(onClick = { onMakePdfByMonth(docs) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                Text("By month", fontSize = 11.sp)
+              }
+            }
+          }
+          val tilted = picked.filter { it.isImage && it.category == FileCategory.TILTED_PHOTO }
+          if (onStraighten != null && activeCategory == FileCategory.TILTED_PHOTO && tilted.isNotEmpty()) {
+            TextButton(onClick = { onStraighten(tilted) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+              Text("Straighten", fontSize = 11.sp)
             }
           }
           val media = picked.filter { it.isImage || it.isVideo }

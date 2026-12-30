@@ -56,7 +56,11 @@ data class AnalysisCacheEntity(
   /** Share covered by a finger over the lens (0 = none). */
   val finger: Double? = null,
   /** Eyes open, 0..1, of the person with the most closed eyes; -1 = no faces. Similar sets only. */
-  val eyesOpen: Double? = null
+  val eyesOpen: Double? = null,
+  /** Degrees the scene's straight lines lean (0 = level or no clear lines). Camera photos. */
+  val tilt: Double? = null,
+  /** Grain in a dark photo (noise sigma at full resolution, 0..255); -1 = not dark / not measured. */
+  val noise: Double? = null
 )
 
 @Dao
@@ -95,7 +99,7 @@ interface AnalysisCacheDao {
 
 @Database(
   entities = [CleanupHistoryEntity::class, AnalysisCacheEntity::class, PhotoVectorEntity::class],
-  version = 8,
+  version = 9,
   exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -139,6 +143,14 @@ abstract class AppDatabase : RoomDatabase() {
       }
     }
 
+    /** v9: tilted and grainy photo checks. */
+    val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+      override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN tilt REAL")
+        db.execSQL("ALTER TABLE analysis_cache ADD COLUMN noise REAL")
+      }
+    }
+
     val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
       override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE analysis_cache ADD COLUMN textHash INTEGER")
@@ -161,7 +173,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     fun build(context: Context): AppDatabase =
       Room.databaseBuilder(context, AppDatabase::class.java, "storiq.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
   }

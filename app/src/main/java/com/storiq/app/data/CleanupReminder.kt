@@ -107,7 +107,31 @@ object CleanupReminder {
     wm.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
   }
 
-  internal fun notify(context: Context, bytes: Long, count: Int) {
+  /**
+   * What arrived this week that you'll likely clear: "This week: 120 forwards, 35 screenshots,
+   * 4 duplicates · 2.1 GB". Null when the week brought nothing worth a mention.
+   */
+  internal fun weekSummary(files: List<FileItem>, now: Long = System.currentTimeMillis()): String? {
+    val week = files.filter { now - it.dateMillis in 0..7L * 24 * 3600_000 }
+    val forwards = week.count { it.category == FileCategory.WHATSAPP_MEDIA && it.bucket != null && it.bucket != WhatsAppBucket.SENT_COPY } +
+      week.count { it.category == FileCategory.PRODUCT_PHOTO || it.category == FileCategory.MEME_TEXT }
+    val shots = week.count { it.category == FileCategory.SCREENSHOT || it.category == FileCategory.ONE_TIME_SHOT }
+    val dups = week.count { (it.category == FileCategory.DUPLICATE || it.category == FileCategory.SIMILAR) && !it.isOriginal }
+    val parts = listOfNotNull(
+      forwards.takeIf { it > 0 }?.let { "$it ${if (it == 1) "forward" else "forwards"}" },
+      shots.takeIf { it > 0 }?.let { "$it ${if (it == 1) "screenshot" else "screenshots"}" },
+      dups.takeIf { it > 0 }?.let { "$it extra ${if (it == 1) "copy" else "copies"}" }
+    )
+    if (parts.isEmpty()) return null
+    val bytes = week.filter {
+      (it.category == FileCategory.WHATSAPP_MEDIA && it.bucket != null && it.bucket != WhatsAppBucket.SENT_COPY) ||
+        it.category in setOf(FileCategory.PRODUCT_PHOTO, FileCategory.MEME_TEXT, FileCategory.SCREENSHOT, FileCategory.ONE_TIME_SHOT) ||
+        ((it.category == FileCategory.DUPLICATE || it.category == FileCategory.SIMILAR) && !it.isOriginal)
+    }.sumOf { it.fileSizeBytes }
+    return "This week: " + parts.joinToString(", ") + " · " + Formatters.size(bytes)
+  }
+
+  internal fun notify(context: Context, bytes: Long, count: Int, week: String? = null) {
     if (!canNotify(context)) return
     val nm = context.getSystemService(NotificationManager::class.java)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -127,7 +151,10 @@ object CleanupReminder {
     val n = NotificationCompat.Builder(context, CHANNEL)
       .setSmallIcon(R.drawable.ic_stat_storiq)
       .setContentTitle("${Formatters.size(bytes)} can be freed safely")
-      .setContentText("$count duplicate copies, old screenshots, installers and more. Tap to review.")
+      .setContentText(week ?: "$count duplicate copies, old screenshots, installers and more. Tap to review.")
+      .setStyle(NotificationCompat.BigTextStyle().bigText(
+        (week?.let { "$it.\n" } ?: "") + "$count duplicate copies, old screenshots, installers and more can go safely. Tap to review."
+      ))
       .setAutoCancel(true)
       .setContentIntent(open)
       .build()
@@ -221,7 +248,11 @@ object CleanupReminder {
       if (!remind && !auto) return Result.success()
       return runCatching {
         val app = applicationContext as StorIQApp
+        RecycleBin.purgeOld()
+        val generation = ScanSnapshot.generation(applicationContext)
         val result = app.scanner.scan { }
+        // Opening the app next shows these lists at once.
+        ScanSnapshot.save(applicationContext, result, generation)
         app.scanner.deviceStorage().let { (total, free) -> StorageTrend.record(applicationContext, total, free) }
         SpaceWidget.refresh(applicationContext)
         // A gentle heads-up when the phone will be full within four weeks (at most every two weeks).
@@ -242,7 +273,7 @@ object CleanupReminder {
         if (auto) {
           val junk = files.filter { autoCleanable(it) }
           if (junk.isNotEmpty()) {
-            val removed = MediaDeleter(applicationContext).deleteDirect(junk, mediaAlreadyHandled = false)
+            val removed = MediaDeleter(applicationContext).deleteDirect(junk, mediaAlreadyHandled = false, toBin = false)
             if (removed.isNotEmpty()) {
               val bytes = removed.sumOf { it.fileSizeBytes }
               app.database.historyDao().insert(
@@ -262,7 +293,8 @@ object CleanupReminder {
         val safe = files.filter { StorageScanner.isSafeSuggestion(it) }
         val bytes = safe.sumOf { it.fileSizeBytes }
         Log.i(TAG, "Weekly check: ${safe.size} files, $bytes bytes can be freed")
-        if (bytes >= MIN_BYTES) notify(applicationContext, bytes, safe.size)
+        val week = weekSummary(files)
+        if (bytes >= MIN_BYTES || week != null) notify(applicationContext, bytes, safe.size, week)
         Result.success()
       }.getOrElse {
         Log.w(TAG, "Weekly check failed", it)

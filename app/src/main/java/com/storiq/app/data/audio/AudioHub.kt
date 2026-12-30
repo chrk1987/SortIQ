@@ -378,6 +378,7 @@ object AudioHub {
     }
     SmartQueue.init(context)
     _lyricsScript.value = optionPrefs?.getInt("lyrics_script", 0) ?: 0
+    _lyricsLetters.value = optionPrefs?.getString("lyrics_letters", null)?.takeIf { it in Transliteration.LETTERS } ?: Transliteration.LATIN
     _lyricsOnLock.value = optionPrefs?.getBoolean("lyrics_on_lock", true) != false
     MusicLibrary.init(context)
     Loudness.init(context)
@@ -1383,6 +1384,18 @@ object AudioHub {
   private val _lyricsScript = MutableStateFlow(SCRIPT_ORIGINAL)
   val lyricsScript: StateFlow<Int> = _lyricsScript.asStateFlow()
 
+  private val _lyricsLetters = MutableStateFlow(Transliteration.LATIN)
+  /** The letters lyrics are converted to when not shown as written (English, Telugu, Hindi…). */
+  val lyricsLetters: StateFlow<String> = _lyricsLetters.asStateFlow()
+
+  fun setLyricsLetters(letters: String) {
+    if (letters !in Transliteration.LETTERS) return
+    _lyricsLetters.value = letters
+    optionPrefs?.edit()?.putString("lyrics_letters", letters)?.apply()
+    latinFor = null; lineKey = ""
+    refreshLook()
+  }
+
   fun setLyricsScript(mode: Int) {
     _lyricsScript.value = mode
     optionPrefs?.edit()?.putInt("lyrics_script", mode)?.apply()
@@ -1513,7 +1526,8 @@ object AudioHub {
     latinFor = ly
     latinLines = null
     Thread({
-      val list = ly.lines.map { Transliteration.toLatin(it.text) }
+      val letters = _lyricsLetters.value
+      val list = ly.lines.map { Transliteration.convert(it.text, letters) }
       main.post {
         if (latinFor === ly) { latinLines = list; lineKey = ""; refreshLook() }
       }

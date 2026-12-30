@@ -116,6 +116,47 @@ class MediaOptimizer(private val context: Context) {
       }.onFailure { Log.w(TAG, "Photo compression failed: ${item.title}", it) }.getOrNull()
     }
 
+  /**
+   * A levelled copy of a tilted photo: turned back by the lean measured on it, then cropped to
+   * the same shape so no empty corners show. Saved as "<name>_straight.jpg" in Pictures/StorIQ.
+   */
+  suspend fun straighten(item: FileItem): Uri? = withContext(Dispatchers.IO) {
+    val src = item.uri ?: return@withContext null
+    runCatching {
+      val angle = ImageAnalyzer.loadThumbnail(resolver, src)?.let { b -> try { ImageAnalyzer.tilt(b) } finally { b.recycle() } } ?: 0.0
+      if (angle == 0.0) return@runCatching null
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      resolver.openInputStream(src)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+      if (bounds.outWidth <= 0) return@runCatching null
+      var sample = 1
+      while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= STRAIGHT_MAX_EDGE) sample *= 2
+      val decoded = resolver.openInputStream(src)?.use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+      } ?: return@runCatching null
+      val exif = resolver.openInputStream(src)?.use { runCatching { ExifInterface(it) }.getOrNull() }
+      val upright = scaleAndRotate(decoded, STRAIGHT_MAX_EDGE, exif?.rotationDegrees() ?: 0)
+      val w = upright.width.toDouble(); val h = upright.height.toDouble()
+      val r = Math.toRadians(kotlin.math.abs(angle))
+      val c = kotlin.math.cos(r); val s = kotlin.math.sin(r)
+      // Largest centred crop of the same shape that fits inside the turned picture.
+      val k = minOf(w / (w * c + h * s), h / (w * s + h * c))
+      val cw = (w * k).toInt(); val ch = (h * k).toInt()
+      val out = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+      android.graphics.Canvas(out).apply {
+        translate(cw / 2f, ch / 2f)
+        rotate(-angle.toFloat())
+        drawBitmap(upright, (-w / 2).toFloat(), (-h / 2).toFloat(), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+      }
+      upright.recycle()
+      val tmp = File(context.cacheDir, "straight_${System.nanoTime()}.jpg")
+      tmp.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+      out.recycle()
+      if (exif != null) copyExif(exif, tmp)
+      saveToMediaStore(tmp, item.title.substringBeforeLast('.') + "_straight.jpg", "image/jpeg", isVideo = false, dateTaken = item.dateMillis)
+        .also { tmp.delete() }
+    }.onFailure { Log.w(TAG, "Straighten failed: ${item.title}", it) }.getOrNull()
+  }
+
   /** HEIC through the phone's HEVC encoder (Android 9+). The date is kept in the media library; EXIF isn't copied. */
   private fun writeHeic(bitmap: Bitmap, target: File, quality: Int) {
     check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) { "HEIC needs Android 9" }
@@ -415,6 +456,7 @@ class MediaOptimizer(private val context: Context) {
 
     private const val TAG = "MediaOptimizer"
     private const val AUDIO_BITRATE = 128_000
+    private const val STRAIGHT_MAX_EDGE = 4096
     /** Keep the result only if it is at least 10% smaller. */
     private const val MIN_RATIO = 0.9
   }

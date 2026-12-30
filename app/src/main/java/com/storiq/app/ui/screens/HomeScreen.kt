@@ -43,6 +43,8 @@ fun HomeScreen(
   onNavigateToCloud: () -> Unit,
   onNavigateToOptimize: () -> Unit = {},
   onNavigateToDrive: () -> Unit = {},
+  /** Every file on the phone by type and format. */
+  onOpenAllFiles: () -> Unit = {},
   optimizableCount: Int = 0,
   driveLinked: Boolean = false,
   volumes: List<com.storiq.app.data.StorageVolumeInfo> = emptyList(),
@@ -81,6 +83,10 @@ fun HomeScreen(
     "hidden app media" to listOf(FileCategory.HIDDEN_APP_MEDIA),
     "thumbnail cache" to listOf(FileCategory.THUMB_CACHE),
     "one-time screenshots" to listOf(FileCategory.ONE_TIME_SHOT),
+    "ID card photos" to listOf(FileCategory.ID_PHOTO),
+    "tilted photos" to listOf(FileCategory.TILTED_PHOTO),
+    "grainy photos" to listOf(FileCategory.GRAINY_PHOTO),
+    "expired tickets" to listOf(FileCategory.EXPIRED_TICKET),
     "other apps" to listOf(FileCategory.OTHER_APPS_MEDIA),
     "documents" to listOf(FileCategory.DOCUMENT_PHOTO),
     "memes" to listOf(FileCategory.MEME_TEXT),
@@ -265,6 +271,15 @@ fun HomeScreen(
 
           val downloadsCount = files.count { it.category == FileCategory.DOWNLOADS_CACHE }
 
+          CategoryCard(
+            title = "All Files",
+            subtitle = "Photos, videos, audio, documents & more by format · duplicates, new, large",
+            sizeText = Formatters.size(summary.usedBytes),
+            icon = Icons.Default.FolderOpen,
+            accentColor = categoryAccent(),
+            onClick = onOpenAllFiles
+          )
+
           // Unique services keep their own brand colour; storage locations appear only while mounted.
           CategoryCard(
             title = "WhatsApp Media",
@@ -417,6 +432,50 @@ fun HomeScreen(
               icon = Icons.Default.Cloud,
               accentColor = categoryAccent(),
               onClick = { onNavigateToCategory(FileCategory.HAZY_PHOTO) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.ID_PHOTO))) {
+            CategoryCard(
+              title = "ID Card Photos",
+              subtitle = "${catFiles(FileCategory.ID_PHOTO).size} Aadhaar, PAN, passport or card photos · hide them in the vault",
+              sizeText = catSize(FileCategory.ID_PHOTO),
+              icon = Icons.Default.Badge,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.ID_PHOTO) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.TILTED_PHOTO))) {
+            CategoryCard(
+              title = "Tilted Photos",
+              subtitle = "${catFiles(FileCategory.TILTED_PHOTO).size} leaning horizons or walls · save straightened copies",
+              sizeText = catSize(FileCategory.TILTED_PHOTO),
+              icon = Icons.Default.Rotate90DegreesCcw,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.TILTED_PHOTO) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.GRAINY_PHOTO))) {
+            CategoryCard(
+              title = "Grainy Night Photos",
+              subtitle = "${catFiles(FileCategory.GRAINY_PHOTO).size} dark shots full of noise",
+              sizeText = catSize(FileCategory.GRAINY_PHOTO),
+              icon = Icons.Default.Grain,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.GRAINY_PHOTO) }
+            )
+          }
+
+          if (shows(listOf(FileCategory.EXPIRED_TICKET))) {
+            CategoryCard(
+              title = "Expired Tickets",
+              subtitle = "${catFiles(FileCategory.EXPIRED_TICKET).size} train, bus, flight or event tickets already used",
+              sizeText = catSize(FileCategory.EXPIRED_TICKET),
+              icon = Icons.Default.ConfirmationNumber,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.EXPIRED_TICKET) }
             )
           }
 

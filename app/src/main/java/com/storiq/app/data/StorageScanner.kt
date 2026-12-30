@@ -70,7 +70,9 @@ class StorageScanner(
     val artist: String = "",
     val album: String = "",
     /** The app that saved the file, as Android recorded it (Android 10+); "" when unknown. */
-    val owner: String = ""
+    val owner: String = "",
+    /** In a folder the gallery skips (a .nomedia file, e.g. WhatsApp with "Media visibility" off). */
+    val hidden: Boolean = false
   ) {
     val key: String get() = uri.toString()
     val isScreenshot: Boolean
@@ -165,9 +167,14 @@ class StorageScanner(
     volumeLabels = storageVolumes().mapNotNull { v ->
       v.mediaVolume?.let { it.lowercase() to when (v.kind) { VolumeKind.INTERNAL -> "Phone"; VolumeKind.SD_CARD -> "SD card"; VolumeKind.USB -> "USB drive" } }
     }.toMap()
-    val images = queryMedia(Kind.IMAGE)
-    val videos = queryMedia(Kind.VIDEO)
-    val audio = queryMedia(Kind.AUDIO)
+    // Photos, videos and audio the gallery hides (folders with .nomedia) are still on the phone and
+    // still take space: read them too, measured once (Android never measured them) and cached.
+    val hiddenAll = if (hasAllFilesAccess()) HiddenMedia.measure(context, queryHidden()) { done, total ->
+      onProgress(ScanProgress("Reading photos and videos the gallery hides… $done of $total", 0.04f))
+    } else emptyList()
+    val images = queryMedia(Kind.IMAGE) + hiddenAll.filter { it.kind == Kind.IMAGE }
+    val videos = queryMedia(Kind.VIDEO) + hiddenAll.filter { it.kind == Kind.VIDEO }
+    val audio = queryMedia(Kind.AUDIO) + hiddenAll.filter { it.kind == Kind.AUDIO }
     val documentsBytes = queryDocumentsBytes()
     coroutineContext.ensureActive()
 
@@ -230,6 +237,15 @@ class StorageScanner(
           dHash = f.dHash, sharpness = f.sharpness, brightness = f.brightness,
           focusSharpness = f.focus, highlightShare = f.highlights, contrast = f.contrast, finger = f.finger
         )
+      }
+      // Tilt and grain: camera photos only, read once.
+      if (m.isCamera) entryFor(m).let { e2 ->
+        if (e2.tilt == null || e2.noise == null) {
+          val tilt = e2.tilt ?: ImageAnalyzer.loadThumbnail(resolver, m.uri)?.let { b -> try { ImageAnalyzer.tilt(b) } finally { b.recycle() } } ?: 0.0
+          val dark = (e2.brightness ?: 255.0) in DARK_THRESHOLD..GRAIN_DARK
+          val noise = e2.noise ?: if (dark && m.mime.startsWith("image/jp")) ImageAnalyzer.noise(resolver, m.uri) else -1.0
+          updates[m.key] = e2.copy(tilt = tilt, noise = noise)
+        }
       }
       val done = analysed.incrementAndGet()
       if (done % 20 == 0 || done == analysable.size) {
@@ -622,7 +638,15 @@ class StorageScanner(
       val focus = entryFor(m).focusSharpness ?: 0.0
       val lit = entryFor(m).highlightShare ?: 0.0
       val type = if (m.isScreenshot || m.isWhatsApp || m.otherApp != null) null else typeFor(m)
+      val clues = PhotoTopics.parseClues(entryFor(m).textClues)
+      val idKind = PhotoTopics.idKind(clues)
+      val ticketDay = PhotoTopics.ticketDate(clues)
       when {
+        // An ID card photo matters more than where it came from: suggest the vault, never deletion.
+        idKind != null -> items += m.toItem(FileCategory.ID_PHOTO, groupTag = idKind)
+        ticketDay != null && ticketDay < System.currentTimeMillis() - ONE_DAY_MS ->
+          items += m.toItem(FileCategory.EXPIRED_TICKET, groupTag = "Ticket dated " +
+            java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date(ticketDay)))
         m.isScreenshot && System.currentTimeMillis() - m.dateMillis > ONE_TIME_AGE_MS && oneTimeKind(entryFor(m)) != null ->
           items += m.toItem(FileCategory.ONE_TIME_SHOT, groupTag = oneTimeKind(entryFor(m))!!)
         m.isScreenshot -> items += m.toItem(FileCategory.SCREENSHOT, groupTag = if (isOld(m)) "Older than 30 days" else "Recent")
@@ -651,7 +675,13 @@ class StorageScanner(
         // Hazy: almost no contrast and no sharp detail anywhere (a smudged or fogged lens).
         m.isCamera && bright != null && bright in 35.0..225.0 && (entryFor(m).contrast ?: 255.0) < HAZY_CONTRAST && focus < FOCUS_THRESHOLD * 2 ->
           items += m.toItem(FileCategory.HAZY_PHOTO, groupTag = "Hazy · very low contrast")
+        // Grainy: a dark camera photo full of noise (night shots without enough light).
+        m.isCamera && (entryFor(m).noise ?: -1.0) >= GRAIN_SIGMA ->
+          items += m.toItem(FileCategory.GRAINY_PHOTO, groupTag = "Grainy · low light")
         type != null -> items += m.toItem(type.first, groupTag = type.second, forward = if (type.first == FileCategory.PRODUCT_PHOTO) forwardOf(m) else null)
+        // Leaning horizon or walls: a straightened copy can be saved, the original stays.
+        m.isCamera && kotlin.math.abs(entryFor(m).tilt ?: 0.0) >= 2.0 ->
+          items += m.toItem(FileCategory.TILTED_PHOTO, groupTag = "Tilted · about ${"%.0f".format(kotlin.math.abs(entryFor(m).tilt!!))}°")
         // A blink in a photo with no better twin (similar sets already keep the open-eyes shot).
         m.isCamera && (entryFor(m).eyesOpen ?: -1.0) in 0.0..EYES_SHUT ->
           items += m.toItem(FileCategory.EYES_CLOSED, groupTag = "Eyes closed")
@@ -696,10 +726,17 @@ class StorageScanner(
       }
     }
     audio.filter { it.isWhatsApp }.forEach { m ->
-      items += m.toItem(FileCategory.WHATSAPP_MEDIA, groupTag = if (m.path.contains("voice", true)) "WhatsApp voice note" else "WhatsApp audio")
+      val voice = m.path.contains("voice", true)
+      val old = voice && System.currentTimeMillis() - m.dateMillis > VOICE_OLD_MS
+      items += m.toItem(
+        FileCategory.WHATSAPP_MEDIA,
+        groupTag = when { old -> "Voice note · ${Formatters.date(m.dateMillis)}"; voice -> "WhatsApp voice note"; else -> "WhatsApp audio" },
+        bucket = if (old) WhatsAppBucket.OLD_VOICE else null
+      )
     }
     // Everything else that plays: browsable in Videos → Audio, never a cleanup suggestion.
-    audio.filter { !it.isWhatsApp && it.size > 0 }.forEach { m -> items += m.toItem(FileCategory.AUDIO, groupTag = audioKind(m)) }
+    // Hidden audio outside WhatsApp (app sound packs, game sounds) is never shown as songs.
+    audio.filter { !it.isWhatsApp && !it.hidden && it.size > 0 }.forEach { m -> items += m.toItem(FileCategory.AUDIO, groupTag = audioKind(m)) }
     if (repeatOf.isNotEmpty()) items.replaceAll { if (it.id in repeatOf) it.copy(repeats = repeatOf.getValue(it.id)) else it }
     items += downloads
     items += oldFiles
@@ -716,7 +753,8 @@ class StorageScanner(
       // Saved GIFs (not WhatsApp's stickers): much smaller as a short video.
       images.filter { it.mime == "image/gif" && !it.isStorIQOutput && !it.isWaStickerOrGif && it.key !in junkIds && it.size >= GIF_CONVERT_MIN }
         .forEach { add(it.toItem(FileCategory.LARGE_PHOTO, groupTag = "GIF · to video")) }
-      videos.filter { !it.isStorIQOutput && it.key !in junkIds && it.size >= VIDEO_COMPRESS_MIN }
+      // WhatsApp videos add up (often many GB), so smaller ones count there too.
+      videos.filter { !it.isStorIQOutput && it.key !in junkIds && it.size >= (if (it.isWhatsApp) WA_VIDEO_COMPRESS_MIN else VIDEO_COMPRESS_MIN) }
         .forEach { add(it.toItem(FileCategory.LARGE_VIDEO)) }
     }.sortedByDescending { it.fileSizeBytes }
 
@@ -837,7 +875,8 @@ class StorageScanner(
       prefs.edit().putInt("clues_version", PhotoTopics.CLUES_VERSION).apply()
     }
     val cache = cacheDao.all().associateBy { it.uri }
-    return (queryMedia(Kind.IMAGE) + queryMedia(Kind.VIDEO)).filter {
+    val hidden = if (hasAllFilesAccess()) HiddenMedia.measure(context, queryHidden().filter { it.kind != Kind.AUDIO }) { _, _ -> } else emptyList()
+    return (queryMedia(Kind.IMAGE) + queryMedia(Kind.VIDEO) + hidden).filter {
       val wanted = when (it.kind) {
         // Screenshots-folder files, sent copies, stickers, GIFs and StorIQ's own output are already classified.
         // Screenshots only once they're a week old: their text tells one-time ones (OTPs, payments, deliveries).
@@ -848,7 +887,8 @@ class StorageScanner(
       val c = cache[it.key]?.takeIf { c -> c.sizeBytes == it.size && c.dateModified == it.dateModified }
       // Not analysed yet; or a forward-able photo analysed before its text clues were kept.
       // WhatsApp folders copied into DCIM by a phone backup are still forwards: read their text too.
-      wanted && (c?.faceCount == null || (it.kind == Kind.IMAGE && (!it.isCamera || it.isWhatsApp) && c.faceCount == 0 && c.textClues == null))
+      // Text rules changed (ID cards, tickets): every photo's text is read once more, camera shots and faces too.
+      wanted && (c?.faceCount == null || (it.kind == Kind.IMAGE && c.textClues == null))
     }.sortedWith(compareByDescending<RawMedia> { it.isWhatsApp }.thenByDescending { it.dateMillis }) // WhatsApp first, newest first
   }
 
@@ -877,13 +917,14 @@ class StorageScanner(
               if (base.faceCount == 0) {
                 // Seen before: only the text and QR side is new.
                 classifier.readText(bmp)?.let { t ->
-                  batch[m.key] = if (t.faceCount > 0) base.copy(faceCount = t.faceCount)
+                  batch[m.key] = if (t.faceCount > 0) base.copy(faceCount = t.faceCount, textClues = t.clues)
                   else base.copy(textChars = t.textChars, textClues = t.clues, seller = t.seller, textHash = t.textHash)
                 }
               } else classifier.analyse(bmp)?.let { f ->
                 batch[m.key] = base.copy(
                   faceCount = f.faceCount, textChars = f.textChars, labels = f.labels,
-                  textClues = if (f.faceCount > 0) null else f.clues, seller = f.seller,
+                  // With faces only the private signals (ID card, ticket) are kept: the photo stays personal.
+                  textClues = f.clues, seller = if (f.faceCount > 0) null else f.seller,
                   textHash = if (f.faceCount > 0) null else f.textHash
                 )
               }
@@ -995,11 +1036,114 @@ class StorageScanner(
     return out
   }
 
+  /**
+   * Photos, videos and audio in folders the gallery skips (.nomedia): Android lists them as plain
+   * files (media type "none"), with no size in pixels or length. Folders starting with a dot
+   * (thumbnail caches, viewed statuses, StorIQ's vault) stay out.
+   */
+  @Suppress("DEPRECATION")
+  private fun queryHidden(): List<RawMedia> {
+    val uri = MediaStore.Files.getContentUri("external")
+    val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.MediaColumns.RELATIVE_PATH else MediaStore.MediaColumns.DATA
+    val projection = buildList {
+      add(MediaStore.MediaColumns._ID); add(MediaStore.MediaColumns.DISPLAY_NAME); add(MediaStore.MediaColumns.SIZE)
+      add(MediaStore.MediaColumns.DATE_MODIFIED); add(MediaStore.MediaColumns.DATE_ADDED); add(MediaStore.MediaColumns.MIME_TYPE); add(pathCol)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { add(MediaStore.MediaColumns.VOLUME_NAME); add(MediaStore.MediaColumns.OWNER_PACKAGE_NAME) }
+    }.toTypedArray()
+    val sel = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=0 AND ${MediaStore.MediaColumns.SIZE}>0 AND " +
+      "(${MediaStore.MediaColumns.MIME_TYPE} LIKE 'image/%' OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE 'video/%' OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE 'audio/%') AND " +
+      "$pathCol NOT LIKE '%/.%' AND $pathCol NOT LIKE '.%'"
+    val out = ArrayList<RawMedia>()
+    runCatching {
+      resolver.query(uri, projection, sel, null, null)?.use { c ->
+        val idI = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+        val nameI = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+        val sizeI = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+        val modI = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+        val addI = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+        val mimeI = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+        val pathI = c.getColumnIndexOrThrow(pathCol)
+        val volI = c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+        val ownerI = c.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+        while (c.moveToNext()) {
+          val mime = c.getString(mimeI) ?: continue
+          val kind = when { mime.startsWith("image/") -> Kind.IMAGE; mime.startsWith("video/") -> Kind.VIDEO; else -> Kind.AUDIO }
+          val id = c.getLong(idI)
+          val modified = c.getLong(modI)
+          out += RawMedia(
+            id = id, uri = ContentUris.withAppendedId(uri, id), name = c.getString(nameI) ?: "Unnamed", size = c.getLong(sizeI),
+            dateMillis = if (modified > 0) modified * 1000 else c.getLong(addI) * 1000, dateModified = modified,
+            width = 0, height = 0, mime = mime, path = c.getString(pathI) ?: "", durationMs = 0L, kind = kind,
+            volume = if (volI >= 0) c.getString(volI).orEmpty() else MediaStore.VOLUME_EXTERNAL_PRIMARY,
+            owner = if (ownerI >= 0) c.getString(ownerI).orEmpty() else "", hidden = true
+          )
+        }
+      }
+    }.onFailure { Log.w(TAG, "Hidden media query failed", it) }
+    return out
+  }
+
+  /** Measures hidden media (pixels, length) once, cached by file version; a time budget per scan. */
+  private object HiddenMedia {
+    private const val CACHE = "hidden_media.json"
+    private const val BUDGET_MS = 25_000L
+
+    fun measure(context: Context, items: List<RawMedia>, onProgress: (Int, Int) -> Unit): List<RawMedia> {
+      if (items.isEmpty()) return items
+      val file = java.io.File(context.filesDir, CACHE)
+      val old = runCatching { org.json.JSONObject(file.readText()) }.getOrDefault(org.json.JSONObject())
+      val keep = org.json.JSONObject()
+      val start = android.os.SystemClock.elapsedRealtime()
+      var measured = 0
+      val out = items.mapIndexed { i, m ->
+        val stamp = "${m.size}:${m.dateModified}"
+        val hit = old.optString(m.key).split('|').takeIf { it.size == 4 && it[0] == stamp }
+        val dims = hit?.let { Triple(it[1].toInt(), it[2].toInt(), it[3].toLong()) }
+          ?: if (android.os.SystemClock.elapsedRealtime() - start < BUDGET_MS) {
+            if (i % 200 == 0) onProgress(i, items.size)
+            measured++
+            read(context, m)
+          } else null
+        if (dims == null) m else {
+          keep.put(m.key, "$stamp|${dims.first}|${dims.second}|${dims.third}")
+          m.copy(width = dims.first, height = dims.second, durationMs = dims.third)
+        }
+      }
+      if (measured > 0 || keep.length() != old.length()) runCatching { file.writeText(keep.toString()) }
+      return out
+    }
+
+    private fun read(context: Context, m: RawMedia): Triple<Int, Int, Long> = runCatching {
+      when (m.kind) {
+        Kind.IMAGE -> {
+          val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+          context.contentResolver.openInputStream(m.uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
+          Triple(o.outWidth.coerceAtLeast(0), o.outHeight.coerceAtLeast(0), 0L)
+        }
+        else -> {
+          val r = android.media.MediaMetadataRetriever()
+          try {
+            r.setDataSource(context, m.uri)
+            fun num(k: Int) = r.extractMetadata(k)?.toLongOrNull() ?: 0L
+            Triple(
+              num(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH).toInt(),
+              num(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).toInt(),
+              num(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+            )
+          } finally { r.release() }
+        }
+      }
+    }.getOrDefault(Triple(0, 0, 0L))
+  }
+
   private fun queryDocumentsBytes(): Long = runCatching {
     val uri = MediaStore.Files.getContentUri("external")
     resolver.query(
       uri, arrayOf(MediaStore.Files.FileColumns.SIZE),
-      "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? AND ${MediaStore.Files.FileColumns.MIME_TYPE} IS NOT NULL",
+      // Photos/videos/audio the gallery hides are counted with their own kind, not here.
+      "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? AND ${MediaStore.Files.FileColumns.MIME_TYPE} IS NOT NULL AND " +
+        "${MediaStore.Files.FileColumns.MIME_TYPE} NOT LIKE 'image/%' AND ${MediaStore.Files.FileColumns.MIME_TYPE} NOT LIKE 'video/%' AND " +
+        "${MediaStore.Files.FileColumns.MIME_TYPE} NOT LIKE 'audio/%'",
       arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_NONE.toString()), null
     )?.use { c ->
       var sum = 0L
@@ -1436,6 +1580,13 @@ class StorageScanner(
     const val OLD_MS = 30L * 24 * 60 * 60 * 1000
     const val DUPLICATE_DOWNLOAD = "Duplicate download"
     private const val ONE_TIME_AGE_MS = 7L * 24 * 60 * 60 * 1000
+    private const val ONE_DAY_MS = 24L * 60 * 60 * 1000
+    /** WhatsApp voice notes older than this are grouped for review. */
+    private const val VOICE_OLD_MS = 182L * ONE_DAY_MS
+    /** Mean brightness under which a photo's grain is measured. */
+    private const val GRAIN_DARK = 70.0
+    /** Noise sigma (0..255) at full resolution above which a dark photo looks grainy. */
+    private const val GRAIN_SIGMA = 6.0
     private val BURST_NAME = Regex("""[_-]?BURST\d*""", RegexOption.IGNORE_CASE)
     private val EDIT_HINTS = listOf("edited", "_edit", "-edit", "snapseed", "picsart", "lightroom", "vsco", "photo editor", "photoeditor", "collage", "retouch")
     private val SCREEN_LABELS = setOf("monitor", "television", "computer", "display device", "screen", "laptop", "screenshot", "web page")
@@ -1481,6 +1632,7 @@ class StorageScanner(
     private const val PHOTO_COMPRESS_MIN = 1_500_000L
     private const val PNG_COMPRESS_MIN = 300_000L
     private const val VIDEO_COMPRESS_MIN = 30L * 1024 * 1024
+    private const val WA_VIDEO_COMPRESS_MIN = 10L * 1024 * 1024
     /**
      * Where a photo or video came from, judged by its folder (Android keeps no other record that
      * works for every app). [path] is the folder path (RELATIVE_PATH) or the full file path.
@@ -1584,7 +1736,8 @@ class StorageScanner(
       FileCategory.LARGE_OLD_FILE, FileCategory.EMPTY_FOLDER, FileCategory.FINGER_PHOTO, FileCategory.HAZY_PHOTO,
       FileCategory.EYES_CLOSED, FileCategory.SCREEN_PHOTO, FileCategory.FLOOR_SHOT, FileCategory.RESIZED_COPY,
       FileCategory.DARK_VIDEO, FileCategory.ONE_TIME_SHOT, FileCategory.EDITED_COPY,
-      FileCategory.VIDEO_COPY, FileCategory.TRIM_VIDEO, FileCategory.BLURRY_VIDEO, FileCategory.HIDDEN_APP_MEDIA -> false
+      FileCategory.VIDEO_COPY, FileCategory.TRIM_VIDEO, FileCategory.BLURRY_VIDEO, FileCategory.HIDDEN_APP_MEDIA, FileCategory.ALL_FILES,
+      FileCategory.ID_PHOTO, FileCategory.EXPIRED_TICKET, FileCategory.TILTED_PHOTO, FileCategory.GRAINY_PHOTO -> false
     }
   }
 }

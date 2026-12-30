@@ -148,7 +148,56 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  // ---------------------------------------------------------------- auto refresh
+
+  /**
+   * New photos, screenshots, downloads or deleted files anywhere on the phone: Android's media index
+   * changes, and the lists refresh quietly a few seconds after things settle (no scanning screen).
+   */
+  private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+  private var lastQuietRefresh = 0L
+  private val quietRefresh = Runnable { refreshQuietly() }
+  private val mediaObserver = object : android.database.ContentObserver(mainHandler) {
+    override fun onChange(selfChange: Boolean) {
+      if (!_storageSummary.value.hasScanned) return
+      mainHandler.removeCallbacks(quietRefresh)
+      // 5 s after the last change, and at most every 20 s while a burst (a big download) goes on.
+      val wait = maxOf(AUTO_REFRESH_SETTLE_MS, lastQuietRefresh + AUTO_REFRESH_MIN_GAP_MS - android.os.SystemClock.elapsedRealtime())
+      mainHandler.postDelayed(quietRefresh, wait)
+    }
+  }
+
+  init {
+    runCatching {
+      app.contentResolver.registerContentObserver(android.provider.MediaStore.Files.getContentUri("external"), true, mediaObserver)
+    }.onFailure { Log.w(TAG, "Couldn't watch the media index", it) }
+  }
+
+  /** A full scan without the scanning screen; skipped while a scan, cleanup or optimisation runs (retried after). */
+  private fun refreshQuietly() {
+    if (_mediaAccess.value == MediaAccess.NONE) return
+    if (scanJob?.isActive == true || _optimizeProgress.value != null || pendingCleanup.isNotEmpty()) {
+      mainHandler.postDelayed(quietRefresh, AUTO_REFRESH_MIN_GAP_MS); return
+    }
+    lastQuietRefresh = android.os.SystemClock.elapsedRealtime()
+    sortJob?.cancel() // resumes after; finished work is saved
+    scanJob = viewModelScope.launch {
+      try {
+        scanAndApply { }
+        refreshDeviceStorage()
+        Log.i(TAG, "Auto refresh: ${_files.value.size} items")
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.w(TAG, "Auto refresh failed", e)
+      }
+      startWhatsAppSorting() // reads the new photos with the on-phone checks
+    }
+  }
+
   override fun onCleared() {
+    mainHandler.removeCallbacks(quietRefresh)
+    runCatching { getApplication<Application>().contentResolver.unregisterContentObserver(mediaObserver) }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       runCatching {
         getApplication<Application>().getSystemService(android.os.storage.StorageManager::class.java)
@@ -168,8 +217,18 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     _allFilesAccess.value = scanner.hasAllFilesAccess()
     refreshDeviceStorage()
     val gainedAccess = before != _mediaAccess.value || beforeFiles != _allFilesAccess.value
-    if (_mediaAccess.value != MediaAccess.NONE && (!_storageSummary.value.hasScanned || gainedAccess)) {
-      startScan()
+    if (_mediaAccess.value == MediaAccess.NONE) return
+    viewModelScope.launch {
+      restoreJob.join()
+      when {
+        !_storageSummary.value.hasScanned || gainedAccess -> { checkedRestored = true; startScan() }
+        // Opened with the saved lists: scan again (quietly) only if something on the phone changed since.
+        !checkedRestored -> {
+          checkedRestored = true
+          val now = withContext(Dispatchers.IO) { ScanSnapshot.generation(getApplication()) }
+          if (restoredGeneration < 0 || now != restoredGeneration) refreshQuietly() else startWhatsAppSorting()
+        }
+      }
     }
   }
 
@@ -193,6 +252,26 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
   private val _waSorting = MutableStateFlow<Pair<Int, Int>?>(null)
   val waSorting: StateFlow<Pair<Int, Int>?> = _waSorting.asStateFlow()
   private var sortJob: kotlinx.coroutines.Job? = null
+
+  /** Scans, shows the result and saves it with the media index's change counter from before the scan. */
+  private suspend fun scanAndApply(onProgress: (ScanProgress) -> Unit) {
+    val app = getApplication<Application>()
+    val generation = withContext(Dispatchers.IO) { ScanSnapshot.generation(app) }
+    val result = scanner.scan(onProgress)
+    applyScan(result)
+    withContext(Dispatchers.IO) { ScanSnapshot.save(app, result, generation) }
+  }
+
+  /** The last scan, read from the phone at start so the app opens without scanning again. */
+  private var restoredGeneration = -1L
+  private var checkedRestored = false
+  private val restoreJob = viewModelScope.launch {
+    val saved = withContext(Dispatchers.IO) { ScanSnapshot.load(getApplication()) } ?: return@launch
+    if (_storageSummary.value.hasScanned) return@launch // a scan already finished
+    applyScan(saved.result)
+    restoredGeneration = saved.generation
+    refreshDeviceStorage()
+  }
 
   private fun applyScan(result: ScanResult) {
     val previousSelection = _files.value.filter { it.isSelected }.map { it.id }.toSet()
@@ -218,7 +297,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
         } finally {
           _smartIndexing.value = null
         }
-        if ((analysed > 0 || smart > 0) && scanJob?.isActive != true) applyScan(scanner.scan { })
+        if ((analysed > 0 || smart > 0) && scanJob?.isActive != true) scanAndApply { }
       } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -261,7 +340,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
         sr.remove(getApplication(), com.storiq.app.data.smart.SmartRecognition.Feature.SEARCH)
         sr.remove(getApplication(), com.storiq.app.data.smart.SmartRecognition.Feature.RECOGNITION)
         withContext(Dispatchers.IO) { deps.database.photoVectorDao().clear() }
-        if (scanJob?.isActive != true) applyScan(scanner.scan { })
+        if (scanJob?.isActive != true) scanAndApply { }
       } else sr.remove(getApplication(), feature)
     }
   }
@@ -323,7 +402,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
       _isScanning.value = true
       var ok = false
       try {
-        applyScan(scanner.scan { _scanProgress.value = it })
+        scanAndApply { _scanProgress.value = it }
         _volumes.value = withContext(Dispatchers.IO) { scanner.storageVolumes() }
         ok = true
       } catch (e: kotlinx.coroutines.CancellationException) {
@@ -538,6 +617,12 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  /** Selects every WhatsApp video in Optimize and starts shrinking them. */
+  fun shrinkWhatsAppVideos() {
+    _optimizable.update { l -> l.map { it.copy(isSelected = it.isVideo && it.origin.startsWith("WhatsApp")) } }
+    startOptimize()
+  }
+
   fun estimateSaving(item: FileItem): Long =
     optimizer.estimateSaving(item, settings.value.photoLevel, settings.value.videoLevel)
 
@@ -573,6 +658,44 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
       events.send(UiEvent.Message(
         if (r == null) "Couldn't make the PDF."
         else "Saved \"$name.pdf\" (${r.second} ${if (r.second == 1) "page" else "pages"}) to Documents/StorIQ. " +
+          "The photos are still selected: tap Clean to free their space."
+      ))
+    }
+  }
+
+  /** Saves a levelled copy of each tilted photo in Pictures/StorIQ; the originals stay. */
+  fun straighten(items: List<FileItem>) {
+    val photos = items.filter { it.isImage }
+    if (photos.isEmpty() || _optimizeProgress.value != null) return
+    viewModelScope.launch {
+      var done = 0
+      photos.forEachIndexed { i, item ->
+        _optimizeProgress.value = OptimizeProgress("Straightening ${item.title}", i, photos.size, i.toFloat() / photos.size)
+        if (runCatching { optimizer.straighten(item) }.getOrNull() != null) done++
+      }
+      _optimizeProgress.value = null
+      events.send(UiEvent.Message(
+        if (done == 0) "Couldn't straighten these photos."
+        else "Saved $done straightened ${if (done == 1) "copy" else "copies"} to Pictures/StorIQ. " +
+          "Check them, then delete the tilted originals here if you like them."
+      ))
+    }
+  }
+
+  /** One PDF per month for these document photos (bills and receipts by month), in Documents/StorIQ. */
+  fun makePdfByMonth(items: List<FileItem>) {
+    val months = items.filter { it.isImage }.groupBy {
+      java.text.SimpleDateFormat("yyyy-MM MMMM", java.util.Locale.getDefault()).format(java.util.Date(it.dateMillis))
+    }.toSortedMap()
+    if (months.isEmpty()) return
+    viewModelScope.launch {
+      events.send(UiEvent.Message("Making ${months.size} monthly ${if (months.size == 1) "PDF" else "PDFs"}…"))
+      val made = withContext(Dispatchers.IO) {
+        months.count { (month, photos) -> DocumentPdf.make(getApplication(), photos, "Documents $month") != null }
+      }
+      events.send(UiEvent.Message(
+        if (made == 0) "Couldn't make the PDFs."
+        else "Saved $made monthly ${if (made == 1) "PDF" else "PDFs"} to Documents/StorIQ. " +
           "The photos are still selected: tap Clean to free their space."
       ))
     }
@@ -697,6 +820,8 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
 
   private companion object {
     const val TAG = "StorIQViewModel"
+    const val AUTO_REFRESH_SETTLE_MS = 5_000L
+    const val AUTO_REFRESH_MIN_GAP_MS = 20_000L
   }
 }
 
@@ -735,4 +860,9 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.BLURRY_VIDEO -> "blurry videos"
   FileCategory.HIDDEN_APP_MEDIA -> "hidden app media"
   FileCategory.THUMB_CACHE -> "thumbnail cache"
+  FileCategory.ALL_FILES -> "files"
+  FileCategory.ID_PHOTO -> "ID card photos"
+  FileCategory.EXPIRED_TICKET -> "expired tickets"
+  FileCategory.TILTED_PHOTO -> "tilted photos"
+  FileCategory.GRAINY_PHOTO -> "grainy photos"
 }

@@ -46,8 +46,26 @@ fun OptimizeScreen(
   onFormat: (OutputImageFormat) -> Unit,
   onDeleteOriginals: (Boolean) -> Unit,
   onStart: () -> Unit,
-  onCancel: () -> Unit
+  onCancel: () -> Unit,
+  /** Shrinks every WhatsApp video at once. */
+  onShrinkWhatsApp: (() -> Unit)? = null
 ) {
+  var confirmWa by remember { mutableStateOf(false) }
+  val waVideos = items.filter { it.isVideo && it.origin.startsWith("WhatsApp") }
+  if (confirmWa && onShrinkWhatsApp != null) AlertDialog(
+    onDismissRequest = { confirmWa = false },
+    title = { Text("Shrink ${waVideos.size} WhatsApp videos?", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+    text = {
+      Text(
+        "Each is made smaller at the \"${settings.videoLevel.displayName}\" setting and saved in Movies/StorIQ. " +
+          (if (settings.deleteOriginalsAfterCompress) "The originals are then deleted (you confirm that)." else "The originals stay until you delete them.") +
+          " It takes a while; you can keep using the phone.",
+        fontSize = 13.sp
+      )
+    },
+    confirmButton = { TextButton(onClick = { confirmWa = false; onShrinkWhatsApp() }) { Text("Shrink all", fontSize = 13.sp) } },
+    dismissButton = { TextButton(onClick = { confirmWa = false }) { Text("Cancel", fontSize = 13.sp) } }
+  )
   var tab by rememberSaveable { mutableStateOf(OptimizeTab.PHOTOS) }
   val photos = items.filter { it.isImage && it.mimeType != "image/png" && it.mimeType != "image/gif" }
   val pngs = items.filter { it.mimeType == "image/png" }
@@ -245,6 +263,22 @@ fun OptimizeScreen(
         }
       }
 
+      if (tab == OptimizeTab.VIDEOS && onShrinkWhatsApp != null && waVideos.size > 1 && progress == null) {
+        item {
+          Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
+          ) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+              Column(Modifier.weight(1f)) {
+                Text("WhatsApp videos: ${waVideos.size} · ${Formatters.size(waVideos.sumOf { it.fileSizeBytes })}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("Shrink them all in one go, saves about ${Formatters.size(waVideos.sumOf(estimate))}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
+              TextButton(onClick = { confirmWa = true }) { Text("Shrink all", fontSize = 12.sp) }
+            }
+          }
+        }
+      }
       if (list.isNotEmpty()) {
         item {
           val label = when (tab) {

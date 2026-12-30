@@ -277,6 +277,82 @@ object ImageAnalyzer {
     return if (restTex >= maxOf(4.0, patchTex * 2.5)) share else 0.0
   }
 
+  /**
+   * How many degrees a photo leans, from its straight edges (horizon, door frames, walls).
+   * Edge directions near level or upright are collected (verticals folded onto horizontals);
+   * a clear peak 2–12° off axis, with more lines there than on the axis itself, means the
+   * camera was tilted. 0 when the lines are level or there aren't enough of them.
+   */
+  fun tilt(src: Bitmap): Double {
+    val w = src.width; val h = src.height
+    if (w < 32 || h < 32) return 0.0
+    val px = IntArray(w * h)
+    src.getPixels(px, 0, w, 0, 0, w, h)
+    val g = IntArray(w * h) { luma(px[it]) }
+    // Bins of 0.5° from -15° to +15°.
+    val bins = DoubleArray(61)
+    var total = 0.0
+    for (y in 1 until h - 1) for (x in 1 until w - 1) {
+      val i = y * w + x
+      val gx = (g[i - w + 1] + 2 * g[i + 1] + g[i + w + 1] - g[i - w - 1] - 2 * g[i - 1] - g[i + w - 1]).toDouble()
+      val gy = (g[i + w - 1] + 2 * g[i + w] + g[i + w + 1] - g[i - w - 1] - 2 * g[i - w] - g[i - w + 1]).toDouble()
+      val mag = kotlin.math.hypot(gx, gy)
+      if (mag < 120) continue
+      // Direction of the edge line (perpendicular to the gradient), folded to -90..90.
+      var a = Math.toDegrees(kotlin.math.atan2(gy, gx)) + 90.0
+      while (a > 90) a -= 180.0
+      while (a <= -90) a += 180.0
+      // Verticals onto horizontals.
+      if (a > 45) a -= 90.0 else if (a < -45) a += 90.0
+      if (a < -15 || a > 15) continue
+      bins[((a + 15) * 2).toInt().coerceIn(0, 60)] += mag
+      total += mag
+    }
+    if (total < w * h * 6.0) return 0.0
+    fun around(c: Int) = (c - 2..c + 2).sumOf { bins.getOrElse(it) { 0.0 } }
+    val peak = (0..60).maxBy { around(it) }
+    val angle = peak / 2.0 - 15
+    if (kotlin.math.abs(angle) < 2 || kotlin.math.abs(angle) > 12) return 0.0
+    val level = around(30)
+    return if (around(peak) >= total * 0.22 && around(peak) >= level * 2) angle else 0.0
+  }
+
+  /**
+   * Grain in a dark photo: Immerkaer's noise estimate on a full-resolution 512 px crop from the
+   * middle (thumbnails would smooth the grain away), skipping edges so detail isn't counted.
+   * -1 when it can't be read.
+   */
+  fun noise(resolver: ContentResolver, uri: Uri): Double = runCatching {
+    val decoder = resolver.openInputStream(uri)?.use {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) android.graphics.BitmapRegionDecoder.newInstance(it)
+      else @Suppress("DEPRECATION") android.graphics.BitmapRegionDecoder.newInstance(it, false)
+    } ?: return -1.0
+    val bmp = try {
+      val side = minOf(512, decoder.width, decoder.height)
+      val l = (decoder.width - side) / 2; val t = (decoder.height - side) / 2
+      decoder.decodeRegion(android.graphics.Rect(l, t, l + side, t + side), null)
+    } finally { decoder.recycle() } ?: return -1.0
+    try { noiseSigma(bmp) } finally { bmp.recycle() }
+  }.getOrDefault(-1.0)
+
+  internal fun noiseSigma(src: Bitmap): Double {
+    val w = src.width; val h = src.height
+    if (w < 8 || h < 8) return -1.0
+    val px = IntArray(w * h)
+    src.getPixels(px, 0, w, 0, 0, w, h)
+    val g = IntArray(w * h) { luma(px[it]) }
+    var sum = 0.0; var n = 0
+    for (y in 1 until h - 1) for (x in 1 until w - 1) {
+      val i = y * w + x
+      val gx = g[i + 1] - g[i - 1]; val gy = g[i + w] - g[i - w]
+      if (kotlin.math.abs(gx) + kotlin.math.abs(gy) > 40) continue
+      val m = g[i - w - 1] - 2 * g[i - w] + g[i - w + 1] - 2 * g[i - 1] + 4 * g[i] - 2 * g[i + 1] + g[i + w - 1] - 2 * g[i + w] + g[i + w + 1]
+      sum += kotlin.math.abs(m); n++
+    }
+    if (n < w * h / 10) return -1.0
+    return kotlin.math.sqrt(Math.PI / 2) * sum / (6.0 * n)
+  }
+
   fun hamming(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)
 
   private fun luma(c: Int): Int {

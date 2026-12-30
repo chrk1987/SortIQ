@@ -520,6 +520,14 @@ private fun VideoPlayer(
   // Song lyrics over a song's video (found online by the video's name and length).
   var songLyrics by remember(file.id) { mutableStateOf<com.storiq.app.data.audio.Lyrics?>(null) }
   var lyricsOnVideo by remember(file.id) { mutableStateOf(false) }
+  var shareLyrics by remember(file.id) { mutableStateOf(false) }
+  if (shareLyrics) songLyrics?.let { l ->
+    ShareLyricsSheet(
+      lyrics = l, startLine = l.indexAt(player.currentPosition).coerceAtLeast(0), shown = { it }, meaning = null, meaningLanguage = "",
+      offset = 0L, song = file, nowMs = player.currentPosition, coverBytes = null,
+      onDismiss = { shareLyrics = false }
+    )
+  }
   var lyricsSearching by remember(file.id) { mutableStateOf(false) }
   var videoPos by remember { mutableLongStateOf(0L) }
   val lyricsScope = rememberCoroutineScope()
@@ -701,6 +709,11 @@ private fun VideoPlayer(
                 }
               }
             }
+          }
+          if (songLyrics != null) ChoiceItem("Share lyrics as picture or clip…", false) {
+            menuOpen = false
+            if (player.isPlaying) player.pause()
+            shareLyrics = true
           }
           ChoiceItem("Loop this video", looping) {
             menuOpen = false

@@ -8,7 +8,7 @@ package com.storiq.app.data
  */
 object PhotoTopics {
   /** Bump when the clue rules change: photos read with older rules are read again. */
-  const val CLUES_VERSION = 5
+  const val CLUES_VERSION = 6
 
   private val CAMERA_NAME = Regex("""^(img_\d|img\d{8}|dsc|pxl_|mvimg|\d{8}_\d{6}|ar\d{5,}|dcim|photo_\d{4})""", RegexOption.IGNORE_CASE)
 
@@ -50,7 +50,31 @@ object PhotoTopics {
     const val OTP = "otp"
     /** Order and delivery updates: shipped, out for delivery, arriving. */
     const val DELIVERY = "delivery"
+    /** An identity document: tagged "idcard:aadhaar", "idcard:pan", "idcard:passport", "idcard:licence", "idcard:voter", "idcard:card". */
+    const val ID_CARD = "idcard"
+    /** A travel / event ticket or pass; its latest date is kept as "date:yyyymmdd". */
+    const val TICKET = "ticket"
+    const val DATE = "date"
   }
+
+  /** What kind of ID a photo shows, from its clue tags; null when it isn't one. */
+  fun idKind(clues: Set<String>): String? = clues.firstOrNull { it.startsWith(Clue.ID_CARD) }?.let {
+    when (it.substringAfter(':', "")) {
+      "aadhaar" -> "Aadhaar card"; "pan" -> "PAN card"; "passport" -> "Passport"; "licence" -> "Driving licence"
+      "voter" -> "Voter ID"; "card" -> "Bank card"; else -> "ID document"
+    }
+  }
+
+  /** The latest date read on a ticket (ms, local midnight), or null. */
+  fun ticketDate(clues: Set<String>): Long? {
+    if (Clue.TICKET !in clues) return null
+    val d = clues.firstOrNull { it.startsWith(Clue.DATE + ":") }?.substringAfter(':') ?: return null
+    return runCatching { java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).parse(d)?.time }.getOrNull()
+  }
+
+  /** Only the private signals (ID, ticket, its date): kept for photos with faces, which stay personal. */
+  fun privateOnly(clues: Set<String>): Set<String> =
+    clues.filter { it.startsWith(Clue.ID_CARD) || it == Clue.TICKET || it.startsWith(Clue.DATE + ":") }.toSet()
 
   private val JEWELLERY_LABELS = setOf("jewellery", "jewelry", "necklace", "chain", "bangle", "bracelet", "earrings", "earring", "ring", "pendant", "gemstone", "locket", "gold")
   /** Cloth on its own (a saree laid out, a bag): a catalogue picture by itself. */
@@ -87,6 +111,49 @@ object PhotoTopics {
   /** Indian mobile numbers: 10 digits starting 6-9, with or without +91 and spaces. */
   private val phone = Regex("""(?<![\d])(?:\+?91[\s-]?)?([6-9]\d{4})[\s-]?(\d{5})(?![\d@])""")
 
+  // Identity documents. Aadhaar: 12 digits in groups of 4 with its own words; PAN: ABCDE1234F.
+  private val aadhaarNo = Regex("""(?<!\d)\d{4}\s\d{4}\s\d{4}(?!\d)""")
+  private val aadhaarWords = Regex("""(aadhaar|aadhar|unique identification|uidai|government of india|आधार|ఆధార్|mera aadhaar)""")
+  private val panNo = Regex("""\b[A-Z]{5}\d{4}[A-Z]\b""")
+  private val panWords = Regex("""(income tax department|permanent account number|\bpan\b)""")
+  private val passport = Regex("""(republic of india.*passport|passport.*republic of india|\bp<ind)""", RegexOption.DOT_MATCHES_ALL)
+  private val licence = Regex("""(driving licen[cs]e|\bdl no\b|transport department|union of india driving)""")
+  private val voter = Regex("""(election commission of india|elector'?s photo identity|\bepic no\b)""")
+  private val bankCard = Regex("""((?<!\d)\d{4}[\s-]\d{4}[\s-]\d{4}[\s-]\d{4}(?!\d).*(valid|thru|expires)|(valid|thru|expires).*(?<!\d)\d{4}[\s-]\d{4}[\s-]\d{4}[\s-]\d{4}(?!\d))""", RegexOption.DOT_MATCHES_ALL)
+  // Tickets and passes: a travel / show booking word, then the latest date on it.
+  private val ticket = Regex("""(\bpnr\b|boarding pass|e-?ticket|\birctc\b|\bredbus\b|bookmyshow|\bpaytm insider|journey date|date of journey|\bdeparture\b|\bgate\b.*\bseat\b|\bseat no|\bcoach\b.*\bberth\b|\bshow ?time\b|admit one|\bentry pass\b)""", RegexOption.DOT_MATCHES_ALL)
+  private val months = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+  private val dateNum = Regex("""(?<!\d)(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4}|\d{2})(?!\d)""")
+  private val dateDayMon = Regex("""(?<!\d)(\d{1,2})(?:st|nd|rd|th)?[\s\-]?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-,']*(\d{4}|\d{2})(?!\d)""")
+  private val dateMonDay = Regex("""\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s(\d{1,2}),?\s(\d{4})\b""")
+
+  /** The latest plausible date written in [t] (lower case), as yyyymmdd; null when there is none. */
+  internal fun latestDate(t: String, now: Long = System.currentTimeMillis()): String? {
+    val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
+    val maxYear = cal.get(java.util.Calendar.YEAR) + 2
+    fun year(y: String) = y.toInt().let { if (y.length == 2) 2000 + it else it }
+    val found = ArrayList<Int>()
+    fun add(y: Int, m: Int, d: Int) { if (y in 2010..maxYear && m in 1..12 && d in 1..31) found += y * 10000 + m * 100 + d }
+    dateNum.findAll(t).forEach { add(year(it.groupValues[3]), it.groupValues[2].toInt(), it.groupValues[1].toInt()) }
+    dateDayMon.findAll(t).forEach { add(year(it.groupValues[3]), months.indexOf(it.groupValues[2]) + 1, it.groupValues[1].toInt()) }
+    dateMonDay.findAll(t).forEach { add(it.groupValues[3].toInt(), months.indexOf(it.groupValues[1]) + 1, it.groupValues[2].toInt()) }
+    return found.maxOrNull()?.toString()
+  }
+
+  /** Identity-document tag for [text] (original case), or null. */
+  internal fun idTag(text: String): String? {
+    val t = text.lowercase()
+    return when {
+      aadhaarNo.containsMatchIn(text) && aadhaarWords.containsMatchIn(t) -> "aadhaar"
+      panNo.containsMatchIn(text) && panWords.containsMatchIn(t) -> "pan"
+      passport.containsMatchIn(t) -> "passport"
+      licence.containsMatchIn(t) -> "licence"
+      voter.containsMatchIn(t) -> "voter"
+      bankCard.containsMatchIn(t) -> "card"
+      else -> null
+    }
+  }
+
   private val otp = Regex("""(\botp\b|one[- ]time (password|code|pin)|verification code|security code|\bis your (\w+ )?code\b|do not share (this|the) (code|otp))""")
   private val delivery = Regex("""(out for delivery|\bdelivered\b|\bshipped\b|arriving (today|tomorrow|by)|order (id|no|number|#)|tracking (id|no|number)|\bawb\b|track (your )?(order|package|shipment))""")
 
@@ -107,6 +174,11 @@ object PhotoTopics {
     if (otp.containsMatchIn(t)) out += Clue.OTP
     if (delivery.containsMatchIn(t)) out += Clue.DELIVERY
     if (jobStrong.containsMatchIn(t) || jobWeak.findAll(t).map { it.value }.distinct().count() >= 2) out += Clue.JOB
+    idTag(text)?.let { out += "${Clue.ID_CARD}:$it" }
+    if (ticket.containsMatchIn(t)) {
+      out += Clue.TICKET
+      latestDate(t)?.let { out += "${Clue.DATE}:$it" }
+    }
     qr.forEach { v ->
       val q = v.lowercase()
       out += if (q.startsWith("upi:")) Clue.QR_UPI else Clue.QR
