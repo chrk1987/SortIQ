@@ -130,6 +130,8 @@ dependencies {
   implementation(libs.mlkit.barcode)
   implementation(libs.mlkit.translate)
   implementation(libs.mlkit.langid)
+  // Camera document scanner (edges, straightening, PDF), delivered by Google Play services.
+  implementation(libs.mlkit.docscan)
   // Optional smarter photo recognition (CLIP), model downloaded on request
   implementation(libs.onnxruntime.android)
   implementation(libs.play.services.auth)

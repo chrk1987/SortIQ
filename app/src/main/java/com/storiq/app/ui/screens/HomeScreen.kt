@@ -3,6 +3,11 @@ package com.storiq.app.ui.screens
 import androidx.compose.foundation.combinedClickable
 
 import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.storiq.app.data.audio.songArtist
+import com.storiq.app.data.audio.songTitle
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,6 +59,8 @@ fun HomeScreen(
   volumes: List<com.storiq.app.data.StorageVolumeInfo> = emptyList(),
   onNavigateToVolume: (com.storiq.app.data.StorageVolumeInfo) -> Unit = {},
   onNavigateToCleanup: () -> Unit,
+  /** Pick the safest files to free this many bytes, then open the review. */
+  onSpaceGoal: (Long) -> Unit = {},
   onNavigateToAi: (String) -> Unit = {},
   onNavigateToInsights: () -> Unit = {},
   onClearCache: () -> Unit = {},
@@ -241,6 +248,7 @@ fun HomeScreen(
       } }
 
       item { PhoneHealthCard(onClearCache = onClearCache) }
+      if (summary.hasScanned) item { SpaceGoalCard(files, onSpaceGoal) }
       item { OnThisDayCard(reload = summary.lastScanMillis) }
       item { TripsCard(reload = summary.lastScanMillis) }
 
@@ -1298,6 +1306,27 @@ private fun TripDialog(trip: com.storiq.app.data.Trips.Trip, onDismiss: () -> Un
   var picked by remember { mutableStateOf(emptySet<String>()) }
   var send by remember { mutableStateOf<List<FileItem>?>(null) }
   send?.let { SendFilesSheet(it, onClose = { send = null }) }
+  var pickSong by remember { mutableStateOf(false) }
+  val videoScope = androidx.compose.runtime.rememberCoroutineScope()
+  if (pickSong) SongPickDialog(
+    note = "A video of up to ${com.storiq.app.data.TripVideo.MAX_SLIDES} photos from this trip with this song behind it.",
+    onPick = { song ->
+      pickSong = false
+      val photos = if (picked.isEmpty()) trip.photos else trip.photos.filter { it.id in picked }
+      videoScope.launch {
+        val uri = com.storiq.app.data.TripVideo.make(context, photos, trip.name, song)
+        if (uri == null) android.widget.Toast.makeText(context, "Couldn't make the video", android.widget.Toast.LENGTH_SHORT).show()
+        else {
+          android.widget.Toast.makeText(context, "Saved to Movies/StorIQ", android.widget.Toast.LENGTH_SHORT).show()
+          runCatching {
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
+              .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+          }
+        }
+      }
+    },
+    onDismiss = { pickSong = false }
+  )
   FullScreenDialog(onDismissRequest = onDismiss) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
       Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -1306,6 +1335,10 @@ private fun TripDialog(trip: com.storiq.app.data.Trips.Trip, onDismiss: () -> Un
           Column(Modifier.weight(1f)) {
             Text(trip.name, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(if (picked.isEmpty()) "${trip.photos.size} photos · hold one to pick" else "${picked.size} picked", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          val making by com.storiq.app.data.TripVideo.progress.collectAsStateWithLifecycle()
+          TextButton(enabled = making == null, onClick = { pickSong = true }) {
+            Text(making?.let { "Video ${(it * 100).toInt()}%" } ?: "Video", fontSize = 12.sp)
           }
           TextButton(onClick = { send = if (picked.isEmpty()) trip.photos else trip.photos.filter { it.id in picked } }) {
             Text(if (picked.isEmpty()) "Send all" else "Send", fontSize = 12.sp)
@@ -1334,4 +1367,71 @@ private fun TripDialog(trip: com.storiq.app.data.Trips.Trip, onDismiss: () -> Un
       }
     }
   }
+}
+
+/** "Need space?": 500 MB, 1, 2 or 5 GB, or as much as is safe; the safest files are picked for review. */
+@Composable
+private fun SpaceGoalCard(files: List<FileItem>, onGoal: (Long) -> Unit) {
+  val most = remember(files) { com.storiq.app.data.SpaceGoal.most(files) }
+  if (most < 50L * 1024 * 1024) return
+  val gb = 1024L * 1024 * 1024
+  val goals = listOf(gb / 2, gb, 2 * gb, 5 * gb).filter { it < most }
+  Card(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+  ) {
+    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Text("Need space?", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+      Text("Pick how much. StorIQ chooses the safest files first (caches, old backups, copies) and shows them before anything is deleted.",
+        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        goals.forEach { g -> SmallChip(Formatters.size(g), Icons.Default.CleaningServices) { onGoal(g) } }
+        SmallChip("All safe · ${Formatters.size(most)}", Icons.Default.DoneAll) { onGoal(Long.MAX_VALUE) }
+      }
+    }
+  }
+}
+
+/** Pick a song (most played first, with search), or no music. */
+@Composable
+internal fun SongPickDialog(note: String, onPick: (FileItem?) -> Unit, onDismiss: () -> Unit) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var songs by remember { mutableStateOf<List<FileItem>?>(null) }
+  var query by remember { mutableStateOf("") }
+  LaunchedEffect(Unit) {
+    songs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+      val plays = com.storiq.app.data.audio.MusicLibrary.plays.value
+      runCatching { com.storiq.app.data.audio.BrowseTree(context).songs() }.getOrDefault(emptyList())
+        .sortedWith(compareByDescending<FileItem> { plays[it.id]?.count ?: 0 }.thenBy { it.title.lowercase() })
+    }
+  }
+  androidx.compose.material3.AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Pick a song", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+    text = {
+      Column {
+        Text(note, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        androidx.compose.material3.OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
+          placeholder = { Text("Search songs", fontSize = 13.sp) }, textStyle = MaterialTheme.typography.bodySmall,
+          modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+        val list = songs
+        if (list == null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+        else {
+          val q = query.trim().lowercase()
+          val shown = (if (q.isEmpty()) list else list.filter { it.songTitle.lowercase().contains(q) || it.songArtist.lowercase().contains(q) }).take(150)
+          androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+            items(shown.size) { i ->
+              val f = shown[i]
+              Column(Modifier.fillMaxWidth().clickable { onPick(f) }.padding(vertical = 7.dp)) {
+                Text(f.songTitle, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(f.songArtist, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = { onPick(null) }) { Text("No music", fontSize = 13.sp) } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", fontSize = 13.sp) } }
+  )
 }

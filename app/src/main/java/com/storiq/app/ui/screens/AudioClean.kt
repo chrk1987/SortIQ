@@ -196,6 +196,8 @@ private fun TitleBar(
   var menu by remember { mutableStateOf(false) }
   var tool by remember { mutableStateOf<MusicTool?>(null) }
   tool?.let { MusicToolSheet(it, allAudio) { tool = null } }
+  var carMode by remember { mutableStateOf(false) }
+  if (carMode) CarMode { carMode = false }
   Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
     Text("Audio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
     if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -238,6 +240,10 @@ private fun TitleBar(
         DropdownMenuItem(
           text = { Text("Send songs to a phone", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Send, null) },
           onClick = { menu = false; tool = MusicTool.SEND }
+        )
+        DropdownMenuItem(
+          text = { Text("Car mode", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.DirectionsCar, null) },
+          onClick = { menu = false; carMode = true }
         )
         DropdownMenuItem(
           text = { Text("Listen together", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Speaker, null) },

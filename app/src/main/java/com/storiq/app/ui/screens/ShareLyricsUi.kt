@@ -93,9 +93,11 @@ internal fun ShareLyricsSheet(
   var shape by remember { mutableStateOf(LyricStyle.Shape.PORTRAIT) }
   var background by remember { mutableStateOf(if (song?.isVideo == true) LyricStyle.Background.VIDEO else LyricStyle.Background.COVER) }
   var photo by remember { mutableStateOf<android.net.Uri?>(null) }
+  var showCover by remember { mutableStateOf(true) }
   var textScale by remember { mutableStateOf(1f) }
   val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
-    if (uri != null) { photo = uri; background = LyricStyle.Background.PHOTO }
+    // Your own photo behind: the song cover on top usually gets in the way, so it's turned off (switch it back on below).
+    if (uri != null) { photo = uri; background = LyricStyle.Background.PHOTO; showCover = false }
   }
   val duration = song?.durationMs?.takeIf { it > 0 } ?: Long.MAX_VALUE
   // Where the clip starts: a second before the first chosen line (timed lyrics), else where the song is now.
@@ -188,7 +190,16 @@ internal fun ShareLyricsSheet(
             }
           }
       }
-      Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      if (!(video && background == LyricStyle.Background.VIDEO && song?.isVideo == true)) {
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+          Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text("Show the song cover", fontSize = 13.sp)
+            Text("The small album picture at the top", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          com.storiq.app.ui.components.AppSwitch(checked = showCover, onCheckedChange = { showCover = it })
+        }
+      }
+      Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(0.8f to "Small text", 1f to "Normal", 1.25f to "Large text").forEach { (k, label) ->
           SmallChip(label, Icons.Default.FormatSize, selected = textScale == k) { textScale = k }
         }
@@ -203,7 +214,7 @@ internal fun ShareLyricsSheet(
           // A video background only for a video song's clip; otherwise the cover.
           val bg = if (background == LyricStyle.Background.VIDEO && !(video && s.isVideo)) LyricStyle.Background.COVER
             else if (background == LyricStyle.Background.PHOTO && photo == null) LyricStyle.Background.COVER else background
-          val style = LyricStyle(shape, bg, photo, textScale)
+          val style = LyricStyle(shape, bg, photo, textScale, showCover)
           if (!video) {
             makeCard(context, scope, s, coverBytes, chosen.map { shown(lyrics.lines[it].text) }, chosen.map(::meaningOf), style)
           } else {

@@ -60,6 +60,7 @@ media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "medi
 media3-session = { group = "androidx.media3", name = "media3-session", version.ref = "media3" }
 media3-cast = { group = "androidx.media3", name = "media3-cast", version.ref = "media3" }
 mlkit-text = { group = "com.google.android.gms", name = "play-services-mlkit-text-recognition", version = "19.0.2" }
+mlkit-docscan = { group = "com.google.android.gms", name = "play-services-mlkit-document-scanner", version = "16.0.0" }
 mlkit-labeling = { group = "com.google.android.gms", name = "play-services-mlkit-image-labeling", version = "16.0.8" }
 mlkit-faces = { group = "com.google.android.gms", name = "play-services-mlkit-face-detection", version = "17.1.0" }
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version = "1.22.0" }

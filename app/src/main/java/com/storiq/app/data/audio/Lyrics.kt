@@ -132,17 +132,34 @@ object LyricsReader {
     val offset = offsetTag.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
     val timed = mutableListOf<Lyrics.Line>()
     val plain = mutableListOf<String>()
+    // The lines added for the last timed line: copied lyrics sometimes put the time on its own
+    // line with the words below it, or wrap a long line onto the next one. Both belong to it.
+    var group = IntRange.EMPTY
     text.replace("\r\n", "\n").replace('\r', '\n').lines().forEach { raw ->
       val line = raw.trim()
       val tags = timeTag.findAll(line).toList()
       if (tags.isNotEmpty()) {
         val (words, wordTimes) = wordsOf(line.replace(timeTag, "").trim(), offset)
+        val first = timed.size
         tags.forEach { m ->
           val (mm, ss, frac) = m.destructured
           val fracMs = when (frac.length) { 0 -> 0L; 1 -> frac.toLong() * 100; 2 -> frac.toLong() * 10; else -> frac.take(3).toLong() }
           timed += Lyrics.Line((mm.toLong() * 60_000 + ss.toLong() * 1000 + fracMs - offset).coerceAtLeast(0), words, wordTimes)
         }
-      } else if (!infoTag.matches(line)) plain += line
+        group = first until timed.size
+      } else if (infoTag.matches(line)) {
+        Unit
+      } else if (line.isBlank()) {
+        group = IntRange.EMPTY
+        plain += line
+      } else if (!group.isEmpty()) {
+        // Words for the timed line above: fill it in, or carry on its wrapped text on one line.
+        for (i in group) {
+          val l = timed[i]
+          timed[i] = Lyrics.Line(l.timeMs, if (l.text.isBlank()) line else l.text + " " + line, if (l.text.isBlank()) null else l.words)
+        }
+        plain += line
+      } else plain += line
     }
     return when {
       timed.size >= 3 -> Lyrics(timed.sortedBy { it.timeMs }, synced = true, source = source)

@@ -23,6 +23,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Laptop
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Android
@@ -143,6 +147,12 @@ fun AllFilesScreen(
   var wifiSend by remember { mutableStateOf<List<FileItem>?>(null) }
   wifiSend?.let { SendFilesSheet(it, onClose = { wifiSend = null }) }
   var textOf by remember { mutableStateOf<FileItem?>(null) }
+  var moreMenu by remember { mutableStateOf(false) }
+  var galleryFolders by remember { mutableStateOf(false) }
+  var laptop by remember { mutableStateOf(false) }
+  if (galleryFolders) GalleryFoldersDialog(onDismiss = { galleryFolders = false })
+  if (laptop) LaptopSheet(onClose = { laptop = false })
+  val scanDoc = rememberDocScan()
   textOf?.let { CopyTextDialog(it, onDismiss = { textOf = null }) }
   var confirm by remember { mutableStateOf(false) }
   val types = AllFiles.Type.entries
@@ -187,6 +197,19 @@ fun AllFilesScreen(
         IconButton(onClick = { newestFirst = !newestFirst }) {
           Icon(Icons.Default.Sort, contentDescription = if (newestFirst) "Sorted by newest; tap for biggest" else "Sorted by biggest; tap for newest")
         }
+        androidx.compose.foundation.layout.Box {
+          IconButton(onClick = { moreMenu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
+          androidx.compose.material3.DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+            androidx.compose.material3.DropdownMenuItem(text = { Text("Scan a document", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.DocumentScanner, null) },
+              onClick = { moreMenu = false; scanDoc() })
+            if (allFilesAccess) {
+              androidx.compose.material3.DropdownMenuItem(text = { Text("Folders in the gallery", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.PhotoLibrary, null) },
+                onClick = { moreMenu = false; galleryFolders = true })
+              androidx.compose.material3.DropdownMenuItem(text = { Text("Open on a laptop", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Laptop, null) },
+                onClick = { moreMenu = false; laptop = true })
+            }
+          }
+        }
       }
       if (LocalCleanUi.current) CleanBackBar("All files", onBack, actions) else TopAppBar(
         title = { Text("All files", fontWeight = FontWeight.Bold) },
@@ -209,7 +232,7 @@ fun AllFilesScreen(
           TextButton(onClick = { shareFiles(context, picked.map { it.item }) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
             Text("Share", fontSize = 11.sp)
           }
-          picked.singleOrNull()?.item?.takeIf { com.storiq.app.data.TextReader.canRead(it) }?.let { one ->
+          picked.singleOrNull()?.item?.takeIf { com.storiq.app.data.TextReader.canRead(it) || com.storiq.app.data.VoiceText.canRead(it) }?.let { one ->
             TextButton(onClick = { textOf = one }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
               Text("Text", fontSize = 11.sp)
             }

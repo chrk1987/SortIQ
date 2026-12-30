@@ -2700,10 +2700,15 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
     }
   }
   var position by remember { mutableLongStateOf(0L) }
+  var duration by remember { mutableLongStateOf(0L) }
   var playing by remember { mutableStateOf(false) }
+  var seeking by remember { mutableStateOf<Float?>(null) }
+  // Where the singing starts (after the music intro); 0 = from the beginning.
+  var startAt by remember { mutableLongStateOf(0L) }
   LaunchedEffect(player) {
     while (true) {
       position = player?.currentPosition ?: 0L
+      duration = player?.duration?.takeIf { it > 0 } ?: 0L
       playing = player?.isPlaying == true
       delay(100)
     }
@@ -2721,15 +2726,44 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
           Text(Formatters.duration(position).ifBlank { "0:00" }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(
-          "Play the song from the start and tap the big button the moment each line begins. Missed one? Undo goes back a few seconds. " +
-            "Or let StorIQ time them for you, then fix any line: tap a line to hear it, hold it to tap again from there.",
+          "Play the song and tap the big button the moment each line begins. Missed one? Undo goes back a few seconds. " +
+            "Or let StorIQ time them for you: if the song opens with music, drag the bar to where the words begin and tap \"Lyrics start here\" first. " +
+            "Tap a line to hear it, hold it to tap again from there.",
           fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Seek past the music intro, then mark where the words begin.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          CompactSlider(
+            value = seeking ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,
+            onValueChange = { seeking = it },
+            onValueChangeFinished = {
+              seeking?.let { f -> if (duration > 0) player?.seekTo((f * duration).toLong()) }
+              seeking = null
+            },
+            modifier = Modifier.weight(1f).semantics { contentDescription = "Song position" }
+          )
+          Spacer(Modifier.width(6.dp))
+          Text(
+            Formatters.duration(seeking?.let { (it * duration).toLong() } ?: position).ifBlank { "0:00" } + " / " + Formatters.duration(duration).ifBlank { "0:00" },
+            fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1
+          )
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          SmallChip(
+            if (startAt > 0) "Lyrics start at ${Formatters.duration(startAt)}" else "Lyrics start here",
+            Icons.Default.Flag, selected = startAt > 0
+          ) {
+            startAt = position
+            Toast.makeText(context, "Words begin at ${Formatters.duration(position).ifBlank { "0:00" }}: \"Time it for me\" skips the music before it", Toast.LENGTH_SHORT).show()
+          }
+          if (startAt > 0) SmallChip("From the start", Icons.Default.Close) { startAt = 0L }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           SmallChip("Start over", Icons.Default.Replay) {
             stamps.clear()
-            player?.seekTo(0)
+            player?.seekTo(startAt)
             player?.play()
           }
           SmallChip(if (playing) "Pause" else "Play", if (playing) Icons.Default.Pause else Icons.Default.PlayArrow) {
@@ -2739,7 +2773,7 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
             if (timing != null) return@SmallChip
             if (AudioHub.currentSongItem()?.uri == null) { Toast.makeText(context, "Play the song first", Toast.LENGTH_SHORT).show(); return@SmallChip }
             loadLevels { lv ->
-              val got = lv?.let { com.storiq.app.data.audio.AutoTimer.timeFrom(it, lines) }
+              val got = lv?.let { com.storiq.app.data.audio.AutoTimer.timeFrom(it, lines, startAt) }
               if (got == null || got.size != lines.size) {
                 Toast.makeText(context, "Couldn't hear the singing in this song. Tap along instead.", Toast.LENGTH_LONG).show()
               } else {

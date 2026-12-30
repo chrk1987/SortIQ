@@ -109,11 +109,16 @@ fun PhotosScreen(
   // "Came from" filter (Camera, WhatsApp, Screenshot…). Not in the WhatsApp tab: its own chips already split it.
   val originShown = activeCategory != FileCategory.WHATSAPP_MEDIA
   var originFilter by remember(activeCategory) { mutableStateOf<String?>(null) }
+  // Screenshots: which app they were taken in (from the file name).
+  val shotsByApp = activeCategory == FileCategory.SCREENSHOT || activeCategory == FileCategory.ONE_TIME_SHOT
+  var shotApp by remember(activeCategory) { mutableStateOf<String?>(null) }
+  val shotContext = androidx.compose.ui.platform.LocalContext.current
   val inSource = files.filter {
     it.category == activeCategory && (!bucketActive || it.bucket == waBucket) && (storageFilter == null || it.storage == storageFilter)
   }
   if (originFilter != null && inSource.none { it.origin == originFilter }) originFilter = null
   val filteredFiles = inSource.filter {
+    (!shotsByApp || shotApp == null || (com.storiq.app.data.ScreenshotApps.appOf(shotContext, it.title) ?: OTHER_APP) == shotApp) &&
     (!originShown || originFilter == null || it.origin == originFilter) &&
       (!topicsShown || topicFilter == null || when (topicFilter) {
         SELLER_CHIP -> it.seller.isNotEmpty()
@@ -310,6 +315,22 @@ fun PhotosScreen(
         if (originShown && !clean) {
           item { OriginChips(inSource, originFilter) { originFilter = it } }
         }
+        if (shotsByApp) {
+          item {
+            val apps = remember(inSource) {
+              inSource.groupBy { com.storiq.app.data.ScreenshotApps.appOf(shotContext, it.title) ?: OTHER_APP }
+                .map { (app, l) -> Triple(app, l.size, l.sumOf { it.fileSizeBytes }) }.sortedByDescending { it.second }
+            }
+            if (apps.size > 1 || apps.firstOrNull()?.first != OTHER_APP) Row(
+              Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              apps.forEach { (app, n, _) ->
+                SmallChip("$app $n", Icons.Default.Apps, selected = shotApp == app) { shotApp = if (shotApp == app) null else app }
+              }
+            }
+          }
+        }
         if (activeCategory == FileCategory.WHATSAPP_MEDIA && !clean) {
           item { Padded { WhatsAppBucketChips(files = files, selected = waBucket, sorting = waSorting, onSelect = { waBucket = it }) } }
         }
@@ -347,7 +368,7 @@ fun PhotosScreen(
           val selectAll: (Boolean) -> Unit = { on ->
             when {
               // A topic, source or storage chip is on: tick (or untick) just the photos shown.
-              (topicsShown && topicFilter != null) || originFilter != null || storageFilter != null -> selectable.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
+              (topicsShown && topicFilter != null) || originFilter != null || storageFilter != null || (shotsByApp && shotApp != null) -> selectable.filter { it.isSelected != on }.forEach { onToggleSelection(it.id) }
               bucketActive -> onSelectWhatsAppBucket(waBucket!!, on)
               else -> onSelectAll(activeCategory, on)
             }
@@ -924,3 +945,6 @@ private fun TopicDropdown(
     }
   }
 }
+
+/** Screenshots whose file name doesn't say the app. */
+private const val OTHER_APP = "Other"

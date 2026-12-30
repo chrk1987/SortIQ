@@ -37,6 +37,7 @@ import com.storiq.app.data.audio.VoiceCommands
 import com.storiq.app.data.audio.songAlbum
 import com.storiq.app.data.audio.songArtist
 import com.storiq.app.data.audio.songTitle
+import kotlinx.coroutines.launch
 
 /** Starts listening for a voice command, asking for the microphone the first time. */
 @Composable
@@ -276,6 +277,9 @@ fun DrivingMode(current: FileItem?, title: String, isPlaying: Boolean, player: P
     onDispose { view.keepScreenOn = false }
   }
   val voice = rememberVoiceCommand()
+  // The three big buttons need 288 dp + gaps: shrink them on narrow phones so nothing overlaps.
+  val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+  val k = ((width - 40 - 24) / 288f).coerceIn(0.7f, 1f)
   FullScreenDialog(onDismissRequest = onClose) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
       Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -295,14 +299,16 @@ fun DrivingMode(current: FileItem?, title: String, isPlaying: Boolean, player: P
         if (sub.isNotBlank()) Text(sub, fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-          BigButton(Icons.Default.SkipPrevious, "Previous", 84) { player?.seekToPrevious() }
-          BigButton(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, if (isPlaying) "Pause" else "Play", 120, filled = true) {
+          BigButton(Icons.Default.SkipPrevious, "Previous", (84 * k).toInt()) { player?.seekToPrevious() }
+          BigButton(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, if (isPlaying) "Pause" else "Play", (120 * k).toInt(), filled = true) {
             player?.let { if (it.isPlaying) it.pause() else it.play() }
           }
-          BigButton(Icons.Default.SkipNext, "Next", 84) { player?.seekToNext() }
+          BigButton(Icons.Default.SkipNext, "Next", (84 * k).toInt()) { player?.seekToNext() }
         }
-        Spacer(Modifier.height(28.dp))
-        BigButton(Icons.Default.Mic, "Voice command", 96, filled = true, onClick = voice)
+        Spacer(Modifier.height(24.dp))
+        QuickPlayRow()
+        Spacer(Modifier.height(20.dp))
+        BigButton(Icons.Default.Mic, "Voice command", (96 * k).toInt(), filled = true, onClick = voice)
         Spacer(Modifier.height(10.dp))
         Text("Tap and say \"next\", \"volume 40\" or \"play …\"", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.weight(1f))
@@ -326,4 +332,60 @@ private fun BigButton(icon: ImageVector, label: String, size: Int, filled: Boole
       tint = if (filled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
     )
   }
+}
+
+/** One tap to start something to drive with: favourites, the most played or everything shuffled. */
+@Composable
+private fun QuickPlayRow() {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  fun start(pick: (List<FileItem>) -> List<FileItem>, empty: String) {
+    scope.launch {
+      val songs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { pick(com.storiq.app.data.audio.BrowseTree(context).songs()) }.getOrDefault(emptyList())
+      }
+      if (songs.isEmpty()) Toast.makeText(context, empty, Toast.LENGTH_SHORT).show()
+      else com.storiq.app.data.audio.AudioHub.playQueue(context, songs, 0)
+    }
+  }
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    QuickTile(Icons.Default.Favorite, "Favourites") {
+      start({ all -> val fav = com.storiq.app.data.audio.MusicLibrary.favourites.value; all.filter { it.id in fav }.shuffled() }, "No favourites yet")
+    }
+    QuickTile(Icons.Default.TrendingUp, "Most played") {
+      start({ all ->
+        val plays = com.storiq.app.data.audio.MusicLibrary.plays.value
+        all.filter { (plays[it.id]?.count ?: 0) > 0 }.sortedByDescending { plays[it.id]?.count ?: 0 }.take(50)
+      }, "Play some songs first")
+    }
+    QuickTile(Icons.Default.Shuffle, "Shuffle all") { start({ it.shuffled() }, "No songs found") }
+  }
+}
+
+@Composable
+private fun RowScope.QuickTile(icon: ImageVector, label: String, onClick: () -> Unit) {
+  Column(
+    Modifier.weight(1f).heightIn(min = 72.dp).clip(RoundedCornerShape(16.dp))
+      .background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick).padding(vertical = 10.dp, horizontal = 4.dp),
+    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+  ) {
+    Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
+    Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+  }
+}
+
+/** Car mode from the music list: driving mode on whatever is playing, without opening the player. */
+@Composable
+fun CarMode(onClose: () -> Unit) {
+  val context = LocalContext.current
+  LaunchedEffect(Unit) { com.storiq.app.data.audio.AudioHub.connect(context) }
+  val c by com.storiq.app.data.audio.AudioHub.controller.collectAsStateWithLifecycle()
+  var tick by remember { mutableIntStateOf(0) }
+  DisposableEffect(c) {
+    val l = object : Player.Listener { override fun onEvents(player: Player, events: Player.Events) { tick++ } }
+    c?.addListener(l)
+    onDispose { c?.removeListener(l) }
+  }
+  val current = remember(tick, c) { com.storiq.app.data.audio.AudioHub.currentSongItem() }
+  DrivingMode(current, c?.mediaMetadata?.title?.toString().orEmpty(), c?.isPlaying == true, c, onClose)
 }

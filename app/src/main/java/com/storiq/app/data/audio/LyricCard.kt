@@ -22,7 +22,9 @@ data class LyricStyle(
   /** Your own picture, for [Background.PHOTO]. */
   val photo: Uri? = null,
   /** 0.8 small, 1 normal, 1.25 large. */
-  val textScale: Float = 1f
+  val textScale: Float = 1f,
+  /** The small song cover at the top (off: only your background and the words). */
+  val showCover: Boolean = true
 ) {
   enum class Shape(val label: String, val w: Int, val h: Int) {
     PORTRAIT("Post 4:5", 1080, 1350), SQUARE("Square", 1080, 1080), STORY("Story 9:16", 1080, 1920)
@@ -100,11 +102,12 @@ object LyricCard {
     // The cover itself, small, at the top (smaller on a square).
     val size = if (H > W) 300 else 200
     val top = (H * 0.07f).toInt()
-    if (cover != null) {
+    val thumb = cover != null && style.showCover
+    if (thumb) {
       val dst = RectF((W - size) / 2f, top.toFloat(), (W + size) / 2f, (top + size).toFloat())
       val path = Path().apply { addRoundRect(dst, 28f, 28f, Path.Direction.CW) }
       c.save(); c.clipPath(path)
-      c.drawBitmap(cover, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+      c.drawBitmap(cover!!, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
       c.restore()
     }
     // The words, with their meaning under each line when asked.
@@ -123,7 +126,7 @@ object LyricCard {
         }
       }
     }
-    val wordsTop = (if (cover != null) top + size + 60 else top + 40)
+    val wordsTop = (if (thumb) top + size + 60 else top + 40)
     val room = H - 240 - wordsTop
     val words = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 64f * style.textScale; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
     var layout = staticLayout(text, words, W - 160)

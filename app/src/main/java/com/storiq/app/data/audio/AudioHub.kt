@@ -1437,6 +1437,9 @@ object AudioHub {
     lineKey = ""; refreshLook()
   }
 
+  /** Meanings known for [l] (the lyrics screen worked them out), else null. */
+  fun meaningsFor(l: Lyrics?): List<String?>? = if (l != null && meaningFor === l) meaningLines else null
+
   /** The meanings of these lyrics, worked out by the lyrics screen (or kept from before). */
   fun setMeaningLines(lyrics: Lyrics?, lines: List<String?>?) {
     if (lyrics != null && lyrics !== _lyrics.value) return
@@ -1544,6 +1547,7 @@ object AudioHub {
         meaningLines?.getOrNull(idx)?.takeIf { it.isNotBlank() && it != lineText }?.let { lineText = "$lineText  ·  $it" }
       }
     }
+    appContext?.let { app -> if (LyricsWidget.placed(app)) feedLyricsWidget(app, p, base, ly) }
     val cover = _cover.value?.takeIf { it.id == id }
     val artist = if (lineText.isNotEmpty()) "\u266A $lineText" else base.artist?.toString()
     val artUri = cover?.let { android.net.Uri.fromFile(it.file) } ?: base.artworkUri
@@ -1555,6 +1559,21 @@ object AudioHub {
     if (cover != null) b.setArtworkData(cover.bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER).setArtworkUri(artUri)
     runCatching { p.replaceMediaItem(index, item.buildUpon().setMediaMetadata(b.build()).build()) }
       .onFailure { Log.w(TAG, "Couldn't update the song details", it) }
+  }
+
+  /** The home-screen lyrics widget: this line, the next and the meaning (only when the line moves). */
+  private fun feedLyricsWidget(app: Context, p: ExoPlayer, base: MediaMetadata, ly: Lyrics?) {
+    val song = listOfNotNull(base.title?.toString()?.ifBlank { null }, base.artist?.toString()?.ifBlank { null }).joinToString(" · ")
+    if (ly == null || !ly.synced) { LyricsWidget.show(app, LyricsWidget.Shown(song, "", "", "")); return }
+    val i = ly.indexAt(p.currentPosition + _lyricsOffset.value)
+    fun at(k: Int): String {
+      val raw = ly.lines.getOrNull(k)?.text?.trim().orEmpty()
+      if (raw.isEmpty() || _lyricsScript.value == SCRIPT_ORIGINAL) return raw
+      return (if (latinFor === ly) latinLines?.getOrNull(k) else null) ?: raw
+    }
+    val line = at(i)
+    val meaning = if (meaningFor === ly) meaningLines?.getOrNull(i)?.takeIf { it.isNotBlank() && it != line }.orEmpty() else ""
+    LyricsWidget.show(app, LyricsWidget.Shown(song, line, at(i + 1), meaning))
   }
 
   // The lyrics in English letters for the lock screen, worked out once per song off the player's

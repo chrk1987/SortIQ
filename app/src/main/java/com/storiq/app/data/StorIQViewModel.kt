@@ -461,6 +461,20 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     return total
   }
 
+  /** Selects the safest files that free [goal] bytes (see SpaceGoal). */
+  fun selectForGoal(goal: Long): SpaceGoal.Pick {
+    val pick = SpaceGoal.pick(_files.value, goal)
+    val ids = pick.items.map { it.id }.toHashSet()
+    _files.update { list -> list.map { it.copy(isSelected = it.id in ids) } }
+    viewModelScope.launch {
+      events.send(UiEvent.Message(
+        (if (pick.reached) "Picked ${pick.items.size} files: ${Formatters.size(pick.bytes)}." else "Only ${Formatters.size(pick.bytes)} can be freed safely: all picked.") +
+          (if (pick.extra > 0) " ${pick.extra} are likely-unwanted photos: look them over." else "")
+      ))
+    }
+    return pick
+  }
+
   /** Human-readable breakdown of what the safe plan contains, used for the AI assistant and its offline fallback. */
   fun planBreakdown(): List<Triple<String, Int, Long>> {
     val safe = _files.value.filter { StorageScanner.isSafeSuggestion(it) }

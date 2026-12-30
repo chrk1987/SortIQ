@@ -146,7 +146,19 @@ object ListenTogether {
         if (id != null && l != null) {
           val shift = AudioHub.lyricsOffset.value
           val a = org.json.JSONArray()
-          l.lines.forEach { a.put(JSONObject().put("t", it.timeMs - shift).put("x", it.text)) }
+          // The meaning under each line too, when StorIQ has it (shown on the player, or translated before).
+          val ctx = appContext
+          val meanings = AudioHub.meaningsFor(l) ?: if (ctx != null && LyricsMeaning.on.value) runCatching {
+            val texts = l.lines.map { it.text }
+            val to = LyricsMeaning.target.value
+            val from = LyricsMeaning.fromFor(ctx, id)
+            if (from.startsWith("latin:") || LyricsMeaning.sourceOf(texts, to, from) == null) null else LyricsMeaning.cached(ctx, texts, to)
+          }.getOrNull() else null
+          l.lines.forEachIndexed { i, it ->
+            val o2 = JSONObject().put("t", it.timeMs - shift).put("x", it.text)
+            meanings?.getOrNull(i)?.takeIf { m -> m.isNotBlank() && m != it.text }?.let { m -> o2.put("m", m) }
+            a.put(o2)
+          }
           o.put("id", id).put("synced", l.synced).put("lines", a)
         }
         SongShare.text(client, "200 OK", "application/json; charset=utf-8", o.toString())
@@ -200,7 +212,7 @@ h1{font-size:18px;margin:6px 0}p{font-size:12px;color:#aaa;margin:6px 0}
 button{font-size:15px;border:0;border-radius:12px;padding:14px 22px;margin:6px;background:#333;color:#fff}
 #join{background:#3a7bd5;width:100%;max-width:340px;font-size:17px;padding:18px}
 #adj{display:none;margin-top:18px}#d{font-size:12px;color:#aaa}
-#ly{min-height:120px;margin:18px 0 6px}.l0,.l2{font-size:15px;color:#777;margin:6px 0}.l1{font-size:22px;font-weight:700;color:#fff;margin:8px 0}
+#ly{min-height:120px;margin:18px 0 6px}.l0,.l2{font-size:15px;color:#777;margin:6px 0}.l1{font-size:22px;font-weight:700;color:#fff;margin:8px 0}.lm{font-size:14px;color:#8ab4f8;margin:-2px 0 8px;font-style:italic}
 #req{margin-top:26px;text-align:left;max-width:420px;margin-left:auto;margin-right:auto}
 #req input{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:0;background:#222;color:#fff;font-size:15px}
 #res div{display:flex;align-items:center;padding:8px 2px;border-bottom:1px solid #222}#res span{flex:1;min-width:0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -208,7 +220,7 @@ button{font-size:15px;border:0;border-radius:12px;padding:14px 22px;margin:6px;b
 </style></head><body><h1>Listen together</h1>
 <p>Plays what the other phone plays, at the same moment. Turn your volume up.</p>
 <div id="t"></div><div id="a"></div><p id="st"></p>
-<div id="ly"><div class="l0" id="l0"></div><div class="l1" id="l1"></div><div class="l2" id="l2"></div></div>
+<div id="ly"><div class="l0" id="l0"></div><div class="l1" id="l1"></div><div class="lm" id="lm"></div><div class="l2" id="l2"></div></div>
 <button id="join">Join</button>
 <div id="adj"><p>Not quite together? Match it by ear:</p>
 <button id="later">◀ Later</button><button id="ahead">Ahead ▶</button><div id="d"></div></div>
@@ -221,10 +233,10 @@ function showDelay(){$('d').textContent=delay==0?'In step with the phone':(Math.
 showDelay();
 function target(){if(!j)return 0;const now=performance.now()+off;return (j.pos+(j.playing?(now-j.t):0)+delay)/1000}
 async function lyrics(){try{const r=await fetch('/lyrics?k='+k,{cache:'no-store'});const x=await r.json();ly=(x.lines&&x.lines.length)?x:null;lyId=x.id||id}catch(e){ly=null}}
-function showLyrics(){if(!ly||!j||lyId!==j.id){$('l0').textContent='';$('l1').textContent=ly||!j||!j.id?'':'';$('l2').textContent='';return}
+function showLyrics(){if(!ly||!j||lyId!==j.id){$('lm').textContent='';$('l0').textContent='';$('l1').textContent=ly||!j||!j.id?'':'';$('l2').textContent='';return}
 const L=ly.lines;if(!ly.synced){$('l0').textContent='';$('l1').textContent='';$('l2').textContent='';return}
 const ms=(on?a.currentTime*1000:target()*1000)-delay;let i=-1;for(let n=0;n<L.length;n++){if(L[n].t<=ms)i=n;else break}
-$('l0').textContent=i>0?L[i-1].x:'';$('l1').textContent=i>=0?L[i].x:'♪';$('l2').textContent=i+1<L.length?L[i+1].x:''}
+$('l0').textContent=i>0?L[i-1].x:'';$('l1').textContent=i>=0?L[i].x:'♪';$('lm').textContent=i>=0&&L[i].m?L[i].m:'';$('l2').textContent=i+1<L.length?L[i+1].x:''}
 async function ask(){try{const t0=performance.now();const r=await fetch('/now?k='+k,{cache:'no-store'});const x=await r.json();const t1=performance.now();
 const rtt=t1-t0,o=x.t-(t0+t1)/2;best*=1.05;if(off===null||rtt<=best){best=rtt;off=o}
 j=x;

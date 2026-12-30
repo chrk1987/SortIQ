@@ -63,6 +63,9 @@
     <string name="widget_clean">Clean</string>
     <string name="widget_week_description">New junk this week (forwards, screenshots, copies) with a one-tap Review</string>
     <string name="widget_review">Review</string>
+    <string name="widget_lyrics_name">StorIQ lyrics</string>
+    <string name="widget_lyrics_idle">Play a song with synced lyrics</string>
+    <string name="widget_lyrics_description">The line being sung, its meaning and the next line</string>
     <string name="widget_space_description">Free space on your phone, with a one-tap Clean button</string>
     <string name="tile_space_label">Free space</string>
 </resources>

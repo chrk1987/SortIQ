@@ -421,6 +421,7 @@ class MainActivity : FragmentActivity() {
                   volumes = volumes,
                   onNavigateToVolume = { showCloudScreen = true },
                   onNavigateToCleanup = { showCleanupModal = true },
+                  onSpaceGoal = { goal -> viewModel.selectForGoal(goal); showCleanupModal = true },
                   onNavigateToAi = { query ->
                     aiPromptQuery = query
                     aiFromSettings = false

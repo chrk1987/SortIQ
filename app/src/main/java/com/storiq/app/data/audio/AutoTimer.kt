@@ -33,7 +33,30 @@ object AutoTimer {
   }
 
   /** Start times from levels already measured (see [levels]). */
-  fun timeFrom(voice: FloatArray, lines: List<String>): List<Long>? = if (lines.isEmpty()) emptyList() else place(voice, lines.map { weight(it) })
+  fun timeFrom(voice: FloatArray, lines: List<String>, startMs: Long = 0L): List<Long>? {
+    if (lines.isEmpty()) return emptyList()
+    if (startMs <= 0L) return place(voice, lines.map { weight(it) })
+    return fromStart(voice, lines.map { weight(it) }, startMs)
+  }
+
+  /**
+   * Timing when the user marked where the singing starts: music before it is ignored (an intro
+   * with a loud flute or humming isn't taken for words) and the first line starts exactly there.
+   */
+  internal fun fromStart(voice: FloatArray, weights: List<Float>, startMs: Long): List<Long>? {
+    val startFrame = (startMs / FRAME_MS).toInt().coerceIn(0, voice.size)
+    if (startFrame >= voice.size - 6) return null
+    val after = voice.copyOfRange(startFrame, voice.size)
+    // The first line begins at the mark: count it as singing even if it's soft.
+    val peak = after.maxOrNull() ?: 0f
+    for (i in 0 until minOf(10, after.size)) after[i] = maxOf(after[i], peak * 0.5f)
+    val got = place(after, weights) ?: return null
+    val shift = got.first()
+    val out = got.map { it - shift + startMs }.toMutableList()
+    out[0] = startMs
+    for (i in 1 until out.size) out[i] = maxOf(out[i], out[i - 1] + 300)
+    return out
+  }
 
   /** How much singing there is every 50 ms, for drawing and for [timeFrom]. Null when the song can't be read. */
   fun levels(context: Context, uri: Uri, progress: (Float) -> Unit = {}): FloatArray? = voiceLevels(context, uri, progress)

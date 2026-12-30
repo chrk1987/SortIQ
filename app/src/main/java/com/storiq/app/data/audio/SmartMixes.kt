@@ -49,6 +49,11 @@ object SmartMixes {
     val forgotten = favourites.mapNotNull { byId[it] }.filter { (plays[it.id]?.lastMillis ?: 0L) < now - 14 * DAY }.shuffled(seed)
     if (forgotten.size >= 3) out += Mix("Forgotten favourites", "Favourites you haven't played for two weeks", forgotten.take(50))
 
+    // Songs you played a lot, then stopped: 5+ plays, none for two months (favourites or not).
+    val oldLoves = plays.entries.filter { it.value.count >= 5 && it.value.lastMillis < now - 60 * DAY && byId.containsKey(it.key) }
+      .sortedByDescending { it.value.count }.mapNotNull { byId[it.key] }.filter { f -> forgotten.none { it.id == f.id } }
+    if (oldLoves.size >= 3) out += Mix("Old favourites", "Songs you played a lot but haven't heard for two months", oldLoves.take(50))
+
     // Moods, from each song's measured tempo, energy and brightness (measured in the background, once).
     SmartQueue.wantIfReady()
     out += moods(music, SmartQueue.allFeels(), seed)

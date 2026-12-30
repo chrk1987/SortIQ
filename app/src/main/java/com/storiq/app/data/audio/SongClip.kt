@@ -188,6 +188,9 @@ object SongClip {
     private var shownLine = Int.MIN_VALUE
     private val coverTop = 150
     private val coverSize = 360
+    private val showCover = style.showCover
+    /** Where the song's name goes: under the cover, or near the top when the cover is hidden. */
+    private val infoTop = if (showCover) coverTop + coverSize + 64f else coverTop + 40f
 
     init {
       val c = Canvas(base)
@@ -198,21 +201,23 @@ object SongClip {
         LyricStyle.paintBackground(c, W, H, style, cover, photo)
       }
       if (overVideo) Unit
-      else if (cover != null) {
+      else if (cover != null && showCover) {
         val dst = RectF((W - coverSize) / 2f, coverTop.toFloat(), (W + coverSize) / 2f, (coverTop + coverSize).toFloat())
         c.save(); c.clipPath(Path().apply { addRoundRect(dst, 28f, 28f, Path.Direction.CW) })
         c.drawBitmap(cover, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
         c.restore()
-      } else {
+      } else if (cover == null) {
         if (style.background == LyricStyle.Background.COVER) LyricStyle.paintBackground(c, W, H, style.copy(background = LyricStyle.Background.PURPLE), null, null)
-        val note = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(90, 255, 255, 255); textSize = 200f }
-        c.drawText("♪", (W - note.measureText("♪")) / 2f, coverTop + coverSize * 0.75f, note)
+        if (showCover) {
+          val note = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(90, 255, 255, 255); textSize = 200f }
+          c.drawText("♪", (W - note.measureText("♪")) / 2f, coverTop + coverSize * 0.75f, note)
+        }
       }
       val info = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(235, 255, 255, 255); textSize = 34f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
       val sub = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(185, 255, 255, 255); textSize = 26f }
       val film = LyricsQuery.cleanAlbum(song.songAlbum)
       // Over a video the song's name sits at the bottom, under the words; otherwise under the cover.
-      val infoY = if (overVideo) H - 150f else coverTop + coverSize + 64f
+      val infoY = if (overVideo) H - 150f else infoTop
       centred(c, ellipsize(song.songTitle, info, W - 100f), info, infoY)
       centred(c, ellipsize(listOf(song.songArtist.substringBefore(',').trim(), film).filter { it.isNotBlank() }.joinToString(" · "), sub, W - 100f), sub, infoY + 40f)
       val mark = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(110, 255, 255, 255); textSize = 22f }
@@ -230,7 +235,7 @@ object SongClip {
       shown = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
       val c = Canvas(shown)
       c.drawBitmap(base, 0f, 0f, null)
-      val top = if (overVideo) H * 0.58f else coverTop + coverSize + 160f
+      val top = if (overVideo) H * 0.58f else infoTop + 96f
       val room = (if (overVideo) H - 200f else H - 130f) - top
       val now = lines.getOrNull(i)?.text?.takeIf { it.isNotBlank() } ?: if (i < 0) "" else "♪"
       // Under the line: its meaning when there is one, else the next line.
