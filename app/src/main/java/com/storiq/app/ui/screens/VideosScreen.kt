@@ -205,6 +205,8 @@ fun VideosScreen(
       }
     }
 
+    var sendList by remember { mutableStateOf<List<FileItem>?>(null) }
+    sendList?.let { SendFilesSheet(it, onClose = { sendList = null }) }
     if (selectedCount > 0) {
       Surface(
         tonalElevation = 6.dp,
@@ -227,6 +229,9 @@ fun VideosScreen(
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onTertiaryContainer
           )
+          TextButton(onClick = { sendList = files.filter { it.isSelected } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            Text("Send", fontSize = 11.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+          }
           if (activeCategory == FileCategory.TRIM_VIDEO) OutlinedButton(
             onClick = { onTrim(files.filter { it.isSelected && it.category == FileCategory.TRIM_VIDEO }) },
             shape = RoundedCornerShape(8.dp),

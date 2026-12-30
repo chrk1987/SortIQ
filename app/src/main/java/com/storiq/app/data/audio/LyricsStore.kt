@@ -58,6 +58,11 @@ object LyricsStore {
     return writeSidecar(context, song, text)
   }
 
+  /** Lyrics that arrived as a .lrc file (for example with received songs): found by the song's name. */
+  fun saveByName(context: Context, songFileName: String, text: String) {
+    runCatching { file(context, "name:" + nameKey(songFileName)).writeText("${LENGTH_TAG}0\n$text") }
+  }
+
   /** Saved lyrics for [song]: by its id, else by its name and length. */
   fun loadForSong(context: Context, song: com.storiq.app.data.FileItem): String? = load(context, song.id) ?: runCatching {
     val f = byName(context, song).takeIf { it.exists() } ?: return null

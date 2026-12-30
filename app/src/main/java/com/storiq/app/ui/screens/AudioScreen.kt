@@ -129,6 +129,8 @@ fun AudioScreen(
       }
     }
 
+    var sendList by remember { mutableStateOf<List<FileItem>?>(null) }
+    sendList?.let { SendFilesSheet(it, onClose = { sendList = null }) }
     if (selected.isNotEmpty()) {
       Surface(
         tonalElevation = 6.dp,
@@ -145,8 +147,12 @@ fun AudioScreen(
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onTertiaryContainer
+            color = MaterialTheme.colorScheme.onTertiaryContainer,
+            modifier = Modifier.weight(1f)
           )
+          TextButton(onClick = { sendList = selected }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            Text("Send", fontSize = 11.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+          }
           Button(
             onClick = onNavigateToCleanup,
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),

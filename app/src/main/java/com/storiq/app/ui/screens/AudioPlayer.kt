@@ -2674,6 +2674,7 @@ private fun SearchLyricsDialog(onDismiss: () -> Unit) {
  * Turns plain lyrics into synced ones: play the song and tap as each line starts. Saved as LRC
  * for this song, so the lines highlight and scroll from then on.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
   val context = LocalContext.current
@@ -2681,6 +2682,8 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
   val player by AudioHub.controller.collectAsStateWithLifecycle()
   val lines = remember(lyrics) { lyrics.lines.map { it.text.trim() }.filter { it.isNotBlank() } }
   val stamps = remember { mutableStateListOf<Long>() }
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  var timing by remember { mutableStateOf<Float?>(null) }
   var position by remember { mutableLongStateOf(0L) }
   var playing by remember { mutableStateOf(false) }
   LaunchedEffect(player) {
@@ -2703,7 +2706,8 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
           Text(Formatters.duration(position).ifBlank { "0:00" }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(
-          "Play the song from the start and tap the big button the moment each line begins. Missed one? Undo goes back a few seconds.",
+          "Play the song from the start and tap the big button the moment each line begins. Missed one? Undo goes back a few seconds. " +
+            "Or let StorIQ time them for you, then fix any line: tap a line to hear it, hold it to tap again from there.",
           fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(8.dp))
@@ -2716,6 +2720,25 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
           SmallChip(if (playing) "Pause" else "Play", if (playing) Icons.Default.Pause else Icons.Default.PlayArrow) {
             player?.let { if (it.isPlaying) it.pause() else it.play() }
           }
+          SmallChip(timing?.let { "Listening ${(it * 100).toInt()}%" } ?: "Time it for me", Icons.Default.AutoAwesome) {
+            val song = AudioHub.currentSongItem()
+            val uri = song?.uri
+            if (timing != null) return@SmallChip
+            if (uri == null) { Toast.makeText(context, "Play the song first", Toast.LENGTH_SHORT).show(); return@SmallChip }
+            timing = 0f
+            scope.launch {
+              val got = withContext(Dispatchers.Default) {
+                com.storiq.app.data.audio.AutoTimer.time(context, uri, lines) { p -> timing = p }
+              }
+              timing = null
+              if (got == null || got.size != lines.size) {
+                Toast.makeText(context, "Couldn't hear the singing in this song. Tap along instead.", Toast.LENGTH_LONG).show()
+              } else {
+                stamps.clear(); stamps.addAll(got)
+                Toast.makeText(context, "Timed roughly. Tap a line to check it; hold one to tap again from there.", Toast.LENGTH_LONG).show()
+              }
+            }
+          }
           SmallChip("Undo", Icons.AutoMirrored.Filled.Undo) {
             if (stamps.isNotEmpty()) {
               val last = stamps.removeAt(stamps.lastIndex)
@@ -2727,7 +2750,22 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
           itemsIndexed(lines) { i, text ->
             val next = i == stamps.size
-            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+              Modifier.fillMaxWidth().combinedClickable(
+                enabled = i < stamps.size,
+                onClick = { stamps.getOrNull(i)?.let { player?.seekTo((it - 1_000).coerceAtLeast(0)); player?.play() } },
+                onLongClick = {
+                  stamps.getOrNull(i)?.let { at ->
+                    // Tap again from this line: keep the ones before it.
+                    while (stamps.size > i) stamps.removeAt(stamps.lastIndex)
+                    player?.seekTo((at - 3_000).coerceAtLeast(stamps.lastOrNull() ?: 0L))
+                    player?.play()
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  }
+                }
+              ).padding(vertical = 5.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
               Text(
                 if (i < stamps.size) stamp(stamps[i]) else "",
                 fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(58.dp)
@@ -2800,7 +2838,7 @@ private fun PasteLyricsDialog(onDismiss: () -> Unit) {
     title = { Text("Lyrics for this song", fontSize = 16.sp) },
     text = {
       Column {
-        Text("Paste the lyrics you copied. They're kept for this song, also as a .lrc file next to it. Lines with [mm:ss] times scroll with the song; plain lyrics can be timed after with Tap to sync.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Paste the lyrics you copied. They're kept for this song, also as a .lrc file next to it. Lines with [mm:ss] times scroll with the song; plain lyrics can be timed after with Tap to sync, which can also time them for you.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
           value = text, onValueChange = { text = it },

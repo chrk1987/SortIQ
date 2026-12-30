@@ -114,6 +114,8 @@ internal fun CleanAudioScreen(
     MusicLibrary.init(appContext)
     if (allAudio.isNotEmpty() && MusicLibrary.seenUpTo.value == 0L) MusicLibrary.markNewSeen(allAudio)
   }
+  var sendList by remember { mutableStateOf<List<FileItem>?>(null) }
+  sendList?.let { SendFilesSheet(it, onClose = { sendList = null }) }
   BackHandler(enabled = selectMode) { endSelection() }
   BackHandler(enabled = !selectMode && searching) { searching = false; lib.query = "" }
   BackHandler(enabled = !selectMode && !searching && lib.open != null) { lib.open = null }
@@ -126,7 +128,8 @@ internal fun CleanAudioScreen(
         allSelected = audio.songs.isNotEmpty() && audio.songs.all { it.isSelected },
         onClose = ::endSelection,
         onSelectAll = { on -> setSelected(audio.songs, on) },
-        onClean = onNavigateToCleanup
+        onClean = onNavigateToCleanup,
+        onSend = { sendList = selected }
       )
       searching -> SearchBar(lib) { searching = false; lib.query = "" }
       else -> TitleBar(lib, allAudio, refreshing, onSearch = { searching = true }, onSelect = { selecting = true }, onRefresh = { onRefresh(true) }, onClassic = onClassic)
@@ -211,6 +214,10 @@ private fun TitleBar(
           onClick = { menu = false; tool = MusicTool.SEND }
         )
         DropdownMenuItem(
+          text = { Text("Listen together", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Speaker, null) },
+          onClick = { menu = false; tool = MusicTool.TOGETHER }
+        )
+        DropdownMenuItem(
           text = { Text("Lyrics for offline", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) },
           onClick = { menu = false; tool = MusicTool.OFFLINE_LYRICS }
         )
@@ -261,7 +268,7 @@ private fun SearchBar(lib: AudioLibraryState, onClose: () -> Unit) {
 @Composable
 private fun SelectionBar(
   count: Int, bytes: Long, allSelected: Boolean,
-  onClose: () -> Unit, onSelectAll: (Boolean) -> Unit, onClean: () -> Unit
+  onClose: () -> Unit, onSelectAll: (Boolean) -> Unit, onClean: () -> Unit, onSend: () -> Unit
 ) {
   Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -272,6 +279,9 @@ private fun SelectionBar(
       }
       TextButton(onClick = { onSelectAll(!allSelected) }) {
         Text(if (allSelected) "Select none" else "Select all", fontSize = 12.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+      }
+      IconButton(onClick = onSend, enabled = count > 0) {
+        Icon(Icons.Default.Send, "Send the selected songs to a phone", tint = MaterialTheme.colorScheme.onTertiaryContainer)
       }
       Button(
         onClick = onClean, enabled = count > 0,

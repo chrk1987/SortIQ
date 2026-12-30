@@ -140,6 +140,8 @@ fun AllFilesScreen(
   var check by rememberSaveable { mutableStateOf<Check?>(null) }
   var newestFirst by rememberSaveable { mutableStateOf(false) }
   var selected by remember { mutableStateOf(emptySet<String>()) }
+  var wifiSend by remember { mutableStateOf<List<FileItem>?>(null) }
+  wifiSend?.let { SendFilesSheet(it, onClose = { wifiSend = null }) }
   var confirm by remember { mutableStateOf(false) }
   val types = AllFiles.Type.entries
   val type = types[tab]
@@ -204,6 +206,9 @@ fun AllFilesScreen(
           }
           TextButton(onClick = { shareFiles(context, picked.map { it.item }) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
             Text("Share", fontSize = 11.sp)
+          }
+          TextButton(onClick = { wifiSend = picked.map { it.item } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            Text("Send", fontSize = 11.sp)
           }
           Button(onClick = { confirm = true }, shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
             Text("Delete", fontSize = 11.sp)

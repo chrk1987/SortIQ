@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The Audio tab's ⋮ → Music tools: which sheet is open. */
-enum class MusicTool { EARLIER, OFFLINE_LYRICS, BACKUP, ALARM, YEAR, DETAILS, SEND }
+enum class MusicTool { EARLIER, OFFLINE_LYRICS, BACKUP, ALARM, YEAR, DETAILS, SEND, TOGETHER }
 
 @Composable
 fun MusicToolSheet(tool: MusicTool, allAudio: List<FileItem>, onClose: () -> Unit) {
@@ -54,6 +54,7 @@ fun MusicToolSheet(tool: MusicTool, allAudio: List<FileItem>, onClose: () -> Uni
         MusicTool.YEAR -> YearSheet(allAudio)
         MusicTool.DETAILS -> DetailsSheet(allAudio)
         MusicTool.SEND -> SendSongsSheet(allAudio)
+        MusicTool.TOGETHER -> ListenTogetherSheet()
       }
     }
   }

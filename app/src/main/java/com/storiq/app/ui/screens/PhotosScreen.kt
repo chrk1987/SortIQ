@@ -380,6 +380,8 @@ fun PhotosScreen(
       }
     }
 
+    var sendList by remember { mutableStateOf<List<FileItem>?>(null) }
+    sendList?.let { SendFilesSheet(it, onClose = { sendList = null }) }
     // Clean Action Bar at bottom if selected
     if (selectedCount > 0) {
       Surface(
@@ -428,6 +430,9 @@ fun PhotosScreen(
             TextButton(onClick = { onHide(media) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
               Text("Hide", fontSize = 11.sp)
             }
+          }
+          TextButton(onClick = { sendList = files.filter { it.isSelected } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            Text("Send", fontSize = 11.sp)
           }
           Button(
             onClick = onNavigateToCleanup,
