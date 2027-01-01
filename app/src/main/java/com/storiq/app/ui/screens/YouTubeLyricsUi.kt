@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.*
+import com.storiq.app.ui.i18n.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -654,6 +655,11 @@ fun FloatingLyricsSheet(onClose: () -> Unit) {
       Text("Floating lyrics", fontSize = 15.sp, fontWeight = FontWeight.Bold)
       Text("A small lyrics bubble over YouTube, YouTube Music, Spotify and other music apps, in time with the song. Drag it anywhere; ✕ hides it for that song.",
         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+      if (!com.storiq.app.data.audio.FloatingLyrics.isAvailable(context)) {
+        Text("Not in this copy of StorIQ. Copies installed from a file leave it out, because Google Play Protect blocks apps that ask for notification access when installed that way. It's in the Play Store version.",
+          fontSize = 13.sp)
+        return@Column
+      }
       @Composable
       fun Step(title: String, note: String, done: Boolean, onAllow: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  APKs installed outside Play (from a browser, chat app or file manager): Google Play Protect's fraud
+  protection blocks apps that ask for notification access when installed that way. This build
+  leaves out the floating-lyrics service (the only part that needs it); everything else is the same.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <service android:name="com.storiq.app.data.audio.FloatingLyricsService" tools:node="remove" />
+    </application>
+</manifest>

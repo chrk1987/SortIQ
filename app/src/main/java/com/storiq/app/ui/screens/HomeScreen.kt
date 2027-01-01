@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import com.storiq.app.ui.i18n.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -260,6 +261,7 @@ fun HomeScreen(
       if (summary.hasScanned) item { LearnedCleanCard(files) }
       item { OnThisDayCard(reload = summary.lastScanMillis) }
       item { TripsCard(reload = summary.lastScanMillis) }
+      if (summary.hasScanned) item { YearVideoCard(files, reload = summary.lastScanMillis) }
 
       if (mediaAccess == MediaAccess.PARTIAL) {
         item { Padded {
@@ -999,6 +1001,9 @@ private fun CleanStorageSummary(summary: StorageSummary, isScanning: Boolean, sc
         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 3.dp)
       )
     }
+    com.storiq.app.data.RoomLeft.describe(summary.freeBytes, summary.photosBytes, summary.photosCount)?.let {
+      Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
     Spacer(Modifier.height(10.dp))
     if (summary.hasScanned) StorageBreakdownBar(summary = summary, onClick = onDetails)
     else LinearProgressIndicator(
@@ -1406,6 +1411,52 @@ private fun TripDialog(trip: com.storiq.app.data.Trips.Trip, onDismiss: () -> Un
             }
           }
         }
+      }
+    }
+  }
+}
+
+/** "My 2026 in photos": a slideshow video of a year's best camera photos with one of your songs. */
+@Composable
+private fun YearVideoCard(files: List<FileItem>, reload: Long) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var years by remember { mutableStateOf<List<Int>>(emptyList()) }
+  LaunchedEffect(reload) { years = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.storiq.app.data.YearPhotos.years(context) }.take(4) }
+  if (years.isEmpty()) return
+  var year by remember { mutableStateOf<Int?>(null) }
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  val making by com.storiq.app.data.TripVideo.progress.collectAsStateWithLifecycle()
+  year?.let { y ->
+    SongPickDialog(
+      note = "A video of $y: two of your best camera photos from each month, with this song behind it.",
+      onPick = { song ->
+        year = null
+        scope.launch {
+          val photos = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.storiq.app.data.YearPhotos.forYear(context, y, files) }
+          val uri = if (photos.isEmpty()) null else com.storiq.app.data.TripVideo.make(context, photos, "My $y in photos", song)
+          if (uri == null) android.widget.Toast.makeText(context, "Couldn't make the video", android.widget.Toast.LENGTH_SHORT).show()
+          else {
+            android.widget.Toast.makeText(context, "Saved to Movies/StorIQ", android.widget.Toast.LENGTH_SHORT).show()
+            runCatching {
+              context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+          }
+        }
+      },
+      onDismiss = { year = null }
+    )
+  }
+  Card(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+  ) {
+    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Text("Year in photos", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+      Text(making?.let { "Making the video: ${(it * 100).toInt()}%" } ?: "A short video of a year's best camera photos with one of your songs.",
+        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        years.forEach { y -> SmallChip("$y", Icons.Default.Movie) { if (making == null) year = y } }
       }
     }
   }

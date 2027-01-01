@@ -24,7 +24,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
+import com.storiq.app.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -113,10 +113,11 @@ internal fun LaptopSheet(onClose: () -> Unit) {
       val s = st
       when {
         s != null -> {
-          val qr = remember(s.url) { PartyQueue.qr(s.url) }
+          val qr = remember(s.qrUrl) { PartyQueue.qr(s.qrUrl) }
           Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(s.url, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             Image(qr.asImageBitmap(), contentDescription = "QR code for the laptop", modifier = Modifier.size(180.dp).padding(top = 8.dp))
+            if (s.pin.isNotEmpty()) PinNote(s.pin)
           }
           if (s.downloads + s.uploads > 0) Text("${s.downloads} downloaded · ${s.uploads} uploaded" + (if (s.last.isNotBlank()) " · last: ${s.last}" else ""),
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -125,6 +126,65 @@ internal fun LaptopSheet(onClose: () -> Unit) {
         }
         noWifi -> Text("Connect to Wi-Fi first (the laptop on the same Wi-Fi), or turn on your hotspot and join it from the laptop.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
         else -> Text("Starting…", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+    }
+  }
+}
+
+
+/** Tidy Downloads: loose files into PDFs, Photos, Videos… folders; undo; every week. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TidyDownloadsSheet(onClose: () -> Unit) {
+  val context = LocalContext.current
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  var plan by remember { mutableStateOf<List<com.storiq.app.data.TidyDownloads.Move>?>(null) }
+  var note by remember { mutableStateOf<String?>(null) }
+  var canUndo by remember { mutableStateOf(com.storiq.app.data.TidyDownloads.canUndo(context)) }
+  var weekly by remember { mutableStateOf(com.storiq.app.data.TidyDownloads.isWeekly(context)) }
+  var busy by remember { mutableStateOf(false) }
+  suspend fun reload() { plan = withContext(Dispatchers.IO) { com.storiq.app.data.TidyDownloads.plan() } }
+  LaunchedEffect(Unit) { reload() }
+  ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 18.dp)) {
+      Text("Tidy Downloads", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+      Text("Loose files in Download go into folders by type. Folders already there and files still downloading stay as they are. You can undo the last tidy.",
+        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+      val p = plan
+      when {
+        p == null -> Text("Looking…", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        p.isEmpty() -> Text("Download is already tidy.", fontSize = 13.sp)
+        else -> p.groupBy { it.to.parentFile?.name.orEmpty() }.forEach { (folder, moves) ->
+          Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(folder, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1)
+            Text("${moves.size} · ${com.storiq.app.data.Formatters.size(moves.sumOf { it.from.length() })}", fontSize = 11.sp,
+              color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+          }
+        }
+      }
+      note?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp)) }
+      Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+          Text("Tidy every week", fontSize = 13.sp)
+          Text("While the phone charges, with the weekly check.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        com.storiq.app.ui.components.AppSwitch(checked = weekly, onCheckedChange = { weekly = it; com.storiq.app.data.TidyDownloads.setWeekly(context, it) })
+      }
+      Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (canUndo) OutlinedButton(enabled = !busy, shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f), onClick = {
+          busy = true
+          scope.launch {
+            val n = withContext(Dispatchers.IO) { com.storiq.app.data.TidyDownloads.undo(context) }
+            note = "Put $n ${if (n == 1) "file" else "files"} back."; canUndo = false; busy = false; reload()
+          }
+        }) { Text("Undo last tidy", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+        Button(enabled = !busy && !p.isNullOrEmpty(), shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f), onClick = {
+          busy = true
+          scope.launch {
+            val n = withContext(Dispatchers.IO) { com.storiq.app.data.TidyDownloads.apply(context, p.orEmpty()) }
+            note = "Moved $n ${if (n == 1) "file" else "files"} into folders."; canUndo = n > 0 || canUndo; busy = false; reload()
+          }
+        }) { Text("Tidy now", fontSize = 13.sp, maxLines = 1, softWrap = false) }
       }
     }
   }

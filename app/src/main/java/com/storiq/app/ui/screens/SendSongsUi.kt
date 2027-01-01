@@ -51,7 +51,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
+import com.storiq.app.ui.i18n.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -278,7 +278,7 @@ private fun PhoneMovePanel(m: com.storiq.app.data.audio.PhoneMove.Progress) {
  */
 @Composable
 internal fun WifiLinkPanel(s: SongShare.State, allAudio: List<FileItem> = emptyList()) {
-  val qr = remember(s.url) { PartyQueue.qr(s.url) }
+  val qr = remember(s.qrUrl) { PartyQueue.qr(s.qrUrl) }
   val what = if (s.onlySongs) "songs" else "files"
   Text(
     if (s.receiving) "Moving from an old phone with StorIQ? On it open Send songs to a phone → New phone and scan this. Any other phone: scan this with the camera, tap Choose files and pick what to send. Songs go to Music, photos to Pictures, videos to Movies, the rest to Download, each in StorIQ Received."
@@ -298,6 +298,7 @@ internal fun WifiLinkPanel(s: SongShare.State, allAudio: List<FileItem> = emptyL
     androidx.compose.foundation.text.selection.SelectionContainer {
       Text(s.url, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 2.dp))
     }
+    if (s.pin.isNotEmpty()) PinNote(s.pin)
     Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       SmallChip("Copy link", Icons.Default.ContentCopy) {
         clipboard.setText(androidx.compose.ui.text.AnnotatedString(s.url))
@@ -353,14 +354,17 @@ internal fun SendFilesSheet(files: List<FileItem>, onClose: () -> Unit) {
   val photos = list.count { it.isImage }
   val prefs = remember { context.getSharedPreferences("storiq_send", android.content.Context.MODE_PRIVATE) }
   var noPlace by remember { mutableStateOf(prefs.getBoolean("no_place", true)) }
+  // HEIC photos as JPG, so any phone or computer opens them (on unless turned off).
+  val heics = list.count { com.storiq.app.data.PhotoPrivacy.isHeic(it) }
+  var asJpg by remember { mutableStateOf(prefs.getBoolean("heic_as_jpg", true)) }
   var preparing by remember { mutableStateOf<String?>(null) }
   fun ready(then: (List<FileItem>) -> Unit) {
-    if (photos == 0 || !noPlace) { then(list); return }
-    preparing = "Removing the location from $photos photos…"
+    if (!com.storiq.app.data.PhotoPrivacy.needsCopies(list, noPlace, asJpg)) { then(list); return }
+    preparing = "Getting $photos photos ready…"
     scope.launch {
       val out = withContext(Dispatchers.IO) {
         com.storiq.app.data.PhotoPrivacy.clear(context)
-        com.storiq.app.data.PhotoPrivacy.withoutLocation(context, list) { d, n -> preparing = "Removing the location: $d of $n" }
+        com.storiq.app.data.PhotoPrivacy.forSending(context, list, noPlace, asJpg) { d, n -> preparing = "Getting photos ready: $d of $n" }
       }
       preparing = null
       then(out)
@@ -389,6 +393,13 @@ internal fun SendFilesSheet(files: List<FileItem>, onClose: () -> Unit) {
           Text("Sends copies without where they were taken. Your photos stay as they are.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         com.storiq.app.ui.components.AppSwitch(checked = noPlace, onCheckedChange = { on -> noPlace = on; prefs.edit().putBoolean("no_place", on).apply() })
+      }
+      if (heics > 0) Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+          Text("Send HEIC photos as JPG", fontSize = 13.sp)
+          Text("$heics ${if (heics == 1) "photo is" else "photos are"} HEIC, which some phones and computers can't open.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        com.storiq.app.ui.components.AppSwitch(checked = asJpg, onCheckedChange = { on -> asJpg = on; prefs.edit().putBoolean("heic_as_jpg", on).apply() })
       }
       preparing?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp)) }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -642,4 +653,13 @@ private fun RestoreReceived(arrived: Boolean, allAudio: List<FileItem>) {
     }
   ) { Text("Restore playlists, favourites and settings", fontSize = 12.sp) }
   Text("Wait until all the songs have arrived first, so they're matched.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+
+/** "PIN 4821": what someone who got the link (not the QR code) types. */
+@Composable
+internal fun PinNote(pin: String) {
+  Text("PIN $pin", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp), maxLines = 1)
+  Text("Scanning the code needs no PIN. Anyone opening the link asks for it.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
 }

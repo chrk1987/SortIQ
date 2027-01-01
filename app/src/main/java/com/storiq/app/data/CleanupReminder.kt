@@ -100,7 +100,7 @@ object CleanupReminder {
 
   private fun schedule(context: Context) {
     val wm = WorkManager.getInstance(context)
-    if (!_enabled.value && !_autoClean.value && CleanLearning.rules(context).isEmpty()) {
+    if (!_enabled.value && !_autoClean.value && CleanLearning.rules(context).isEmpty() && !TidyDownloads.isWeekly(context)) {
       wm.cancelUniqueWork(WORK)
       return
     }
@@ -260,10 +260,15 @@ object CleanupReminder {
       val remind = p.getBoolean("enabled", true)
       val auto = p.getBoolean("auto_clean", false)
       val learned = CleanLearning.rules(applicationContext)
-      if (!remind && !auto && learned.isEmpty()) return Result.success()
+      val tidy = TidyDownloads.isWeekly(applicationContext)
+      if (!remind && !auto && learned.isEmpty() && !tidy) return Result.success()
       return runCatching {
         val app = applicationContext as StorIQApp
         RecycleBin.purgeOld()
+        // Tidy Downloads each week, if asked (needs All files access).
+        if (tidy && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || android.os.Environment.isExternalStorageManager())) {
+          runCatching { TidyDownloads.apply(applicationContext, TidyDownloads.plan()) }
+        }
         val generation = ScanSnapshot.generation(applicationContext)
         val result = app.scanner.scan { }
         // Opening the app next shows these lists at once.

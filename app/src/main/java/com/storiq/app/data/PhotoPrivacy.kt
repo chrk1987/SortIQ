@@ -29,17 +29,57 @@ object PhotoPrivacy {
    * [items] with every photo replaced by a copy without its location (others as they are).
    * Blocking. [progress] gets (done, total). A photo that can't be copied is left out, never sent with its location.
    */
-  fun withoutLocation(context: Context, items: List<FileItem>, progress: (Int, Int) -> Unit = { _, _ -> }): List<FileItem> {
+  fun withoutLocation(context: Context, items: List<FileItem>, progress: (Int, Int) -> Unit = { _, _ -> }): List<FileItem> =
+    forSending(context, items, removeLocation = true, heicAsJpg = false, progress = progress)
+
+  /** HEIC/HEIF photos: many phones (and Windows PCs) can't open them. */
+  internal fun isHeic(f: FileItem): Boolean =
+    f.mimeType.lowercase() in setOf("image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence") ||
+      f.title.substringAfterLast('.', "").lowercase() in setOf("heic", "heif")
+
+  /** True when sending [items] needs copies made first. */
+  internal fun needsCopies(items: List<FileItem>, removeLocation: Boolean, heicAsJpg: Boolean): Boolean =
+    items.any { it.isImage && (removeLocation || (heicAsJpg && isHeic(it))) }
+
+  /**
+   * [items] ready to send: photos without their location ([removeLocation]) and HEIC photos as JPG
+   * ([heicAsJpg]); everything else as it is. Blocking. A photo that can't be copied is left out
+   * rather than sent with its location.
+   */
+  fun forSending(context: Context, items: List<FileItem>, removeLocation: Boolean, heicAsJpg: Boolean, progress: (Int, Int) -> Unit = { _, _ -> }): List<FileItem> {
     val d = dir(context).apply { mkdirs() }
     val used = HashSet<String>()
     return items.mapIndexedNotNull { i, f ->
       progress(i, items.size)
       if (!f.isImage || f.uri == null) return@mapIndexedNotNull f
-      runCatching { strip(context, f, d, used) }.getOrNull()
+      val heic = heicAsJpg && isHeic(f)
+      when {
+        removeLocation -> runCatching { strip(context, f, d, used, forceJpg = heic) }.getOrNull()
+        heic -> runCatching { toJpg(context, f, d, used) }.getOrNull() ?: f
+        else -> f
+      }
     }.also { progress(items.size, items.size) }
   }
 
-  private fun strip(context: Context, f: FileItem, d: File, used: MutableSet<String>): FileItem? {
+  private fun uniqueName(f: FileItem, used: MutableSet<String>): String {
+    var name = f.title.ifBlank { "photo.jpg" }.substringBeforeLast('.') + ".jpg"
+    var n = 1; val base = name
+    while (!used.add(name.lowercase())) { name = base.substringBeforeLast('.') + " ($n).jpg"; n++ }
+    return name
+  }
+
+  /** A JPG copy of a HEIC photo (full size, turned the right way, location removed too). */
+  private fun toJpg(context: Context, f: FileItem, d: File, used: MutableSet<String>): FileItem? {
+    val name = uniqueName(f, used)
+    val out = File(d, name)
+    val bmp = ImageAnalyzer.loadThumbnail(context.contentResolver, f.uri!!, 4096) ?: return null
+    try { out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) } } finally { bmp.recycle() }
+    val uri = FileProvider.getUriForFile(context, context.packageName + ".files", out)
+    return f.copy(id = uri.toString(), title = name, uri = uri, fileSizeBytes = out.length(), mimeType = "image/jpeg")
+  }
+
+  private fun strip(context: Context, f: FileItem, d: File, used: MutableSet<String>, forceJpg: Boolean = false): FileItem? {
+    if (forceJpg) return toJpg(context, f, d, used)
     val jpeg = f.mimeType == "image/jpeg" || f.title.endsWith(".jpg", true) || f.title.endsWith(".jpeg", true)
     var name = f.title.ifBlank { "photo.jpg" }
     if (!jpeg) name = name.substringBeforeLast('.') + ".jpg"

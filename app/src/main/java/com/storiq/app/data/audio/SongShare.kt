@@ -50,7 +50,12 @@ object SongShare {
     val onlySongs: Boolean = true,
     val skipped: Int = 0,
     val backupWaiting: Boolean = false,
-  )
+    /** The PIN a typed or sent link asks for ("" when PINs are off). */
+    val pin: String = "",
+  ) {
+    /** What the QR code shows: the link with the PIN, so scanning in person needs no typing. */
+    val qrUrl: String get() = com.storiq.app.data.LinkPin.qrUrl(url, pin)
+  }
 
   private val _state = MutableStateFlow<State?>(null)
   val state: StateFlow<State?> = _state.asStateFlow()
@@ -58,6 +63,7 @@ object SongShare {
   private var socket: ServerSocket? = null
   private var pool = Executors.newFixedThreadPool(4)
   @Volatile private var key = ""
+  @Volatile private var pin = ""
   @Volatile private var files: List<FileItem> = emptyList()
   @Volatile private var receiving = false
   private var appContext: Context? = null
@@ -80,6 +86,7 @@ object SongShare {
     files = list
     receiving = receive
     key = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
+    pin = com.storiq.app.data.LinkPin.newPin(app)
     if (pool.isShutdown) pool = Executors.newFixedThreadPool(4)
     val s = ServerSocket(0)
     socket = s
@@ -89,7 +96,7 @@ object SongShare {
         pool.execute { runCatching { client.use { handle(it) } }.onFailure { Log.d(TAG, "Request ended: ${it.message}") } }
       }
     }, "StorIQ-send").apply { isDaemon = true; start() }
-    return State("http://$ip:${s.localPort}/?k=$key", 0, 0, 0, 0)
+    return State("http://$ip:${s.localPort}/?k=$key", 0, 0, 0, 0, pin = pin)
   }
 
   fun stop() {
@@ -156,6 +163,7 @@ object SongShare {
     client.soTimeout = 30_000
     val req = readRequest(client.getInputStream()) ?: return
     if (key.isEmpty() || req.query["k"] != key) return text(client, "403 Forbidden", "text/plain", "This link has ended. Ask for a new QR code.")
+    com.storiq.app.data.LinkPin.gate(req.path, req.query, req.headers, key, pin)?.let { (status, type, body) -> return text(client, status, type, body) }
     if (receiving) {
       when {
         req.method == "GET" && req.path == "/" -> text(client, "200 OK", "text/html; charset=utf-8", RECEIVE_PAGE)

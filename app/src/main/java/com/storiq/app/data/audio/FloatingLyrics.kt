@@ -48,6 +48,11 @@ object FloatingLyrics {
     }
   }
 
+  /** False in copies made to install from a file, which leave the service out (Play Protect blocks it there). */
+  fun isAvailable(context: Context): Boolean = runCatching {
+    context.packageManager.getServiceInfo(android.content.ComponentName(context, FloatingLyricsService::class.java), 0); true
+  }.getOrDefault(false)
+
   fun hasNotificationAccess(context: Context) =
     NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
 

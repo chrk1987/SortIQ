@@ -61,7 +61,11 @@ class MainActivity : FragmentActivity() {
     const val EXTRA_OPEN_CLEANUP = "storiq.open_cleanup"
     /** From the weekly reminder: swipe through this week's new junk. */
     const val EXTRA_OPEN_SWIPE_WEEK = "storiq.open_swipe_week"
+    /** From the big new file alert: open All files. */
+    const val EXTRA_OPEN_ALL_FILES = "storiq.open_all_files"
   }
+
+  private var openAllFiles by mutableStateOf(false)
 
   private var openCleanup by mutableStateOf(false)
   private var openSwipeWeek by mutableStateOf(false)
@@ -80,6 +84,7 @@ class MainActivity : FragmentActivity() {
     if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) showPlayer = true
     if (intent.getBooleanExtra(EXTRA_OPEN_CLEANUP, false)) openCleanup = true
     if (intent.getBooleanExtra(EXTRA_OPEN_SWIPE_WEEK, false)) openSwipeWeek = true
+    if (intent.getBooleanExtra(EXTRA_OPEN_ALL_FILES, false)) openAllFiles = true
   }
 
   // App-lock state lives on the Activity so it survives recomposition and tracks background time.
@@ -129,8 +134,10 @@ class MainActivity : FragmentActivity() {
     if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) showPlayer = true
     if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_OPEN_CLEANUP, false) == true) openCleanup = true
     if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_OPEN_SWIPE_WEEK, false) == true) openSwipeWeek = true
+    if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_OPEN_ALL_FILES, false) == true) openAllFiles = true
     enableEdgeToEdge()
     com.storiq.app.data.CleanupReminder.init(this)
+    runCatching { com.storiq.app.data.BigFileWatch.init(this) }
     com.storiq.app.data.audio.MusicLibrary.init(this)
     appLockEnabled = runBlocking { (application as StorIQApp).settings.settings.first().appLock }
     if (savedInstanceState == null && appLockEnabled) locked = true
@@ -160,6 +167,7 @@ class MainActivity : FragmentActivity() {
       var showVaultScreen by rememberSaveable { mutableStateOf(false) }
       var showAllFiles by rememberSaveable { mutableStateOf(false) }
       var showEverything by rememberSaveable { mutableStateOf(false) }
+      LaunchedEffect(openAllFiles) { if (openAllFiles) { showAllFiles = true; openAllFiles = false } }
       val wideScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= com.storiq.app.ui.components.SIDE_NAV_MIN_WIDTH_DP
       // The vault opens after the screen lock when one is set.
       val openVault: () -> Unit = {
@@ -323,7 +331,11 @@ class MainActivity : FragmentActivity() {
         AppThemeMode.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
       }
 
-      StorIQTheme(darkTheme = darkTheme, colorTheme = settings.colorTheme) { CompositionLocalProvider(com.storiq.app.ui.screens.LocalCleanUi provides !classicUi) {
+      StorIQTheme(darkTheme = darkTheme, colorTheme = settings.colorTheme) { CompositionLocalProvider(
+        com.storiq.app.ui.screens.LocalCleanUi provides !classicUi,
+        // Screens in the chosen language (Telugu, Hindi; English otherwise).
+        com.storiq.app.ui.i18n.LocalTr provides com.storiq.app.ui.i18n.Tr.table(settings.language.code)
+      ) {
         if (locked) {
           LockScreen(error = lockError, onUnlock = { unlock() })
           return@CompositionLocalProvider
@@ -486,6 +498,8 @@ class MainActivity : FragmentActivity() {
                   onFine = { viewModel.markFine(it) },
                   onOpenVault = openVault,
                   onSwipe = { t, list -> swipe = t to list },
+                  onSaveWords = { viewModel.saveWordsAndDelete(it) },
+                  onCollage = { viewModel.makeCollage(it) },
                   onNavigateToCleanup = { showCleanupModal = true }
                 )
                 "videos" -> VideosScreen(

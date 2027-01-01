@@ -33,9 +33,12 @@ object PhoneMove {
   fun stop() { stopAsked = true }
   fun clear() { if (_state.value?.finished == true) _state.value = null }
 
-  /** The receive link from the new phone's QR code: (address, key), or null if it isn't one. */
+  /**
+   * The receive link from the new phone's QR code: (address, key), or null if it isn't one. When
+   * the new phone asks for a PIN, the QR code carries it and it rides along as "key&pin=1234".
+   */
   internal fun parse(link: String): Pair<String, String>? {
-    val m = Regex("""^(https?://[\w.\-]+:\d+)/\?k=([A-Za-z0-9]+)$""").find(link.trim()) ?: return null
+    val m = Regex("""^(https?://[\w.\-]+:\d+)/\?k=([A-Za-z0-9]+(?:&pin=\d{4})?)$""").find(link.trim()) ?: return null
     return m.groupValues[1] to m.groupValues[2]
   }
 

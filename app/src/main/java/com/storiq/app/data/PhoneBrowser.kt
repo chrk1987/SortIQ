@@ -27,13 +27,17 @@ import java.util.zip.ZipOutputStream
 object PhoneBrowser {
   private const val TAG = "StorIQBrowse"
 
-  data class State(val url: String, val downloads: Int = 0, val uploads: Int = 0, val last: String = "")
+  data class State(val url: String, val downloads: Int = 0, val uploads: Int = 0, val last: String = "", val pin: String = "") {
+    /** What the QR code shows: the link with the PIN. */
+    val qrUrl: String get() = LinkPin.qrUrl(url, pin)
+  }
 
   private val _state = MutableStateFlow<State?>(null)
   val state: StateFlow<State?> = _state.asStateFlow()
   private var socket: ServerSocket? = null
   private var pool = Executors.newFixedThreadPool(6)
   @Volatile private var key = ""
+  @Volatile private var pin = ""
   private var appContext: Context? = null
   @Suppress("DEPRECATION")
   private val root: File by lazy { Environment.getExternalStorageDirectory().canonicalFile }
@@ -44,6 +48,7 @@ object PhoneBrowser {
     appContext = app
     val ip = SongShare.localIp(app) ?: return null
     key = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
+    pin = LinkPin.newPin(app)
     if (pool.isShutdown) pool = Executors.newFixedThreadPool(6)
     val s = ServerSocket(0)
     socket = s
@@ -53,7 +58,7 @@ object PhoneBrowser {
         pool.execute { runCatching { client.use { handle(it) } }.onFailure { Log.d(TAG, "Request ended: ${it.message}") } }
       }
     }, "StorIQ-browse").apply { isDaemon = true; start() }
-    return State("http://$ip:${s.localPort}/?k=$key").also { _state.value = it }
+    return State("http://$ip:${s.localPort}/?k=$key", pin = pin).also { _state.value = it }
   }
 
   fun stop() {
@@ -80,6 +85,7 @@ object PhoneBrowser {
     client.soTimeout = 60_000
     val req = SongShare.readRequest(client.getInputStream()) ?: return
     if (key.isEmpty() || req.query["k"] != key) return SongShare.text(client, "403 Forbidden", "text/plain", "This link has ended. Ask for a new QR code.")
+    LinkPin.gate(req.path, req.query, req.headers, key, pin)?.let { (status, type, body) -> return SongShare.text(client, status, type, body) }
     val f = resolve(root, req.query["p"].orEmpty()) ?: return SongShare.text(client, "404 Not Found", "text/plain", "")
     when {
       req.method == "GET" && req.path == "/" -> SongShare.text(client, "200 OK", "text/html; charset=utf-8", PAGE)

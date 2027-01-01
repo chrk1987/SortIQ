@@ -681,6 +681,42 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  /** Saves the words in these screenshots as a note, then deletes the ones whose words were saved. */
+  fun saveWordsAndDelete(items: List<FileItem>) {
+    val shots = items.filter { it.isImage }
+    if (shots.isEmpty() || _optimizeProgress.value != null) return
+    viewModelScope.launch {
+      val (uri, saved) = withContext(Dispatchers.IO) {
+        PhotoKeepsakes.saveWords(getApplication(), shots) { i, n ->
+          _optimizeProgress.value = OptimizeProgress("Reading the words in screenshots", i, n, if (n > 0) i.toFloat() / n else 0f)
+        }
+      }
+      _optimizeProgress.value = null
+      if (uri == null) {
+        events.send(UiEvent.Message("No words found in these screenshots. Nothing was deleted."))
+        return@launch
+      }
+      val kept = shots.size - saved.size
+      events.send(UiEvent.Message("Saved the words of ${saved.size} screenshots to Documents/StorIQ." +
+        (if (kept > 0) " $kept with no words stay." else "")))
+      executeCleanupItems(saved)
+    }
+  }
+
+  /** Joins these similar photos into one collage in Pictures/StorIQ; the photos stay selected to clean. */
+  fun makeCollage(items: List<FileItem>) {
+    val photos = items.filter { it.isImage }
+    if (photos.size < 2) return
+    viewModelScope.launch {
+      events.send(UiEvent.Message("Making a collage of ${minOf(photos.size, 9)} photos…"))
+      val uri = withContext(Dispatchers.IO) { PhotoKeepsakes.collage(getApplication(), photos) }
+      events.send(UiEvent.Message(
+        if (uri == null) "Couldn't make the collage."
+        else "Saved the collage to Pictures/StorIQ. The photos are still selected: tap Clean to free their space."
+      ))
+    }
+  }
+
   /** Saves a levelled copy of each tilted photo in Pictures/StorIQ; the originals stay. */
   fun straighten(items: List<FileItem>) {
     val photos = items.filter { it.isImage }

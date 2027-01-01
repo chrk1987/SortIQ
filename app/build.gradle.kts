@@ -70,6 +70,9 @@ android {
       (project.findProperty("debugAbi") as String?)?.let { ndk { abiFilters += it } }
     }
   }
+  // -Psideload: a debug APK to install on other phones from a file (see src/sideload/AndroidManifest.xml).
+  // The share build always leaves the same part out (src/share/AndroidManifest.xml).
+  if (project.hasProperty("sideload")) sourceSets.getByName("debug").manifest.srcFile("src/sideload/AndroidManifest.xml")
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11

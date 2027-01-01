@@ -1,5 +1,6 @@
 package com.storiq.app.ui.screens
 
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -7,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import com.storiq.app.ui.i18n.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -249,6 +251,12 @@ fun SettingsScreen(
             WeeklyReminderRow()
 
             AutoCleanRow()
+
+            BigFileAlertRow()
+
+            SendAppRow()
+
+            LinkPinRow()
 
             GoldenPlayerRow()
 
@@ -581,6 +589,80 @@ private fun AutoCleanRow() {
         })
       }
     }
+  }
+}
+
+/** "Send StorIQ to a friend": the app itself over Quick Share or the Wi-Fi link (or the Play link). */
+@Composable
+internal fun SendAppRow() {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  var send by remember { mutableStateOf<List<com.storiq.app.data.FileItem>?>(null) }
+  var busy by remember { mutableStateOf(false) }
+  send?.let { SendFilesSheet(it, onClose = { send = null }) }
+  SettingsItem(
+    icon = Icons.Default.Share,
+    title = "Send StorIQ to a friend",
+    subtitle = if (busy) "Getting the app ready…" else "To a phone nearby, with Quick Share or a Wi-Fi link. They allow installing from their browser or Files app once.",
+    onClick = {
+      if (busy) return@SettingsItem
+      if (!com.storiq.app.data.AppShare.canSendApk(context)) {
+        val text = "StorIQ: clean your phone's storage and play your music with lyrics. " + com.storiq.app.data.AppShare.playLink(context)
+        runCatching {
+          context.startActivity(android.content.Intent.createChooser(
+            android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, text), "Share StorIQ"
+          ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        return@SettingsItem
+      }
+      busy = true
+      scope.launch {
+        val apk = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.storiq.app.data.AppShare.apk(context) }
+        busy = false
+        if (apk != null) send = listOf(apk)
+        else android.widget.Toast.makeText(context, "Couldn't get the app ready to send", android.widget.Toast.LENGTH_SHORT).show()
+      }
+    }
+  )
+}
+
+/** "PIN for Wi-Fi links" switch. */
+@Composable
+internal fun LinkPinRow() {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var on by remember { mutableStateOf(com.storiq.app.data.LinkPin.isOn(context)) }
+  Row(
+    modifier = Modifier.fillMaxWidth().clickable { on = !on; com.storiq.app.data.LinkPin.setOn(context, on) }.padding(horizontal = 14.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Icon(Icons.Default.Pin, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+    Spacer(modifier = Modifier.width(12.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text("PIN for Wi-Fi links", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+      Text("Sending, receiving and Open on a laptop show a 4-digit PIN. Scanning the QR code needs no typing; a copied or typed link asks for the PIN.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    com.storiq.app.ui.components.AppSwitch(checked = on, onCheckedChange = { on = it; com.storiq.app.data.LinkPin.setOn(context, it) })
+  }
+}
+
+/** "Big new file alert" switch: a notification when a file over 500 MB arrives. */
+@Composable
+internal fun BigFileAlertRow() {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var on by remember { mutableStateOf(com.storiq.app.data.BigFileWatch.isOn(context)) }
+  Row(
+    modifier = Modifier.fillMaxWidth().clickable { on = !on; com.storiq.app.data.BigFileWatch.setOn(context, on) }.padding(horizontal = 14.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Icon(Icons.Default.NotificationImportant, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+    Spacer(modifier = Modifier.width(12.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text("Big new file alert", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+      Text("A notification when a file over 500 MB lands on the phone, like a movie download or a long video.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    com.storiq.app.ui.components.AppSwitch(checked = on, onCheckedChange = { on = it; com.storiq.app.data.BigFileWatch.setOn(context, it) })
   }
 }
 

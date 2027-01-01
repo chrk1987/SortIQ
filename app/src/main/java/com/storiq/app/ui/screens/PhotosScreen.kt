@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import com.storiq.app.ui.i18n.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +58,10 @@ fun PhotosScreen(
   onOpenVault: (() -> Unit)? = null,
   /** Review these files one at a time, swiping to delete or keep. */
   onSwipe: ((String, List<FileItem>) -> Unit)? = null,
+  /** Screenshots: save their words as a note, then delete them. */
+  onSaveWords: ((List<FileItem>) -> Unit)? = null,
+  /** Similar shots: join them into one collage. */
+  onCollage: ((List<FileItem>) -> Unit)? = null,
   onNavigateToCleanup: () -> Unit
 ) {
   val categories = listOf(
@@ -441,8 +446,12 @@ fun PhotosScreen(
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             fontSize = 12.sp,
-            modifier = Modifier.weight(1f)
+            maxLines = 2,
+            modifier = Modifier.widthIn(max = 110.dp)
           )
+          Spacer(Modifier.weight(1f))
+          // Actions scroll sideways on narrow phones instead of squeezing the count.
+          Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
           val picked = files.filter { it.isSelected }
           val docs = picked.filter { it.isImage && it.category == FileCategory.DOCUMENT_PHOTO }
           if (onMakePdf != null && activeCategory == FileCategory.DOCUMENT_PHOTO && docs.isNotEmpty()) {
@@ -455,6 +464,18 @@ fun PhotosScreen(
               TextButton(onClick = { onMakePdfByMonth(docs) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                 Text("By month", fontSize = 11.sp, maxLines = 1, softWrap = false)
               }
+            }
+          }
+          val shots = picked.filter { it.isImage && (it.category == FileCategory.SCREENSHOT || it.category == FileCategory.ONE_TIME_SHOT) }
+          if (onSaveWords != null && shots.isNotEmpty() && (activeCategory == FileCategory.SCREENSHOT || activeCategory == FileCategory.ONE_TIME_SHOT)) {
+            TextButton(onClick = { onSaveWords(shots) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+              Text("Keep words", fontSize = 11.sp, maxLines = 1, softWrap = false)
+            }
+          }
+          val alike = picked.filter { it.isImage && (it.category == FileCategory.SIMILAR || it.category == FileCategory.DUPLICATE) }
+          if (onCollage != null && alike.size in 2..9 && (activeCategory == FileCategory.SIMILAR || activeCategory == FileCategory.DUPLICATE)) {
+            TextButton(onClick = { onCollage(alike) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+              Text("Collage", fontSize = 11.sp, maxLines = 1, softWrap = false)
             }
           }
           val tilted = picked.filter { it.isImage && it.category == FileCategory.TILTED_PHOTO }
@@ -485,6 +506,7 @@ fun PhotosScreen(
             modifier = Modifier.testTag("photos_clean_btn")
           ) {
             Text("Clean Selected", fontSize = 11.sp, maxLines = 1, softWrap = false)
+          }
           }
         }
       }

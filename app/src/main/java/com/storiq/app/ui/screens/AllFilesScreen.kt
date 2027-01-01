@@ -1,5 +1,7 @@
 package com.storiq.app.ui.screens
 
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.widthIn
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Laptop
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
@@ -60,7 +63,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
+import com.storiq.app.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -152,8 +155,14 @@ fun AllFilesScreen(
   var laptop by remember { mutableStateOf(false) }
   if (galleryFolders) GalleryFoldersDialog(onDismiss = { galleryFolders = false })
   if (laptop) LaptopSheet(onClose = { laptop = false })
+  var tidy by remember { mutableStateOf(false) }
+  if (tidy) TidyDownloadsSheet(onClose = { tidy = false })
   val scanDoc = rememberDocScan()
   textOf?.let { CopyTextDialog(it, onDismiss = { textOf = null }) }
+  var shrinkPdfs by remember { mutableStateOf<List<FileItem>?>(null) }
+  shrinkPdfs?.let { list ->
+    PdfShrinkDialog(list, onDeleteOriginals = { onDelete(it); selected = emptySet() }, onDismiss = { shrinkPdfs = null })
+  }
   var confirm by remember { mutableStateOf(false) }
   val types = AllFiles.Type.entries
   val type = types[tab]
@@ -207,6 +216,8 @@ fun AllFilesScreen(
                 onClick = { moreMenu = false; galleryFolders = true })
               androidx.compose.material3.DropdownMenuItem(text = { Text("Open on a laptop", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Laptop, null) },
                 onClick = { moreMenu = false; laptop = true })
+              androidx.compose.material3.DropdownMenuItem(text = { Text("Tidy Downloads", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.CleaningServices, null) },
+                onClick = { moreMenu = false; tidy = true })
             }
           }
         }
@@ -223,7 +234,16 @@ fun AllFilesScreen(
           Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("${picked.size} selected · ${Formatters.size(picked.sumOf { it.item.fileSizeBytes })}", fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+          Text("${picked.size} selected · ${Formatters.size(picked.sumOf { it.item.fileSizeBytes })}", fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            maxLines = 2, modifier = Modifier.widthIn(max = 120.dp))
+          Spacer(Modifier.weight(1f))
+          // Actions scroll sideways on narrow phones instead of squeezing.
+          Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+          if (picked.all { it.format == "PDF" } && picked.size <= 20) {
+            TextButton(onClick = { shrinkPdfs = picked.map { it.item } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+              Text("Smaller", fontSize = 11.sp, maxLines = 1, softWrap = false)
+            }
+          }
           if (picked.all { it.type == AllFiles.Type.PHOTO || it.type == AllFiles.Type.VIDEO }) {
             TextButton(onClick = { onHide(picked.map { it.item }); selected = emptySet() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
               Text("Hide", fontSize = 11.sp, maxLines = 1, softWrap = false)
@@ -242,6 +262,7 @@ fun AllFilesScreen(
           }
           Button(onClick = { confirm = true }, shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
             Text("Delete", fontSize = 11.sp, maxLines = 1, softWrap = false)
+          }
           }
         }
       }
@@ -404,5 +425,59 @@ fun AllFilesScreen(
     },
     confirmButton = { TextButton(onClick = { confirm = false; onDelete(picked.map { it.item }); selected = emptySet() }) { Text("Delete", maxLines = 1, softWrap = false) } },
     dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel", maxLines = 1, softWrap = false) } }
+  )
+}
+
+
+/** Makes smaller copies of big PDFs one by one, then offers to delete the originals. */
+@Composable
+internal fun PdfShrinkDialog(files: List<FileItem>, onDeleteOriginals: (List<FileItem>) -> Unit, onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  var status by remember { mutableStateOf("Starting…") }
+  var results by remember { mutableStateOf<List<Pair<FileItem, com.storiq.app.data.PdfShrink.Result?>>?>(null) }
+  LaunchedEffect(files) {
+    results = withContext(Dispatchers.IO) {
+      files.mapIndexed { i, f ->
+        f to com.storiq.app.data.PdfShrink.shrink(context, f) { p, n -> status = "${i + 1} of ${files.size}: page ${p + 1} of $n" }
+      }
+    }
+  }
+  val r = results
+  val made = r.orEmpty().filter { it.second?.uri != null }
+  AlertDialog(
+    onDismissRequest = { if (r != null) onDismiss() },
+    title = { Text(if (r == null) "Making smaller copies" else if (made.isEmpty()) "Already small" else "Smaller copies saved", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+    text = {
+      Column {
+        if (r == null) {
+          LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 8.dp))
+          Text(status, fontSize = 13.sp)
+        } else {
+          if (made.isNotEmpty()) Text(
+            "Saved ${Formatters.size(made.sumOf { it.second!!.saved })} in Documents/StorIQ. Pages are pictures in the copy, so its text can't be selected. Check a copy, then delete the originals.",
+            fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp)
+          )
+          r.forEach { (f, res) ->
+            Text(f.title, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+              when {
+                res == null -> "Couldn't read it (locked or damaged)"
+                res.uri == null -> "Already small: a copy wouldn't save much"
+                else -> "${Formatters.size(res.before)} → ${Formatters.size(res.after)}"
+              },
+              fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp)
+            )
+          }
+        }
+      }
+    },
+    confirmButton = {
+      if (r != null && made.isNotEmpty()) TextButton(onClick = { onDeleteOriginals(made.map { it.first }); onDismiss() }) {
+        Text("Delete originals", fontSize = 13.sp, maxLines = 1, softWrap = false)
+      } else if (r != null) TextButton(onClick = onDismiss) { Text("OK", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+    },
+    dismissButton = {
+      if (r != null && made.isNotEmpty()) TextButton(onClick = onDismiss) { Text("Keep both", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+    }
   )
 }

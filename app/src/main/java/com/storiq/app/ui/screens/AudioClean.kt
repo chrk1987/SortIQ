@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import com.storiq.app.ui.i18n.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -202,6 +203,8 @@ private fun TitleBar(
   if (youTube) YouTubeLinkDialog { youTube = false }
   var floating by remember { mutableStateOf(false) }
   if (floating) FloatingLyricsSheet { floating = false }
+  var guess by remember { mutableStateOf(false) }
+  if (guess) GuessSongSheet(allAudio) { guess = false }
   Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
     Text("Audio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
     if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -252,6 +255,10 @@ private fun TitleBar(
         DropdownMenuItem(
           text = { Text("Floating lyrics", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.PictureInPicture, null) },
           onClick = { menu = false; floating = true }
+        )
+        DropdownMenuItem(
+          text = { Text("Guess the song", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Quiz, null) },
+          onClick = { menu = false; guess = true }
         )
         DropdownMenuItem(
           text = { Text("Car mode", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.DirectionsCar, null) },
