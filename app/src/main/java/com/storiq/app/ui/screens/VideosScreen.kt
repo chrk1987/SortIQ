@@ -43,6 +43,8 @@ fun VideosScreen(
   onCompress: (Set<String>) -> Unit = {},
   /** Saves trimmed copies of these videos (blank start/end cut off). */
   onTrim: (List<FileItem>) -> Unit = {},
+  /** Review these videos one at a time, swiping to delete or keep. */
+  onSwipe: ((String, List<FileItem>) -> Unit)? = null,
   onNavigateToCleanup: () -> Unit
 ) {
   val tabs = listOf(
@@ -75,7 +77,11 @@ fun VideosScreen(
   Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
       // Header Bar
-      if (clean) CleanTitleBar("Videos") else Row(
+      if (clean) CleanTitleBar("Videos") {
+        if (onSwipe != null && videoFiles.isNotEmpty()) IconButton(onClick = { onSwipe("Videos · ${tabs[tab].first}", videoFiles) }) {
+          Icon(Icons.Default.Swipe, contentDescription = "Swipe to review")
+        }
+      } else Row(
         modifier = Modifier
           .fillMaxWidth()
           .padding(horizontal = 14.dp, vertical = 8.dp),

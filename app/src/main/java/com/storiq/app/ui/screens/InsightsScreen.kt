@@ -79,6 +79,7 @@ fun InsightsScreen(
       item { UnusedAppsCard(summary) }
       item { SpaceMapCard(allFilesAccess, onRequestAllFilesAccess) }
       item { SdCardCard(files, allFilesAccess, onRequestAllFilesAccess, onMoveToSd) }
+      item { LaptopCopyCard(files, allFilesAccess, onRequestAllFilesAccess) }
       item {
         Card(
           shape = RoundedCornerShape(16.dp),

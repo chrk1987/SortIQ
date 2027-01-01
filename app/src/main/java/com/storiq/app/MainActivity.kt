@@ -59,9 +59,12 @@ class MainActivity : FragmentActivity() {
     const val EXTRA_OPEN_PLAYER = "storiq.open_player"
     /** Set by the weekly reminder: open the cleanup review with the safe files selected. */
     const val EXTRA_OPEN_CLEANUP = "storiq.open_cleanup"
+    /** From the weekly reminder: swipe through this week's new junk. */
+    const val EXTRA_OPEN_SWIPE_WEEK = "storiq.open_swipe_week"
   }
 
   private var openCleanup by mutableStateOf(false)
+  private var openSwipeWeek by mutableStateOf(false)
 
   /** The full music player is showing (survives notification taps via onNewIntent). */
   private var showPlayer by mutableStateOf(false)
@@ -76,6 +79,7 @@ class MainActivity : FragmentActivity() {
     super.onNewIntent(intent)
     if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) showPlayer = true
     if (intent.getBooleanExtra(EXTRA_OPEN_CLEANUP, false)) openCleanup = true
+    if (intent.getBooleanExtra(EXTRA_OPEN_SWIPE_WEEK, false)) openSwipeWeek = true
   }
 
   // App-lock state lives on the Activity so it survives recomposition and tracks background time.
@@ -124,6 +128,7 @@ class MainActivity : FragmentActivity() {
     if (savedInstanceState?.getBoolean("show_player") == true) showPlayer = true
     if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) showPlayer = true
     if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_OPEN_CLEANUP, false) == true) openCleanup = true
+    if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_OPEN_SWIPE_WEEK, false) == true) openSwipeWeek = true
     enableEdgeToEdge()
     com.storiq.app.data.CleanupReminder.init(this)
     com.storiq.app.data.audio.MusicLibrary.init(this)
@@ -196,6 +201,15 @@ class MainActivity : FragmentActivity() {
           viewModel.applyAiPlan()
           showCleanupModal = true
           openCleanup = false
+        }
+      }
+      // Swipe review (Photos, Videos, Home "this week", the weekly reminder): title + files.
+      var swipe by remember { mutableStateOf<Pair<String, List<com.storiq.app.data.FileItem>>?>(null) }
+      LaunchedEffect(openSwipeWeek, files.isNotEmpty(), isScanning) {
+        if (openSwipeWeek && files.isNotEmpty() && !isScanning) {
+          val week = com.storiq.app.data.CleanupReminder.weekItems(files)
+          if (week.isNotEmpty()) swipe = "This week's new junk" to week
+          openSwipeWeek = false
         }
       }
       // Ask once (Android 13+) for notifications, after the first scan, so the reminder can be shown.
@@ -449,6 +463,7 @@ class MainActivity : FragmentActivity() {
                   onClearCache = { showAppCacheScreen = true },
                   waSorting = waSorting,
                   onOpenSearch = { showEverything = true },
+                  onSwipe = { t, list -> swipe = t to list },
                   onToggleSelection = { fileId -> viewModel.toggleFileSelection(fileId) }
                 )
                 "photos" -> PhotosScreen(
@@ -470,6 +485,7 @@ class MainActivity : FragmentActivity() {
                   onHide = { items -> if (allFilesAccess) viewModel.hideInVault(items) else openAllFilesSettings() },
                   onFine = { viewModel.markFine(it) },
                   onOpenVault = openVault,
+                  onSwipe = { t, list -> swipe = t to list },
                   onNavigateToCleanup = { showCleanupModal = true }
                 )
                 "videos" -> VideosScreen(
@@ -484,6 +500,7 @@ class MainActivity : FragmentActivity() {
                     currentScreen = "optimize"
                   },
                   onTrim = { viewModel.trimVideos(it) },
+                  onSwipe = { t, list -> swipe = t to list },
                   onNavigateToCleanup = { showCleanupModal = true }
                 )
                 "audio" -> AudioScreen(
@@ -579,6 +596,14 @@ class MainActivity : FragmentActivity() {
           ScanProgressModal(progress = scanProgress, onHide = { showScanModal = false })
         }
 
+        swipe?.let { (t, list) ->
+          com.storiq.app.ui.screens.SwipeReviewScreen(
+            title = t,
+            items = list,
+            onDelete = { viewModel.deleteFiles(it) },
+            onDismiss = { swipe = null }
+          )
+        }
         if (showEverything) {
           com.storiq.app.ui.screens.EverythingSearchScreen(
             files = files,

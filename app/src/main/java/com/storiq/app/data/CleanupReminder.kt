@@ -95,9 +95,12 @@ object CleanupReminder {
     return true
   }
 
+  /** Re-checks whether the weekly job is needed (after a learned clean-up is turned on or off). */
+  fun reschedule(context: Context) = schedule(context)
+
   private fun schedule(context: Context) {
     val wm = WorkManager.getInstance(context)
-    if (!_enabled.value && !_autoClean.value) {
+    if (!_enabled.value && !_autoClean.value && CleanLearning.rules(context).isEmpty()) {
       wm.cancelUniqueWork(WORK)
       return
     }
@@ -111,24 +114,26 @@ object CleanupReminder {
    * What arrived this week that you'll likely clear: "This week: 120 forwards, 35 screenshots,
    * 4 duplicates · 2.1 GB". Null when the week brought nothing worth a mention.
    */
+  /** The week's new files you'll likely clear: forwards, screenshots and extra copies, newest first. */
+  internal fun weekItems(files: List<FileItem>, now: Long = System.currentTimeMillis()): List<FileItem> =
+    files.filter { now - it.dateMillis in 0..7L * 24 * 3600_000 }.filter {
+      (it.category == FileCategory.WHATSAPP_MEDIA && it.bucket != null && it.bucket != WhatsAppBucket.SENT_COPY) ||
+        it.category in setOf(FileCategory.PRODUCT_PHOTO, FileCategory.MEME_TEXT, FileCategory.SCREENSHOT, FileCategory.ONE_TIME_SHOT) ||
+        ((it.category == FileCategory.DUPLICATE || it.category == FileCategory.SIMILAR) && !it.isOriginal)
+    }.distinctBy { it.id }.sortedByDescending { it.dateMillis }
+
   internal fun weekSummary(files: List<FileItem>, now: Long = System.currentTimeMillis()): String? {
-    val week = files.filter { now - it.dateMillis in 0..7L * 24 * 3600_000 }
-    val forwards = week.count { it.category == FileCategory.WHATSAPP_MEDIA && it.bucket != null && it.bucket != WhatsAppBucket.SENT_COPY } +
-      week.count { it.category == FileCategory.PRODUCT_PHOTO || it.category == FileCategory.MEME_TEXT }
+    val week = weekItems(files, now)
+    val forwards = week.count { it.category == FileCategory.WHATSAPP_MEDIA || it.category == FileCategory.PRODUCT_PHOTO || it.category == FileCategory.MEME_TEXT }
     val shots = week.count { it.category == FileCategory.SCREENSHOT || it.category == FileCategory.ONE_TIME_SHOT }
-    val dups = week.count { (it.category == FileCategory.DUPLICATE || it.category == FileCategory.SIMILAR) && !it.isOriginal }
+    val dups = week.count { it.category == FileCategory.DUPLICATE || it.category == FileCategory.SIMILAR }
     val parts = listOfNotNull(
       forwards.takeIf { it > 0 }?.let { "$it ${if (it == 1) "forward" else "forwards"}" },
       shots.takeIf { it > 0 }?.let { "$it ${if (it == 1) "screenshot" else "screenshots"}" },
       dups.takeIf { it > 0 }?.let { "$it extra ${if (it == 1) "copy" else "copies"}" }
     )
     if (parts.isEmpty()) return null
-    val bytes = week.filter {
-      (it.category == FileCategory.WHATSAPP_MEDIA && it.bucket != null && it.bucket != WhatsAppBucket.SENT_COPY) ||
-        it.category in setOf(FileCategory.PRODUCT_PHOTO, FileCategory.MEME_TEXT, FileCategory.SCREENSHOT, FileCategory.ONE_TIME_SHOT) ||
-        ((it.category == FileCategory.DUPLICATE || it.category == FileCategory.SIMILAR) && !it.isOriginal)
-    }.sumOf { it.fileSizeBytes }
-    return "This week: " + parts.joinToString(", ") + " · " + Formatters.size(bytes)
+    return "This week: " + parts.joinToString(", ") + " · " + Formatters.size(week.sumOf { it.fileSizeBytes })
   }
 
   internal fun notify(context: Context, bytes: Long, count: Int, week: String? = null) {
@@ -157,6 +162,15 @@ object CleanupReminder {
       ))
       .setAutoCancel(true)
       .setContentIntent(open)
+      .apply {
+        // A minute's clean-up: swipe through what the week brought.
+        if (week != null) addAction(0, "Swipe through this week", PendingIntent.getActivity(
+          context, 5,
+          Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_SWIPE_WEEK, true)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        ))
+      }
       .build()
     runCatching { NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, n) }
       .onFailure { Log.w(TAG, "Notify failed", it) }
@@ -245,7 +259,8 @@ object CleanupReminder {
       val p = prefs(applicationContext)
       val remind = p.getBoolean("enabled", true)
       val auto = p.getBoolean("auto_clean", false)
-      if (!remind && !auto) return Result.success()
+      val learned = CleanLearning.rules(applicationContext)
+      if (!remind && !auto && learned.isEmpty()) return Result.success()
       return runCatching {
         val app = applicationContext as StorIQApp
         RecycleBin.purgeOld()
@@ -283,6 +298,26 @@ object CleanupReminder {
                 )
               )
               Log.i(TAG, "Auto-clean removed ${removed.size} files, $bytes bytes")
+              notifyAutoClean(applicationContext, bytes, removed.size)
+              val gone = removed.map { it.id }.toSet()
+              files = files.filter { it.id !in gone }
+            }
+          }
+        }
+        // Kinds you always clear and asked StorIQ to handle: month-old ones go to the Bin.
+        // Needs All files access: without it Android asks before each photo is removed.
+        if (learned.isNotEmpty() && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || android.os.Environment.isExternalStorageManager())) {
+          val pick = files.filter { CleanLearning.cleanable(it, learned) }
+          if (pick.isNotEmpty()) {
+            val removed = MediaDeleter(applicationContext).deleteDirect(pick, mediaAlreadyHandled = false, toBin = true)
+            if (removed.isNotEmpty()) {
+              val bytes = removed.sumOf { it.fileSizeBytes }
+              app.database.historyDao().insert(
+                com.storiq.app.data.db.CleanupHistoryEntity(
+                  timestampMillis = System.currentTimeMillis(), itemsCount = removed.size, bytesFreed = bytes,
+                  description = "Weekly auto-clean: " + learned.mapNotNull { CleanLearning.LABELS[it] }.joinToString(", ").lowercase() + " (in the Bin for 30 days)"
+                )
+              )
               notifyAutoClean(applicationContext, bytes, removed.size)
               val gone = removed.map { it.id }.toSet()
               files = files.filter { it.id !in gone }

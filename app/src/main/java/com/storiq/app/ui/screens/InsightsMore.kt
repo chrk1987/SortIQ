@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material3.AlertDialog
@@ -235,6 +236,26 @@ private fun Treemap(nodes: List<SpaceMap.Node>, onTap: (SpaceMap.Node) -> Unit) 
       }
     }
   }
+}
+
+/**
+ * Big videos more than a year old: copy them to a laptop over Wi-Fi (Back up photos on the
+ * laptop page copies photos and videos), then free them from the phone.
+ */
+@Composable
+fun LaptopCopyCard(files: List<FileItem>, allFilesAccess: Boolean, onRequestAllFilesAccess: () -> Unit) {
+  val yearAgo = remember { System.currentTimeMillis() - 365L * 24 * 3600_000 }
+  val old = remember(files) {
+    files.filter { it.isVideo && it.fileSizeBytes >= 50L * 1024 * 1024 && it.dateMillis in 1 until yearAgo && it.storage != "SD card" }.distinctBy { it.id }
+  }
+  if (old.isEmpty()) return
+  var open by remember { mutableStateOf(false) }
+  InsightCard(Icons.Default.Laptop, "Keep old videos on a laptop") {
+    Note("${old.size} videos over a year old · ${Formatters.size(old.sumOf { it.fileSizeBytes })}. Copy them to a laptop on the same Wi-Fi (Back up photos on the laptop page), then delete them from Large videos.")
+    if (!allFilesAccess) TextButton(onClick = onRequestAllFilesAccess) { Text("Allow access", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+    else TextButton(onClick = { open = true }) { Text("Open on a laptop", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+  }
+  if (open) LaptopSheet(onClose = { open = false })
 }
 
 /** Big videos and year-old photos that could live on the SD card instead. */

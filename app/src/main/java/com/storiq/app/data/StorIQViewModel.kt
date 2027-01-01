@@ -563,6 +563,7 @@ class StorIQViewModel(app: Application) : AndroidViewModel(app) {
 
   private suspend fun finalizeCleanup(requested: List<FileItem>, removed: List<FileItem>, trash: Boolean) {
     runCatching { PhotoTuning.deleted(getApplication(), removed) }
+    runCatching { CleanLearning.record(getApplication(), removed) }
     if (removed.isEmpty()) {
       events.send(UiEvent.Message("No files could be deleted."))
       return
@@ -895,4 +896,7 @@ fun FileCategory.label(): String = when (this) {
   FileCategory.GRAINY_PHOTO -> "grainy photos"
   FileCategory.OLD_CHAT_BACKUP -> "old chat backups"
   FileCategory.APP_LEFTOVER -> "leftover app folders"
+  FileCategory.BROKEN_FILE -> "broken files"
+  FileCategory.RAW_PAIR -> "RAW copies"
+  FileCategory.STORIQ_OUTPUT -> "files StorIQ made"
 }

@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.storiq.app.data.AppColorTheme
 import com.storiq.app.data.AppLanguage
 import com.storiq.app.data.AppThemeMode
@@ -564,6 +565,22 @@ private fun AutoCleanRow() {
       )
     }
     com.storiq.app.ui.components.AppSwitch(checked = on, onCheckedChange = { com.storiq.app.data.CleanupReminder.setAutoClean(context, it) })
+  }
+  // Kinds you chose to have cleared each week (from "You always clear these" on Home).
+  var rules by remember { mutableStateOf(com.storiq.app.data.CleanLearning.rules(context)) }
+  if (rules.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(start = 48.dp, end = 14.dp, bottom = 6.dp)) {
+    Text("You also asked StorIQ to clear these each week (older than a month, to the Bin):", fontSize = 11.sp,
+      color = MaterialTheme.colorScheme.onSurfaceVariant)
+    rules.forEach { k ->
+      Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(com.storiq.app.data.CleanLearning.LABELS[k] ?: k, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 2)
+        com.storiq.app.ui.components.AppSwitch(checked = true, onCheckedChange = {
+          com.storiq.app.data.CleanLearning.setRule(context, k, false)
+          com.storiq.app.data.CleanupReminder.reschedule(context)
+          rules = com.storiq.app.data.CleanLearning.rules(context)
+        })
+      }
+    }
   }
 }
 

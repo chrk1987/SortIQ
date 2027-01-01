@@ -67,6 +67,8 @@ fun HomeScreen(
   waSorting: Pair<Int, Int>? = null,
   /** One search for songs, lyrics, files and words in files. */
   onOpenSearch: () -> Unit = {},
+  /** Review these files one at a time, swiping to delete or keep. */
+  onSwipe: (String, List<FileItem>) -> Unit = { _, _ -> },
   onToggleSelection: (String) -> Unit
 ) {
   val selectedFiles = files.filter { it.isSelected }
@@ -254,6 +256,8 @@ fun HomeScreen(
 
       item { PhoneHealthCard(onClearCache = onClearCache) }
       if (summary.hasScanned) item { SpaceGoalCard(files, onSpaceGoal) }
+      if (summary.hasScanned) item { WeekSwipeCard(files, onSwipe) }
+      if (summary.hasScanned) item { LearnedCleanCard(files) }
       item { OnThisDayCard(reload = summary.lastScanMillis) }
       item { TripsCard(reload = summary.lastScanMillis) }
 
@@ -688,6 +692,39 @@ fun HomeScreen(
               icon = Icons.Default.FolderDelete,
               accentColor = categoryAccent(),
               onClick = { onNavigateToCategory(FileCategory.APP_LEFTOVER) }
+            )
+          }
+
+          if (files.any { it.category == FileCategory.BROKEN_FILE }) {
+            CategoryCard(
+              title = "Broken Files",
+              subtitle = "${catFiles(FileCategory.BROKEN_FILE).size} empty, unfinished or won't-open files",
+              sizeText = catSize(FileCategory.BROKEN_FILE),
+              icon = Icons.Default.BrokenImage,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.BROKEN_FILE) }
+            )
+          }
+
+          if (files.any { it.category == FileCategory.RAW_PAIR }) {
+            CategoryCard(
+              title = "RAW Copies",
+              subtitle = "${catFiles(FileCategory.RAW_PAIR).size} RAW photos with a JPG of the same shot",
+              sizeText = catSize(FileCategory.RAW_PAIR),
+              icon = Icons.Default.Camera,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.RAW_PAIR) }
+            )
+          }
+
+          if (files.any { it.category == FileCategory.STORIQ_OUTPUT }) {
+            CategoryCard(
+              title = "Made by StorIQ",
+              subtitle = "${catFiles(FileCategory.STORIQ_OUTPUT).size} old lyric cards, clips and trip videos",
+              sizeText = catSize(FileCategory.STORIQ_OUTPUT),
+              icon = Icons.Default.AutoAwesome,
+              accentColor = categoryAccent(),
+              onClick = { onNavigateToCategory(FileCategory.STORIQ_OUTPUT) }
             )
           }
 
@@ -1368,6 +1405,57 @@ private fun TripDialog(trip: com.storiq.app.data.Trips.Trip, onDismiss: () -> Un
                 modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(20.dp).background(Color.White, androidx.compose.foundation.shape.CircleShape))
             }
           }
+        }
+      }
+    }
+  }
+}
+
+/** This week's new junk (forwards, screenshots, extra copies): a minute of swiping. */
+@Composable
+private fun WeekSwipeCard(files: List<FileItem>, onSwipe: (String, List<FileItem>) -> Unit) {
+  val week = remember(files) { com.storiq.app.data.CleanupReminder.weekItems(files) }
+  if (week.size < 5) return
+  Card(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+  ) {
+    Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+        Text("This week's new junk", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text("${week.size} forwards, screenshots and copies · ${Formatters.size(week.sumOf { it.fileSizeBytes })}. Swipe through them in a minute.",
+          fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      Spacer(Modifier.width(8.dp))
+      SmallChip("Swipe", Icons.Default.Swipe) { onSwipe("This week's new junk", week) }
+    }
+  }
+}
+
+/** "You always clear these. Clean them automatically?", once per kind, after three clean-ups. */
+@Composable
+private fun LearnedCleanCard(files: List<FileItem>) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var kind by remember(files) { mutableStateOf(com.storiq.app.data.CleanLearning.suggestion(context)) }
+  val k = kind ?: return
+  val label = com.storiq.app.data.CleanLearning.LABELS[k] ?: return
+  Card(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+  ) {
+    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Text("You always clear these", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+      Text("$label. Clear them for you each week? Only ones older than a month, and they wait in the Bin for 30 days. Needs All files access.",
+        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        SmallChip("Yes, each week", Icons.Default.AutoMode) {
+          com.storiq.app.data.CleanLearning.setRule(context, k, true)
+          com.storiq.app.data.CleanupReminder.reschedule(context)
+          kind = com.storiq.app.data.CleanLearning.suggestion(context)
+        }
+        SmallChip("No thanks", Icons.Default.Close) {
+          com.storiq.app.data.CleanLearning.dismiss(context, k)
+          kind = com.storiq.app.data.CleanLearning.suggestion(context)
         }
       }
     }

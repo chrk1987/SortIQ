@@ -197,7 +197,13 @@ enum class FileCategory {
   /** WhatsApp's older daily chat backups (the newest one is kept). */
   OLD_CHAT_BACKUP,
   /** Folders under Android/media or Android/obb left by apps that were uninstalled. */
-  APP_LEFTOVER
+  APP_LEFTOVER,
+  /** Files that can't be used: 0 bytes, saves that never finished, photos and videos that won't open. */
+  BROKEN_FILE,
+  /** RAW photos (.dng…) saved next to a JPG of the same shot: the JPG stays. */
+  RAW_PAIR,
+  /** Lyric cards, song clips, trip videos and year cards StorIQ made more than a month ago. */
+  STORIQ_OUTPUT
 }
 
 /** Quality presets for photo/video compression. */

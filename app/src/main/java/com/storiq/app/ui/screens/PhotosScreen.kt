@@ -55,6 +55,8 @@ fun PhotosScreen(
   /** "Not blurry" and the like: kept, and the check learns. */
   onFine: ((List<FileItem>) -> Unit)? = null,
   onOpenVault: (() -> Unit)? = null,
+  /** Review these files one at a time, swiping to delete or keep. */
+  onSwipe: ((String, List<FileItem>) -> Unit)? = null,
   onNavigateToCleanup: () -> Unit
 ) {
   val categories = listOf(
@@ -88,7 +90,10 @@ fun PhotosScreen(
     "Thumbnail cache" to FileCategory.THUMB_CACHE,
     "Empty folders" to FileCategory.EMPTY_FOLDER,
     "Chat backups" to FileCategory.OLD_CHAT_BACKUP,
-    "Leftover folders" to FileCategory.APP_LEFTOVER
+    "Leftover folders" to FileCategory.APP_LEFTOVER,
+    "Broken files" to FileCategory.BROKEN_FILE,
+    "RAW copies" to FileCategory.RAW_PAIR,
+    "Made by StorIQ" to FileCategory.STORIQ_OUTPUT
   )
   var selectedTab by remember(initialCategory) {
     mutableStateOf(categories.indexOfFirst { it.second == initialCategory }.coerceAtLeast(0))
@@ -139,6 +144,9 @@ fun PhotosScreen(
     Column(modifier = Modifier.fillMaxSize()) {
       // Header Bar
       if (clean) CleanTitleBar("Photos") {
+        if (onSwipe != null && selectable.isNotEmpty()) IconButton(onClick = { onSwipe(categories[selectedTab].first, selectable) }) {
+          Icon(Icons.Default.Swipe, contentDescription = "Swipe to review")
+        }
         if (onOpenVault != null) IconButton(onClick = onOpenVault) {
           Icon(Icons.Default.Lock, contentDescription = "Private vault")
         }
@@ -160,6 +168,11 @@ fun PhotosScreen(
               contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             ) {
               Text("$selectedCount selected", modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), fontSize = 11.sp)
+            }
+          }
+          if (onSwipe != null && selectable.isNotEmpty()) {
+            IconButton(onClick = { onSwipe(categories[selectedTab].first, selectable) }, modifier = Modifier.size(36.dp)) {
+              Icon(Icons.Default.Swipe, contentDescription = "Swipe to review", modifier = Modifier.size(20.dp))
             }
           }
           if (onOpenVault != null) {
@@ -658,6 +671,7 @@ fun FileThumbnail(file: FileItem, modifier: Modifier = Modifier) {
           file.category == FileCategory.DOWNLOADS_CACHE -> Icons.Default.Android
           file.category == FileCategory.EMPTY_FOLDER -> Icons.Default.FolderOff
           file.category == FileCategory.APP_LEFTOVER -> Icons.Default.FolderDelete
+          file.category == FileCategory.BROKEN_FILE -> Icons.Default.BrokenImage
           file.category == FileCategory.OLD_CHAT_BACKUP -> Icons.Default.Backup
           file.category == FileCategory.LARGE_OLD_FILE -> when (file.groupTag) {
             "Archive" -> Icons.Default.FolderZip

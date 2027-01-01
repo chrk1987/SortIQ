@@ -189,6 +189,9 @@ class StorageScanner(
     val chatBackups = if (hasAllFilesAccess()) scanChatBackups() else emptyList()
     val appLeftovers = if (hasAllFilesAccess()) scanAppLeftovers() else emptyList()
     val chatFiles = if (hasAllFilesAccess()) scanChatFiles(hiddenAppMedia.map { it.id }.toSet()) else emptyList()
+    val brokenFiles = if (hasAllFilesAccess()) scanBrokenFiles() else emptyList()
+    val rawPairs = if (hasAllFilesAccess()) findRawPairs() else emptyList()
+    val storiqOutputs = if (hasAllFilesAccess()) findStorIQOutputs() else emptyList()
 
     val cache = cacheDao.all().associateBy { it.uri }.toMutableMap()
     // Topics the user chose to always keep: never suggested.
@@ -759,6 +762,9 @@ class StorageScanner(
     items += chatBackups
     items += appLeftovers
     items += chatFiles
+    items += brokenFiles
+    items += rawPairs
+    items += storiqOutputs
 
     // ---- compression candidates (Optimize tab): sizeable photos/videos that are not already junk
     val junkIds = items.filter { isSafeSuggestion(it) }.map { it.id }.toSet()
@@ -1381,6 +1387,51 @@ class StorageScanner(
   }.onFailure { Log.w(TAG, "Leftover folder scan failed", it) }.getOrDefault(emptyList())
 
   /**
+   * Files that can't be used: 0-byte files, photos and videos that won't open (the media library
+   * found no size or length and the file doesn't start like any picture or video), and saves that
+   * never finished (".pending-" files older than two days).
+   */
+  @Suppress("DEPRECATION")
+  private fun scanBrokenFiles(): List<FileItem> = runCatching {
+    val root = Environment.getExternalStorageDirectory()
+    val now = System.currentTimeMillis()
+    val out = LinkedHashMap<String, FileItem>()
+    fun add(f: File, tag: String) { if (f.isFile) fileItem(f, FileCategory.BROKEN_FILE, tag).let { out[it.id] = it } }
+    val c = MediaStore.MediaColumns.DATA
+    val sizeCol = MediaStore.MediaColumns.SIZE
+    // 0 bytes, anywhere the media library looks.
+    context.contentResolver.query(
+      MediaStore.Files.getContentUri("external"), arrayOf(c),
+      "$sizeCol = 0 AND $c NOT LIKE ? AND $c NOT LIKE ?", arrayOf("%/Android/data/%", "%/Android/obb/%"), null
+    )?.use { cur -> while (cur.moveToNext()) cur.getString(0)?.let { File(it) }?.takeIf { !it.name.startsWith('.') && it.length() == 0L }?.let { add(it, BROKEN_EMPTY) } }
+    // Photos with no size and videos with no length: open the first bytes to be sure.
+    val suspects = ArrayList<File>()
+    context.contentResolver.query(
+      MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(c),
+      "(${MediaStore.Images.Media.WIDTH} IS NULL OR ${MediaStore.Images.Media.WIDTH} = 0) AND $sizeCol > 0", null, null
+    )?.use { cur -> while (cur.moveToNext()) cur.getString(0)?.let { suspects += File(it) } }
+    context.contentResolver.query(
+      MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(c),
+      "(${MediaStore.Video.Media.DURATION} IS NULL OR ${MediaStore.Video.Media.DURATION} = 0) AND $sizeCol > 0", null, null
+    )?.use { cur -> while (cur.moveToNext()) cur.getString(0)?.let { suspects += File(it) } }
+    suspects.filter { it.isFile && wontOpen(it) }.forEach { add(it, BROKEN_WONT_OPEN) }
+    // Saves that never finished.
+    findPendingLeftovers(root, now).forEach { add(it, BROKEN_UNFINISHED) }
+    out.values.sortedByDescending { it.fileSizeBytes }
+  }.onFailure { Log.w(TAG, "Broken files scan failed", it) }.getOrDefault(emptyList())
+
+  @Suppress("DEPRECATION")
+  private fun findRawPairs(): List<FileItem> = runCatching {
+    rawPairs(Environment.getExternalStorageDirectory()).map { fileItem(it, FileCategory.RAW_PAIR, RAW_PAIR_TAG) }.sortedByDescending { it.fileSizeBytes }
+  }.onFailure { Log.w(TAG, "RAW pairs scan failed", it) }.getOrDefault(emptyList())
+
+  @Suppress("DEPRECATION")
+  private fun findStorIQOutputs(): List<FileItem> = runCatching {
+    storiqOutputs(Environment.getExternalStorageDirectory(), System.currentTimeMillis())
+      .map { (f, tag) -> fileItem(f, FileCategory.STORIQ_OUTPUT, tag) }.sortedByDescending { it.fileSizeBytes }
+  }.onFailure { Log.w(TAG, "StorIQ files scan failed", it) }.getOrDefault(emptyList())
+
+  /**
    * Folders with no files anywhere inside them. Only the outermost empty folder is listed
    * (deleting it removes the empty ones inside). Android/, hidden folders and the standard
    * folders (DCIM, Music, Download…) are left alone, and so are folders changed this week.
@@ -1641,6 +1692,83 @@ class StorageScanner(
   }
 
   companion object {
+    const val BROKEN_EMPTY = "Empty file (0 bytes)"
+    const val BROKEN_WONT_OPEN = "Won't open"
+    const val BROKEN_UNFINISHED = "Save that never finished"
+    const val RAW_PAIR_TAG = "RAW copy · the JPG stays"
+    private val RAW_EXT = setOf("dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw")
+    private val JPG_EXT = setOf("jpg", "jpeg", "heic", "heif")
+    private val PICTURE_EXT = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp")
+    private val VIDEO_EXT = setOf("mp4", "m4v", "mov", "3gp", "mkv", "webm", "avi")
+
+    internal fun fileItem(f: File, category: FileCategory, tag: String): FileItem {
+      val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
+      return FileItem(
+        id = "file:${f.absolutePath}", title = f.name, category = category,
+        fileSize = Formatters.size(f.length()), fileSizeBytes = f.length(),
+        date = Formatters.date(f.lastModified()), dateMillis = f.lastModified(),
+        groupTag = tag, filePath = f.absolutePath, uri = Uri.fromFile(f), mimeType = mime,
+        source = FileSource.FILE_SYSTEM, folder = f.parentFile?.name.orEmpty(), storage = "Phone"
+      )
+    }
+
+    /**
+     * True when a photo or video file doesn't start like any picture or video (all zeros, a web
+     * page saved as .jpg, a cut-off copy). Any known picture format counts for any picture name:
+     * phones often save PNG or HEIC under .jpg.
+     */
+    internal fun wontOpen(f: File): Boolean {
+      val ext = f.extension.lowercase()
+      val isPicture = ext in PICTURE_EXT
+      if (!isPicture && ext !in VIDEO_EXT) return false
+      val b = ByteArray(12)
+      val n = runCatching { f.inputStream().use { input -> var r = 0; while (r < 12) { val k = input.read(b, r, 12 - r); if (k < 0) break; r += k }; r } }.getOrElse { return false }
+      if (n < 8) return true
+      fun u(i: Int) = b[i].toInt() and 0xFF
+      fun ascii(i: Int, s: String) = i + s.length <= n && s.indices.all { u(i + it) == s[it].code }
+      val iso = ascii(4, "ftyp") || ascii(4, "moov") || ascii(4, "mdat") || ascii(4, "wide") || ascii(4, "free") || ascii(4, "skip")
+      val picture = (u(0) == 0xFF && u(1) == 0xD8) || (u(0) == 0x89 && ascii(1, "PNG")) || ascii(0, "GIF8") ||
+        (ascii(0, "RIFF") && ascii(8, "WEBP")) || ascii(0, "BM") || iso
+      val video = iso || (u(0) == 0x1A && u(1) == 0x45 && u(2) == 0xDF && u(3) == 0xA3) || ascii(0, "RIFF")
+      return if (isPicture) !picture else !video
+    }
+
+    /** ".pending-…" files older than two days in the usual media folders: saves an app never finished. */
+    internal fun findPendingLeftovers(root: File, now: Long): List<File> =
+      listOf("DCIM", "Pictures", "Movies", "Download", "Music", "Documents", "Recordings").map { File(root, it) }.filter { it.isDirectory }
+        .flatMap { d -> d.walkTopDown().maxDepth(5).filter { it.isFile && it.name.startsWith(".pending-") && now - it.lastModified() > 2 * DAY_MS }.toList() }
+
+    /** The shot a file belongs to: "PXL_20240101_123456789.RAW-02.ORIGINAL" and "…RAW-01.MP.COVER" match. */
+    internal fun shotKey(name: String): String =
+      name.substringBeforeLast('.').lowercase().replace(Regex("\\.raw-\\d+.*$"), "").replace(Regex("_raw$"), "")
+
+    /** RAW photos in DCIM and Pictures that have a JPG (or HEIC) of the same shot in the same folder. */
+    internal fun rawPairs(root: File): List<File> =
+      listOf("DCIM", "Pictures").map { File(root, it) }.filter { it.isDirectory }.flatMap { top ->
+        top.walkTopDown().maxDepth(5).onEnter { it == top || !it.name.startsWith('.') }.filter { it.isDirectory }.flatMap { dir ->
+          val kids = dir.listFiles().orEmpty().filter { it.isFile }
+          val jpgs = kids.filter { it.extension.lowercase() in JPG_EXT }.map { shotKey(it.name) }.toSet()
+          kids.filter { it.extension.lowercase() in RAW_EXT && shotKey(it.name) in jpgs }
+        }.toList()
+      }
+
+    /**
+     * Files StorIQ made more than a month ago, told apart by their names (the same folders also
+     * hold smaller copies of your photos, which are never listed): lyric cards, song clips,
+     * trip videos and year-in-music cards. Your sing videos are kept out.
+     */
+    internal fun storiqOutputs(root: File, now: Long): List<Pair<File, String>> {
+      val kinds = listOf(
+        Regex("^Lyrics - .+ - \\d{9,}\\.png$") to "Lyric cards",
+        Regex("^Clip - .+ - \\d{9,}\\.mp4$") to "Song clips",
+        Regex("^Trip - .+ - \\d{9,}\\.mp4$") to "Trip videos",
+        Regex("^My \\d{4} in music - \\d{9,}\\.png$") to "Year in music cards"
+      )
+      return listOf("Pictures/StorIQ", "Movies/StorIQ").map { File(root, it) }.filter { it.isDirectory }
+        .flatMap { it.listFiles().orEmpty().toList() }
+        .filter { it.isFile && now - it.lastModified() > 30 * DAY_MS }
+        .mapNotNull { f -> kinds.firstOrNull { it.first.matches(f.name) }?.let { f to "Made by StorIQ · ${it.second}" } }
+    }
     /**
      * Documents and files received in Telegram (PDFs, zips, documents…), in its old
      * top-level folder and under Android/media. Photos, videos and installers are covered by the
@@ -1864,6 +1992,8 @@ class StorageScanner(
       FileCategory.SCREENSHOT -> item.groupTag != DETECTED_SCREENSHOT_TAG && System.currentTimeMillis() - item.dateMillis > OLD_MS
       FileCategory.THUMB_CACHE, FileCategory.OLD_CHAT_BACKUP -> true
       FileCategory.APP_LEFTOVER -> false
+      FileCategory.BROKEN_FILE -> item.groupTag == BROKEN_EMPTY || item.groupTag == BROKEN_UNFINISHED
+      FileCategory.RAW_PAIR, FileCategory.STORIQ_OUTPUT -> false
       FileCategory.DOWNLOADS_CACHE -> item.groupTag == INSTALLER_INSTALLED || item.groupTag == INSTALLER_OLDER || item.groupTag == DUPLICATE_DOWNLOAD ||
         item.groupTag == "Installer package" || item.groupTag == "Incomplete download"
       FileCategory.LARGE_VIDEO, FileCategory.WHATSAPP_MEDIA, FileCategory.DARK_PHOTO,
