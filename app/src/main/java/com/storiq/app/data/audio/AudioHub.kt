@@ -604,7 +604,7 @@ object AudioHub {
   /** Looks [song] up online and keeps what it finds. Runs on [lyricsThread] (one network user at a time). */
   private fun fetchAndSave(ctx: Context, song: FileItem): Pair<String?, Lyrics?> {
     LyricsStore.beginFetch()
-    val online = runCatching { LyricsStore.fetchOnline(song.songTitle, song.songArtist, song.songAlbum, song.durationMs) }.getOrNull()
+    val online = runCatching { LyricsStore.fetchOnline(song.songTitle, song.songArtist, song.songAlbum, song.durationMs, YouTubeLyrics.songLanguage(ctx, song)) }.getOrNull()
     // Found only as "the film's song of the same length": said so, in case it's the wrong one.
     val parsed = LyricsReader.parse(online, if (LyricsStore.filmMatched) "online (LRCLIB, the film's song of the same length)" else "online (LRCLIB)")
     if (parsed != null) LyricsStore.saveForSong(ctx, song, online!!)

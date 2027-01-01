@@ -30,6 +30,18 @@ object YouTubeLyrics {
     return IN_LINK.firstNotNullOfOrNull { it.find(t)?.groupValues?.get(1) }
   }
 
+  private val LIST = Regex("""[?&]list=([A-Za-z0-9_-]{10,64})""")
+
+  /** The playlist id in a YouTube link ("…&list=PL…"), or null. */
+  fun listId(text: String?): String? {
+    val t = text?.trim() ?: return null
+    if (!t.contains("youtu", ignoreCase = true)) return null
+    return LIST.find(t)?.groupValues?.get(1)
+  }
+
+  internal fun md5Hex(text: String): String =
+    java.security.MessageDigest.getInstance("MD5").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+
   /** A way to search for a video's lyrics: title, singer and film / album ("" when unknown). */
   data class Query(val title: String, val artist: String, val film: String = "")
 
@@ -150,6 +162,17 @@ object YouTubeLyrics {
     return LABELS[channel.trim().lowercase()]
   }
 
+  /**
+   * The language of a song on the phone: a language named in its title, album, artist or folder
+   * ("Telugu Songs"), or its title's script; else the language you usually pick. Null when unknown.
+   */
+  fun songLanguage(context: Context, song: com.storiq.app.data.FileItem): String? {
+    val folder = song.filePath?.substringBeforeLast('/')?.substringAfterLast('/').orEmpty()
+    namedLanguage("${song.title} ${song.songAlbum} ${song.songArtist} $folder")?.let { return it }
+    scriptOf(song.songTitle)?.takeIf { it != "latin" }?.let { return it }
+    return usualLanguage(context)
+  }
+
   /** The language of a result: its lyrics' script, or for lyrics in English letters the language in its name. */
   fun languageOf(f: LyricsStore.Found): String? {
     val script = scriptOf((f.synced ?: f.plain).orEmpty().take(1500))
@@ -264,6 +287,26 @@ object YouTubeLyrics {
     prefs(context).edit().putString("recent", a.toString()).apply()
   }
 
+  // ---- saving to songs on the phone by themselves
+
+  fun autoSave(context: Context): Boolean = prefs(context).getBoolean("auto_save", true)
+  fun setAutoSave(context: Context, on: Boolean) { prefs(context).edit().putBoolean("auto_save", on).apply() }
+
+  /**
+   * Puts the video's lyrics on the same song in your library when it has none yet: same name and
+   * about as long (±6 s). Never replaces lyrics a song already has. Blocking; returns the songs.
+   */
+  fun saveToLibrary(context: Context, name: String, text: String, videoSec: Int): List<com.storiq.app.data.FileItem> {
+    if (!autoSave(context) || name.isBlank() || LyricsReader.parse(text, "auto")?.synced != true) return emptyList()
+    val songs = runCatching { BrowseTree(context).songs() }.getOrDefault(emptyList())
+    val same = matchingSongs(songs, name, videoSec).filter { s ->
+      LyricsQuery.soundsAlike(s.songTitle, name) && videoSec > 0 && s.durationMs > 0 && abs(s.durationMs / 1000 - videoSec) <= 6
+    }
+    return same.filter { s ->
+      LyricsStore.loadForSong(context, s) == null && s.uri?.let { LyricsReader.sidecar(context, it) } == null
+    }.onEach { LyricsStore.saveForSong(context, it, text) }
+  }
+
   // ---- taking the lyrics into StorIQ (the words only: YouTube audio is never downloaded)
 
   /** The song's own name and film for a YouTube title ("Chikiri Chikiri", "Peddi"). */
@@ -313,7 +356,7 @@ object YouTubeLyrics {
   }
 
   /** The page hosting YouTube's official IFrame player; it reports the time back every 100 ms. */
-  fun playerPage(videoId: String, origin: String, muted: Boolean = false): String = """
+  fun playerPage(videoId: String, origin: String, muted: Boolean = false, listId: String? = null): String = """
 <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}#p{position:absolute;inset:0;width:100%;height:100%}</style></head>
 <body><div id="p"></div>
@@ -321,12 +364,12 @@ object YouTubeLyrics {
 var player=null;
 var tag=document.createElement('script');tag.src='https://www.youtube.com/iframe_api';document.head.appendChild(tag);
 function onYouTubeIframeAPIReady(){
-  player=new YT.Player('p',{width:'100%',height:'100%',videoId:'$videoId',
-    playerVars:{playsinline:1,rel:0,autoplay:1,fs:0,modestbranding:1,mute:${if (muted) 1 else 0},origin:'$origin'},
+  player=new YT.Player('p',{width:'100%',height:'100%',${if (videoId.isNotBlank()) "videoId:'$videoId'," else ""}
+    playerVars:{playsinline:1,rel:0,autoplay:1,fs:0,modestbranding:1,mute:${if (muted) 1 else 0},${if (listId != null) "listType:'playlist',list:'$listId'," else ""}origin:'$origin'},
     events:{
       onReady:function(e){var d={};try{d=player.getVideoData()||{}}catch(x){}
         StorIQ.ready(player.getDuration()||0,d.title||'',d.author||'');e.target.playVideo();
-        setInterval(function(){try{StorIQ.time(Math.round(player.getCurrentTime()*1000),player.getPlayerState(),player.getDuration()||0)}catch(x){}},100);},
+        setInterval(function(){try{var v=(player.getVideoData()||{});StorIQ.time(Math.round(player.getCurrentTime()*1000),player.getPlayerState(),player.getDuration()||0,v.video_id||'',v.title||'',v.author||'')}catch(x){}},100);},
       onError:function(e){StorIQ.error(e.data)}
     }});
 }

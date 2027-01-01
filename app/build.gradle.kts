@@ -81,7 +81,22 @@ android {
   androidResources {
     generateLocaleConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      // Robolectric can't load its native library from a temp folder whose path has a space
+      // (Windows user names like "Work PC"), so tests use one inside the build folder.
+      all { t ->
+        val tmp = layout.buildDirectory.dir("tmp/unit-tests").get().asFile
+        t.doFirst { tmp.mkdirs() }
+        t.systemProperty("java.io.tmpdir", tmp.absolutePath)
+        // Its Android jars must also sit in a folder without a space: on such a PC, put them in
+        // ../robolectric-jars (next to the project) and tests use them from there.
+        val jars = rootProject.file("../robolectric-jars")
+        if (System.getProperty("user.home").contains(' ') && jars.isDirectory) t.systemProperty("robolectric.dependency.dir", jars.absolutePath)
+      }
+    }
+  }
   bundle {
     abi { enableSplit = true }
     density { enableSplit = true }

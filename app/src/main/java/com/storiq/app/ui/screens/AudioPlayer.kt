@@ -2579,7 +2579,23 @@ private fun SearchLyricsDialog(onDismiss: () -> Unit) {
           if (durationMs > 0) Text("Your song: ${Formatters.duration(durationMs)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
-        val list = results
+        // Dubbed film songs: the same song in Telugu, Hindi, Tamil… Results in the song's language come first.
+        val songLang = remember { AudioHub.currentSongItem()?.let { com.storiq.app.data.audio.YouTubeLyrics.songLanguage(context, it) } }
+        var langPick by remember { mutableStateOf<String?>(null) }
+        val all = results
+        val langs = remember(all) { all?.let { com.storiq.app.data.audio.YouTubeLyrics.languagesIn(it) }.orEmpty() }
+        if (langs.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          SmallChip("All", Icons.Default.Language, selected = langPick == null) { langPick = null }
+          langs.forEach { code ->
+            SmallChip(com.storiq.app.data.audio.YouTubeLyrics.languageName(code), Icons.Default.Language, selected = langPick == code) { langPick = code }
+          }
+        }
+        val list = remember(all, langPick, songLang) {
+          all?.let { a ->
+            (if (langPick != null) a.filter { com.storiq.app.data.audio.YouTubeLyrics.languageOf(it) == langPick } else a)
+              .sortedBy { if (songLang != null && com.storiq.app.data.audio.YouTubeLyrics.languageOf(it) == songLang) 0 else 1 }
+          }
+        }
         when {
           busy -> {}
           offline -> Text("You're offline. Connect to the internet and search again.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2657,6 +2673,8 @@ private fun SearchLyricsDialog(onDismiss: () -> Unit) {
                     firstLines.forEach { Text(it, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     Spacer(Modifier.height(4.dp))
                     SmallChip("Use these lyrics", Icons.Default.Check) {
+                      // Remembered as the language you usually want, for songs that don't say theirs.
+                      com.storiq.app.data.audio.YouTubeLyrics.languageOf(f)?.takeIf { it != "en" }?.let { com.storiq.app.data.audio.YouTubeLyrics.setUsualLanguage(context, it) }
                       if (AudioHub.useFoundLyrics(f)) {
                         AudioHub.setLyricsOffset(0)
                         onDismiss()
@@ -2684,7 +2702,19 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
   val context = LocalContext.current
   val haptic = LocalHapticFeedback.current
   val player by AudioHub.controller.collectAsStateWithLifecycle()
-  val lines = remember(lyrics) { lyrics.lines.map { it.text.trim() }.filter { it.isNotBlank() } }
+  // Editable: a typo or wrong word can be fixed right here ("Edit words" on a line).
+  val lines = remember(lyrics) { mutableStateListOf<String>().apply { addAll(lyrics.lines.map { it.text.trim() }.filter { it.isNotBlank() }) } }
+  var wordsOf by remember { mutableStateOf<Int?>(null) }
+  wordsOf?.let { i ->
+    var t by remember(i) { mutableStateOf(lines.getOrElse(i) { "" }) }
+    AlertDialog(
+      onDismissRequest = { wordsOf = null },
+      title = { Text("Line ${i + 1}", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+      text = { OutlinedTextField(value = t, onValueChange = { t = it.replace("\n", " ") }, singleLine = true, modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyMedium) },
+      confirmButton = { TextButton(enabled = t.isNotBlank(), onClick = { if (i < lines.size) lines[i] = t.trim(); wordsOf = null }) { Text("Save", fontSize = 13.sp, maxLines = 1, softWrap = false) } },
+      dismissButton = { TextButton(onClick = { wordsOf = null }) { Text("Cancel", fontSize = 13.sp, maxLines = 1, softWrap = false) } }
+    )
+  }
   // Already timed (but wrongly): start from the current times, with the timing nudge built in, so
   // only the lines that are off need fixing. Plain lyrics start empty.
   val resync = lyrics.synced
@@ -2855,6 +2885,7 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
             min = (stamps.getOrNull(i - 1) ?: -100L) + 100, max = (stamps.getOrNull(i + 1) ?: Long.MAX_VALUE) - 100,
             onMove = { stamps[i] = it },
             onPlay = { player?.seekTo((stamps[i] - 1_500).coerceAtLeast(0)); player?.play() },
+            onEditWords = { wordsOf = i },
             onDone = { editing = null }
           )
         }
@@ -2900,7 +2931,7 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
  * drag, small steps either way and Play from just before.
  */
 @Composable
-private fun LineFineTune(line: Int, levels: FloatArray?, at: Long, position: Long, min: Long, max: Long, onMove: (Long) -> Unit, onPlay: () -> Unit, onDone: () -> Unit) {
+private fun LineFineTune(line: Int, levels: FloatArray?, at: Long, position: Long, min: Long, max: Long, onMove: (Long) -> Unit, onPlay: () -> Unit, onEditWords: (() -> Unit)? = null, onDone: () -> Unit) {
   val windowMs = 6_000L
   // The view stays put while the line is dragged; it re-centres only if the line leaves it.
   var start by remember(line) { mutableLongStateOf((at - windowMs / 2).coerceAtLeast(0)) }
@@ -2951,10 +2982,11 @@ private fun LineFineTune(line: Int, levels: FloatArray?, at: Long, position: Lon
         drawLine(mark, androidx.compose.ui.geometry.Offset(mx, 0f), androidx.compose.ui.geometry.Offset(mx, h), strokeWidth = 6f)
       }
       if (levels == null) Text("Drawing the sound…", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         SmallChip("−0.1 s", Icons.Default.Remove) { onMove((at - 100).coerceIn(min.coerceAtLeast(0), max)) }
         SmallChip("+0.1 s", Icons.Default.Add) { onMove((at + 100).coerceIn(min.coerceAtLeast(0), max)) }
         SmallChip("Play", Icons.Default.PlayArrow) { onPlay() }
+        onEditWords?.let { SmallChip("Edit words", Icons.Default.Edit) { it() } }
         SmallChip("Done", Icons.Default.Check) { onDone() }
       }
     }

@@ -108,7 +108,7 @@ internal fun LaptopSheet(onClose: () -> Unit) {
   ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 18.dp)) {
       Text("Open on a laptop", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-      Text("On a laptop on the same Wi-Fi, type the address below in the browser (or scan the code with a phone). Open folders, download files or whole folders, and upload into any folder. Keep this open while you use it.",
+      Text("On a laptop on the same Wi-Fi, type the address below in the browser (or scan the code with a phone). Open folders, download files or whole folders, and upload into any folder. To back up photos, press Back up photos on the laptop (Chrome or Edge) and pick a folder: only new ones are copied next time. Keep this open while you use it.",
         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
       val s = st
       when {

@@ -88,7 +88,7 @@ object LyricsStore {
    * Looks the song up on LRCLIB; prefers synced lyrics and a length within a few seconds.
    * Blocking network call: run off the main thread. Null when nothing suitable was found.
    */
-  fun fetchOnline(title: String, artist: String, album: String, durationMs: Long): String? {
+  fun fetchOnline(title: String, artist: String, album: String, durationMs: Long, lang: String? = null): String? {
     if (title.isBlank()) return null
     val sec = durationMs / 1000
     val titles = LyricsQuery.titleVariants(title, latin(title))
@@ -105,8 +105,8 @@ object LyricsStore {
     fun exact(t: String, a: String) = if (a.isBlank() || sec <= 0) null else attempt(
       "$API/get?track_name=${enc(t)}&artist_name=${enc(a)}" +
         (if (movie.isNotBlank()) "&album_name=${enc(movie)}" else "") + "&duration=$sec"
-    ) { pick(JSONObject(it)) }
-    fun search(query: String, sameName: String? = null) = attempt("$API/search?$query") { pickFromSearch(it, sec, sameName) }
+    ) { o -> JSONObject(o).let { j -> if (otherLanguage(j, lang)) null else pick(j) } }
+    fun search(query: String, sameName: String? = null) = attempt("$API/search?$query") { pickFromSearch(it, sec, sameName, lang) }
 
     val t0 = titles.first()
     // 1. Exact match: full artist list, then just the main artist ("Arijit Singh, Pritam" → "Arijit Singh").
@@ -128,7 +128,7 @@ object LyricsStore {
     //    almost exactly as long (±3 s) is taken, and only when every song that close is the same one.
     if (movie.isNotBlank() && sec > 0) {
       budget = maxOf(budget, 1)
-      attempt("$API/search?q=${enc(movie)}") { pickByLength(it, sec) }?.let { filmMatched = true; return it }
+      attempt("$API/search?q=${enc(movie)}") { pickByLength(it, sec, lang) }?.let { filmMatched = true; return it }
     }
     return null
   }
@@ -140,10 +140,11 @@ object LyricsStore {
   /** Resets [filmMatched]; call before [fetchOnline]. */
   fun beginFetch() { filmMatched = false }
 
-  private fun pickByLength(body: String, sec: Long): String? {
+  private fun pickByLength(body: String, sec: Long, lang: String? = null): String? {
     val results = runCatching { JSONArray(body) }.getOrNull() ?: return null
     val close = (0 until results.length()).map { results.getJSONObject(it) }
       .filter { !it.optBoolean("instrumental", false) }
+      .filter { !otherLanguage(it, lang) }
       .filter { abs(it.optDouble("duration", 0.0) - sec) <= 3 }
     if (close.isEmpty()) return null
     val first = close.first().optString("trackName")
@@ -213,11 +214,24 @@ object LyricsStore {
   /** Song names in another script (Devanagari, Telugu…) in Latin letters, as most online lyrics are listed. */
   private fun latin(title: String): String? = Transliteration.toLatin(title)?.lowercase()
 
-  /** Best result from a search: same length (±6 s), synced first; [sameName] also requires a sound-alike title. */
-  private fun pickFromSearch(body: String, sec: Long, sameName: String? = null): String? {
+  /**
+   * True when a result is in another language than the song's: film songs are dubbed into Telugu,
+   * Hindi, Tamil… with the same length, and names are often wrong, so the lyrics' script decides.
+   */
+  private fun otherLanguage(o: JSONObject, lang: String?): Boolean {
+    if (lang == null) return false
+    val text = (if (o.isNull("syncedLyrics")) null else o.optString("syncedLyrics")) ?: (if (o.isNull("plainLyrics")) null else o.optString("plainLyrics")) ?: return false
+    val script = YouTubeLyrics.scriptOf(text.take(1500)) ?: return false
+    if (script == "latin") return false
+    return script != lang
+  }
+
+  /** Best result from a search: the song's language, same length (±6 s), synced first; [sameName] also requires a sound-alike title. */
+  private fun pickFromSearch(body: String, sec: Long, sameName: String? = null, lang: String? = null): String? {
     val results = runCatching { JSONArray(body) }.getOrNull() ?: return null
     val candidates = (0 until results.length()).map { results.getJSONObject(it) }
       .filter { !it.optBoolean("instrumental", false) }
+      .filter { !otherLanguage(it, lang) }
       .filter { sameName == null || LyricsQuery.soundsAlike(it.optString("trackName"), sameName) }
       .filter { sec <= 0 || abs(it.optDouble("duration", 0.0) - sec) <= 6 }
       .sortedWith(

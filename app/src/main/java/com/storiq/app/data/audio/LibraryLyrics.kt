@@ -71,7 +71,7 @@ object LibraryLyrics {
         if (now - p.getLong(key, 0L) < RETRY_MS || tried >= BATCH || isStopped) continue
         tried++
         LyricsStore.beginFetch()
-        val text = runCatching { LyricsStore.fetchOnline(song.songTitle, song.songArtist, song.songAlbum, song.durationMs) }.getOrNull()
+        val text = runCatching { LyricsStore.fetchOnline(song.songTitle, song.songArtist, song.songAlbum, song.durationMs, YouTubeLyrics.songLanguage(ctx, song)) }.getOrNull()
         if (text != null && LyricsReader.parse(text, "online (LRCLIB)") != null) { LyricsStore.saveForSong(ctx, song, text); have++ }
         else edit.putLong(key, now)
         Thread.sleep(400) // gentle on the free service

@@ -1,5 +1,13 @@
 package com.storiq.app
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -146,6 +154,8 @@ class MainActivity : FragmentActivity() {
       var showAppCacheScreen by rememberSaveable { mutableStateOf(false) }
       var showVaultScreen by rememberSaveable { mutableStateOf(false) }
       var showAllFiles by rememberSaveable { mutableStateOf(false) }
+      var showEverything by rememberSaveable { mutableStateOf(false) }
+      val wideScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= com.storiq.app.ui.components.SIDE_NAV_MIN_WIDTH_DP
       // The vault opens after the screen lock when one is set.
       val openVault: () -> Unit = {
         if (AppLock.canAuthenticate(this@MainActivity)) AppLock.authenticate(
@@ -384,19 +394,27 @@ class MainActivity : FragmentActivity() {
             bottomBar = {
               Column {
                 MiniPlayer(onOpen = { showPlayer = true })
-                StorIQBottomNav(
+                if (wideScreen) Spacer(Modifier.navigationBarsPadding())
+                else StorIQBottomNav(
                   currentRoute = if (currentScreen == "ai_curator") "settings" else currentScreen,
                   onNavigate = { screen -> currentScreen = screen.route }
                 )
               }
             }
           ) { innerPadding ->
+            Row(Modifier.fillMaxSize().padding(innerPadding)) {
+            if (wideScreen) com.storiq.app.ui.components.StorIQSideNav(
+              currentRoute = if (currentScreen == "ai_curator") "settings" else currentScreen,
+              onNavigate = { screen -> currentScreen = screen.route }
+            )
             Box(
               modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+                .weight(1f)
+                .fillMaxHeight()
             ) {
               if (showPlayer) AudioPlayerScreen(onDismiss = { showPlayer = false })
+              // Wide screens: tab content keeps a readable width, centred.
+              Box(Modifier.fillMaxSize().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 900.dp)) {
               when (currentScreen) {
                 "home" -> HomeScreen(
                   summary = summary,
@@ -430,6 +448,7 @@ class MainActivity : FragmentActivity() {
                   onNavigateToInsights = { currentScreen = "insights" },
                   onClearCache = { showAppCacheScreen = true },
                   waSorting = waSorting,
+                  onOpenSearch = { showEverything = true },
                   onToggleSelection = { fileId -> viewModel.toggleFileSelection(fileId) }
                 )
                 "photos" -> PhotosScreen(
@@ -550,6 +569,8 @@ class MainActivity : FragmentActivity() {
                   }
                 )
               }
+              }
+            }
             }
           }
         }
@@ -558,6 +579,24 @@ class MainActivity : FragmentActivity() {
           ScanProgressModal(progress = scanProgress, onHide = { showScanModal = false })
         }
 
+        if (showEverything) {
+          com.storiq.app.ui.screens.EverythingSearchScreen(
+            files = files,
+            allFilesAccess = allFilesAccess,
+            onPlace = { route ->
+              when (route) {
+                "all_files" -> showAllFiles = true
+                "cleanup" -> showCleanupModal = true
+                else -> currentScreen = route
+              }
+            },
+            onPlaySong = { list, start ->
+              com.storiq.app.data.audio.AudioHub.playQueue(this@MainActivity, list, start)
+              showPlayer = true
+            },
+            onDismiss = { showEverything = false }
+          )
+        }
         if (showPhotoSearch) {
           val rec = smartModels[com.storiq.app.data.smart.SmartRecognition.Feature.RECOGNITION] ?: com.storiq.app.data.smart.SmartRecognition.FeatureState()
           val search = smartModels[com.storiq.app.data.smart.SmartRecognition.Feature.SEARCH] ?: com.storiq.app.data.smart.SmartRecognition.FeatureState()

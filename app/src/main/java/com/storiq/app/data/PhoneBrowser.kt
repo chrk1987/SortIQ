@@ -94,6 +94,12 @@ object PhoneBrowser {
         SongShare.text(client, "200 OK", "application/json; charset=utf-8",
           JSONObject().put("p", relOf(f)).put("dirs", dirs).put("files", files).toString())
       }
+      req.method == "GET" && req.path == "/media" -> {
+        val since = req.query["since"]?.toLongOrNull() ?: 0L
+        val out = JSONArray()
+        mediaFiles(root, since).forEach { out.put(JSONObject().put("p", relOf(it)).put("s", it.length()).put("m", it.lastModified())) }
+        SongShare.text(client, "200 OK", "application/json; charset=utf-8", JSONObject().put("files", out).toString())
+      }
       req.method == "GET" && req.path == "/dl" -> {
         if (!f.isFile) return SongShare.text(client, "404 Not Found", "text/plain", "")
         val item = FileItem(id = f.path, title = f.name, category = FileCategory.ALL_FILES, fileSize = "", fileSizeBytes = f.length(), date = "",
@@ -137,6 +143,16 @@ object PhoneBrowser {
     }
   }
 
+  private val MEDIA_EXT = setOf("jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "dng", "mp4", "mov", "3gp", "mkv", "webm")
+
+  /** Photos and videos in DCIM and Pictures (and Movies), newest first, changed after [since]. */
+  internal fun mediaFiles(base: File, since: Long = 0L): List<File> =
+    listOf("DCIM", "Pictures", "Movies").map { File(base, it) }.filter { it.isDirectory }.flatMap { top ->
+      top.walkTopDown().onEnter { it == top || !it.name.startsWith('.') }
+        .filter { it.isFile && !it.name.startsWith('.') && it.extension.lowercase() in MEDIA_EXT && it.lastModified() > since }
+        .toList()
+    }.sortedByDescending { it.lastModified() }
+
   private fun bump(downloads: Int = 0, uploads: Int = 0, last: String) {
     _state.value?.let { _state.value = it.copy(downloads = it.downloads + downloads, uploads = it.uploads + uploads, last = last) }
   }
@@ -155,7 +171,7 @@ h1{font-size:17px;margin:0 12px 0 0}#crumbs a{color:#8ab4f8;text-decoration:none
 .row a{color:#8ab4f8;font-size:12px;text-decoration:none}#up{display:none}#prog{font-size:12px;color:#aaa}
 #drop{border:2px dashed #333;border-radius:10px;padding:14px;text-align:center;color:#777;margin:10px 0;font-size:13px}#drop.on{border-color:#3a7bd5;color:#ddd}
 </style></head><body><header><h1>Phone files</h1><div id="crumbs"></div><div style="flex:1"></div>
-<a class="btn btn2" id="zip">Download folder (.zip)</a><label class="btn">Upload here<input id="up" type="file" multiple></label></header>
+<a class="btn btn2" id="bk" title="Copies new photos and videos into a folder on this computer">Back up photos</a><a class="btn btn2" id="zip">Download folder (.zip)</a><label class="btn">Upload here<input id="up" type="file" multiple></label></header>
 <main><div id="drop">Drop files here to put them in this folder</div><div id="prog"></div><div id="list"></div></main><script>
 const k=new URLSearchParams(location.search).get('k'),$=i=>document.getElementById(i);let cur='';
 function size(b){if(b<1024)return b+' B';if(b<1048576)return (b/1024).toFixed(0)+' KB';if(b<1073741824)return (b/1048576).toFixed(1)+' MB';return (b/1073741824).toFixed(2)+' GB'}
@@ -177,6 +193,18 @@ async function upAll(fs){for(const f of fs)await upOne(f);open(cur)}
 $('up').onchange=e=>{const fs=[...e.target.files];e.target.value='';upAll(fs)};
 const dr=$('drop');document.addEventListener('dragover',e=>{e.preventDefault();dr.classList.add('on')});document.addEventListener('dragleave',()=>dr.classList.remove('on'));
 document.addEventListener('drop',e=>{e.preventDefault();dr.classList.remove('on');upAll([...e.dataTransfer.files])});
+$('bk').onclick=async()=>{
+if(!window.showDirectoryPicker){$('prog').textContent='Back up needs Chrome or Edge on a computer. Use Download folder (.zip) instead.';return}
+let dir;try{dir=await showDirectoryPicker({id:'storiq-backup',mode:'readwrite'})}catch(e){return}
+$('prog').textContent='Checking photos…';const r=await fetch('/media?k='+k);if(!r.ok){$('prog').textContent='Not available';return}
+const fs=(await r.json()).files;let done=0,skip=0,fail=0,i=0;
+for(const f of fs){i++;try{const parts=f.p.split('/');let d=dir;for(const x of parts.slice(0,-1))d=await d.getDirectoryHandle(x,{create:true});
+const name=parts[parts.length-1];let have=null;try{have=await (await d.getFileHandle(name)).getFile()}catch(e){}
+if(have&&have.size==f.s){skip++;continue}
+$('prog').textContent='Backing up '+i+' of '+fs.length+': '+name;const res=await fetch('/dl?k='+k+'&p='+q(f.p));if(!res.ok)throw 0;
+const w=await (await d.getFileHandle(name,{create:true})).createWritable();await res.body.pipeTo(w);done++}catch(e){fail++}}
+try{const m=await (await dir.getFileHandle('.storiq-backup.json',{create:true})).createWritable();await m.write(JSON.stringify({last:Date.now(),files:fs.length}));await m.close()}catch(e){}
+$('prog').textContent='Back up done: '+done+' copied, '+skip+' already there'+(fail?', '+fail+' not copied (run again)':'')+'.'};
 open('');
 </script></body></html>"""
 }

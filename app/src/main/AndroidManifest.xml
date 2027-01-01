@@ -27,6 +27,8 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Floating lyrics over other music apps (only when turned on in StorIQ). -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Music keeps playing in the background with a media notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -104,6 +106,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Floating lyrics: reads what other music apps are playing (their media sessions). -->
+        <service
+            android:name=".data.audio.FloatingLyricsService"
+            android:exported="true"
+            android:label="@string/floating_lyrics_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <!-- Share a YouTube link to StorIQ: the video in YouTube's own player with its lyrics. -->
         <activity

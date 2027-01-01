@@ -63,6 +63,7 @@
     <string name="widget_clean">Clean</string>
     <string name="widget_week_description">New junk this week (forwards, screenshots, copies) with a one-tap Review</string>
     <string name="widget_review">Review</string>
+    <string name="floating_lyrics_name">StorIQ floating lyrics</string>
     <string name="youtube_lyrics_share">StorIQ lyrics</string>
     <string name="widget_lyrics_name">StorIQ lyrics</string>
     <string name="widget_lyrics_idle">Play a song with synced lyrics</string>

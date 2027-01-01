@@ -117,3 +117,46 @@ private fun NavItem(screen: Screen, selected: Boolean, onClick: () -> Unit, modi
     )
   }
 }
+
+/** Screens this wide (tablets, open foldables, landscape) get the side rail instead of the bottom bar. */
+const val SIDE_NAV_MIN_WIDTH_DP = 600
+
+/**
+ * The same tabs as a rail down the left side, for wide screens: the bottom bar's look (icon above
+ * label, accent bar on the active tab's edge, no ripple), so both feel like one app.
+ */
+@Composable
+fun StorIQSideNav(currentRoute: String, onNavigate: (Screen) -> Unit, modifier: Modifier = Modifier) {
+  Row(modifier.fillMaxHeight().background(MaterialTheme.colorScheme.surface)) {
+    Column(
+      Modifier.width(84.dp).fillMaxHeight().statusBarsPadding().navigationBarsPadding().padding(top = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+      Screen.entries.forEach { screen ->
+        val selected = currentRoute == screen.route
+        val accent = MaterialTheme.colorScheme.primary
+        val tint = if (selected) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+        Row(
+          Modifier.fillMaxWidth().height(64.dp)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Tab) { onNavigate(screen) }
+            .testTag("rail_${screen.route}"),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Box(
+            Modifier.width(3.dp).height(36.dp).background(
+              if (selected) accent else androidx.compose.ui.graphics.Color.Transparent,
+              RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp)
+            )
+          )
+          Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(if (selected) screen.selectedIcon else screen.icon, contentDescription = screen.title, tint = tint, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.height(3.dp))
+            Text(screen.title, fontSize = 11.sp, maxLines = 1, softWrap = false, color = tint,
+              fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+          }
+        }
+      }
+    }
+    androidx.compose.material3.VerticalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+  }
+}

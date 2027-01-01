@@ -21,11 +21,12 @@ import kotlinx.coroutines.runBlocking
  * YouTube's own player with its lyrics underneath.
  */
 class YouTubeLyricsActivity : ComponentActivity() {
-  private var videoId by mutableStateOf<String?>(null)
+  /** (video id or "" for a playlist-only link, playlist id or null); null when it's not a YouTube link. */
+  private var link by mutableStateOf<Pair<String, String?>?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    videoId = idFrom(intent)
+    link = linkFrom(intent)
     enableEdgeToEdge()
     val settings = runBlocking { (application as StorIQApp).settings.settings.first() }
     setContent {
@@ -35,9 +36,9 @@ class YouTubeLyricsActivity : ComponentActivity() {
         AppThemeMode.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
       }
       StorIQTheme(darkTheme = dark, colorTheme = settings.colorTheme) {
-        val id = videoId
-        if (id == null) NotYouTubeNotice(onClose = ::finish) else YouTubeLyricsScreen(
-          id, onClose = ::finish,
+        val l = link
+        if (l == null) NotYouTubeNotice(onClose = ::finish) else YouTubeLyricsScreen(
+          l.first, onClose = ::finish, listId = l.second,
           // Debug builds only: start muted, for silent checks on a test phone.
           muted = BuildConfig.DEBUG && intent?.getBooleanExtra("storiq_test_mute", false) == true
         )
@@ -47,9 +48,13 @@ class YouTubeLyricsActivity : ComponentActivity() {
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
-    idFrom(intent)?.let { videoId = it }
+    linkFrom(intent)?.let { link = it }
   }
 
-  private fun idFrom(i: Intent?): String? =
-    YouTubeLyrics.videoId(i?.getStringExtra(Intent.EXTRA_TEXT)) ?: YouTubeLyrics.videoId(i?.dataString)
+  private fun linkFrom(i: Intent?): Pair<String, String?>? {
+    val text = i?.getStringExtra(Intent.EXTRA_TEXT) ?: i?.dataString
+    val id = YouTubeLyrics.videoId(text)
+    val list = YouTubeLyrics.listId(text)
+    return if (id == null && list == null) null else (id ?: "") to list
+  }
 }

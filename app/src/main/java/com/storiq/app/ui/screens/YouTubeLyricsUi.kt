@@ -56,15 +56,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Messages from the YouTube player page (called on a WebView thread; handed to the main thread). */
 private class PlayerBridge(
   val onReady: (Long, String, String) -> Unit,
-  val onTime: (Long, Int, Long) -> Unit,
+  val onTime: (Long, Int, Long, String, String, String) -> Unit,
   val onError: (Int) -> Unit
 ) {
   private val main = Handler(Looper.getMainLooper())
   @JavascriptInterface fun ready(durationSec: Double, title: String?, author: String?) {
     main.post { onReady((durationSec * 1000).toLong(), title.orEmpty(), author.orEmpty()) }
   }
-  @JavascriptInterface fun time(ms: Double, state: Double, durationSec: Double) {
-    main.post { onTime(ms.toLong(), state.toInt(), (durationSec * 1000).toLong()) }
+  @JavascriptInterface fun time(ms: Double, state: Double, durationSec: Double, id: String?, title: String?, author: String?) {
+    main.post { onTime(ms.toLong(), state.toInt(), (durationSec * 1000).toLong(), id.orEmpty(), title.orEmpty(), author.orEmpty()) }
   }
   @JavascriptInterface fun error(code: Double) { main.post { onError(code.toInt()) } }
 }
@@ -82,9 +82,11 @@ private fun openOutside(context: android.content.Context, url: String) {
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun YouTubeLyricsScreen(videoId: String, onClose: () -> Unit, muted: Boolean = false) {
+fun YouTubeLyricsScreen(startId: String, onClose: () -> Unit, muted: Boolean = false, listId: String? = null) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  // The video playing now: changes as a playlist moves on, and the lyrics follow.
+  var videoId by remember(startId, listId) { mutableStateOf(startId) }
   var position by remember(videoId) { mutableLongStateOf(0L) }
   var durationMs by remember(videoId) { mutableLongStateOf(0L) }
   var videoTitle by remember(videoId) { mutableStateOf("") }
@@ -105,7 +107,17 @@ fun YouTubeLyricsScreen(videoId: String, onClose: () -> Unit, muted: Boolean = f
   fun use(text: String, chosen: Boolean = false) {
     lyricsText = text
     look = Look.FOUND
-    scope.launch(Dispatchers.IO) { YouTubeLyrics.save(context, videoId, text, chosen) }
+    val id = videoId
+    val name = if (videoTitle.isBlank()) "" else YouTubeLyrics.songAndFilm(videoTitle, channel).first
+    val sec = (durationMs / 1000).toInt()
+    scope.launch(Dispatchers.IO) {
+      YouTubeLyrics.save(context, id, text, chosen)
+      // The same song on the phone, with no lyrics yet, gets these too.
+      val saved = YouTubeLyrics.saveToLibrary(context, name, text, sec)
+      if (saved.isNotEmpty()) withContext(Dispatchers.Main) {
+        Toast.makeText(context, "Also saved for ${saved.first().songTitle} on your phone", Toast.LENGTH_SHORT).show()
+      }
+    }
   }
   fun seek(ms: Long) { webView?.evaluateJavascript("storiqSeek(${ms.coerceAtLeast(0)})", null) }
   fun nudge(delta: Long) {
@@ -127,6 +139,7 @@ fun YouTubeLyricsScreen(videoId: String, onClose: () -> Unit, muted: Boolean = f
   }
   // Lyrics: kept ones first, else look them up by the video's title.
   LaunchedEffect(videoId) {
+    if (videoId.isBlank()) return@LaunchedEffect // a playlist: waits for its first video
     look = Look.LOOKING
     val kept = withContext(Dispatchers.IO) { YouTubeLyrics.saved(context, videoId) }
     kept?.let { lyricsText = it; look = Look.FOUND }
@@ -182,7 +195,7 @@ fun YouTubeLyricsScreen(videoId: String, onClose: () -> Unit, muted: Boolean = f
       val wide = maxWidth > maxHeight && maxWidth > 560.dp
       val player: @Composable (Modifier) -> Unit = { m ->
         Box(m.background(Color.Black)) {
-          key(videoId) {
+          key(startId, listId) {
             AndroidView(
               modifier = Modifier.fillMaxSize(),
               factory = { ctx ->
@@ -206,12 +219,20 @@ fun YouTubeLyricsScreen(videoId: String, onClose: () -> Unit, muted: Boolean = f
                       if (videoTitle.isBlank() && t.isNotBlank()) videoTitle = t
                       if (channel.isBlank() && a.isNotBlank()) channel = a
                     },
-                    onTime = { ms, _, d -> position = ms; if (d > 0) durationMs = d },
+                    onTime = { ms, _, d, id, t, a ->
+                      // A playlist moved to its next video: the lyrics follow.
+                      if (id.isNotBlank() && id != videoId) {
+                        videoId = id
+                        if (t.isNotBlank()) videoTitle = t
+                        if (a.isNotBlank()) channel = a
+                      }
+                      position = ms; if (d > 0) durationMs = d
+                    },
                     onError = { playerError = it }
                   ), "StorIQ")
                   // The page says where it's from (the app), as YouTube's embedded player requires.
                   val origin = "https://${ctx.packageName}"
-                  loadDataWithBaseURL(origin, YouTubeLyrics.playerPage(videoId, origin, muted), "text/html", "utf-8", null)
+                  loadDataWithBaseURL(origin, YouTubeLyrics.playerPage(startId, origin, muted, listId), "text/html", "utf-8", null)
                   webView = this
                 }
               },
@@ -477,7 +498,8 @@ private fun PasteForVideoDialog(start: String, onSave: (String) -> Unit, onDismi
 fun YouTubeLinkDialog(onDismiss: () -> Unit) {
   val context = LocalContext.current
   val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-  var link by remember { mutableStateOf(clipboard.getText()?.text?.takeIf { YouTubeLyrics.videoId(it) != null }.orEmpty()) }
+  fun ok(t: String?) = YouTubeLyrics.videoId(t) != null || YouTubeLyrics.listId(t) != null
+  var link by remember { mutableStateOf(clipboard.getText()?.text?.takeIf { ok(it) }.orEmpty()) }
   val recent = remember { YouTubeLyrics.recent(context) }
   fun open(text: String) {
     context.startActivity(Intent(context, com.storiq.app.YouTubeLyricsActivity::class.java).putExtra(Intent.EXTRA_TEXT, text))
@@ -491,8 +513,8 @@ fun YouTubeLinkDialog(onDismiss: () -> Unit) {
         Text("Plays in YouTube's own player, with the lyrics underneath in time with the video. Easiest: in YouTube tap Share → StorIQ lyrics.",
           fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
-        SearchField(link, { link = it }, "Paste a YouTube link")
-        if (link.isNotBlank() && YouTubeLyrics.videoId(link) == null) Text("That isn't a YouTube video link.", fontSize = 10.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
+        SearchField(link, { link = it }, "Paste a YouTube video or playlist link")
+        if (link.isNotBlank() && !ok(link)) Text("That isn't a YouTube video or playlist link.", fontSize = 10.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           SmallChip("Paste", Icons.Default.ContentPaste) { link = clipboard.getText()?.text.orEmpty() }
           SmallChip("Find in YouTube", Icons.AutoMirrored.Filled.OpenInNew) { openOutside(context, "https://www.youtube.com") }
@@ -512,7 +534,7 @@ fun YouTubeLinkDialog(onDismiss: () -> Unit) {
       }
     },
     confirmButton = {
-      TextButton(enabled = YouTubeLyrics.videoId(link) != null, onClick = { open(link) }) { Text("Play", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+      TextButton(enabled = ok(link), onClick = { open(link) }) { Text("Play", fontSize = 13.sp, maxLines = 1, softWrap = false) }
     },
     dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", fontSize = 13.sp, maxLines = 1, softWrap = false) } }
   )
@@ -577,6 +599,14 @@ private fun SaveLyricsDialog(name: String, text: String, videoSec: Int, onDismis
             }
           }
         }
+        var auto by remember { mutableStateOf(YouTubeLyrics.autoSave(context)) }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+          Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text("Save to my songs by themselves", fontSize = 13.sp)
+            Text("Timed lyrics go onto the same song on your phone when it has none (never replaces yours)", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          com.storiq.app.ui.components.AppSwitch(checked = auto, onCheckedChange = { auto = it; YouTubeLyrics.setAutoSave(context, it) })
+        }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           SmallChip("For songs named this", Icons.Default.Label) {
             scope.launch {
@@ -595,4 +625,69 @@ private fun SaveLyricsDialog(name: String, text: String, videoSec: Int, onDismis
     },
     confirmButton = { TextButton(onClick = onDismiss) { Text("Close", fontSize = 13.sp, maxLines = 1, softWrap = false) } }
   )
+}
+
+/**
+ * Floating lyrics over other music apps: two permissions (notification access to see what's
+ * playing, and "display over other apps" for the bubble), then one switch. Rechecked on return.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FloatingLyricsSheet(onClose: () -> Unit) {
+  val context = LocalContext.current
+  var access by remember { mutableStateOf(com.storiq.app.data.audio.FloatingLyrics.hasNotificationAccess(context)) }
+  var overlay by remember { mutableStateOf(com.storiq.app.data.audio.FloatingLyrics.canDrawOver(context)) }
+  var on by remember { mutableStateOf(com.storiq.app.data.audio.FloatingLyrics.isOn(context)) }
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  DisposableEffect(lifecycle) {
+    val obs = LifecycleEventObserver { _, e ->
+      if (e == Lifecycle.Event.ON_RESUME) {
+        access = com.storiq.app.data.audio.FloatingLyrics.hasNotificationAccess(context)
+        overlay = com.storiq.app.data.audio.FloatingLyrics.canDrawOver(context)
+      }
+    }
+    lifecycle.addObserver(obs)
+    onDispose { lifecycle.removeObserver(obs) }
+  }
+  ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 18.dp)) {
+      Text("Floating lyrics", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+      Text("A small lyrics bubble over YouTube, YouTube Music, Spotify and other music apps, in time with the song. Drag it anywhere; ✕ hides it for that song.",
+        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+      @Composable
+      fun Step(title: String, note: String, done: Boolean, onAllow: () -> Unit) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+          Icon(if (done) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked, null, Modifier.size(18.dp),
+            tint = if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+          Spacer(Modifier.width(10.dp))
+          Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontSize = 13.sp)
+            Text(note, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          if (!done) SmallChip("Allow", Icons.AutoMirrored.Filled.OpenInNew, onClick = onAllow)
+        }
+      }
+      Step("See what's playing", "Notification access: StorIQ reads only the song name and position other music apps show", access) {
+        runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+      }
+      Step("Show over other apps", "Lets the lyrics bubble sit on top of the music app", overlay) {
+        runCatching {
+          context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+      }
+      HorizontalDivider(Modifier.padding(vertical = 8.dp))
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+          Text("Floating lyrics on", fontSize = 13.sp)
+          Text(if (access && overlay) "Play a song in another app to see it" else "Allow both above first", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        com.storiq.app.ui.components.AppSwitch(
+          checked = on && access && overlay,
+          onCheckedChange = { v -> if (access && overlay) { on = v; com.storiq.app.data.audio.FloatingLyrics.setOn(context, v) } }
+        )
+      }
+      Text("StorIQ's own player isn't covered: it shows its lyrics itself. Lyrics are looked up online once per song and kept on the phone.",
+        fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+    }
+  }
 }

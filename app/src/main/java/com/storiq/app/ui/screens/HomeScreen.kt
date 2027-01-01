@@ -65,6 +65,8 @@ fun HomeScreen(
   onNavigateToInsights: () -> Unit = {},
   onClearCache: () -> Unit = {},
   waSorting: Pair<Int, Int>? = null,
+  /** One search for songs, lyrics, files and words in files. */
+  onOpenSearch: () -> Unit = {},
   onToggleSelection: (String) -> Unit
 ) {
   val selectedFiles = files.filter { it.isSelected }
@@ -116,6 +118,7 @@ fun HomeScreen(
       if (clean) item {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
           Text("StorIQ", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+          IconButton(onClick = onOpenSearch, modifier = Modifier.testTag("home_search")) { Icon(Icons.Default.Search, contentDescription = "Search everything", modifier = Modifier.size(20.dp)) }
           // Scan sits in the title bar; while scanning it shows how far it has got.
           if (isScanning) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 12.dp)) {
             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -149,6 +152,8 @@ fun HomeScreen(
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
           }
+          Spacer(Modifier.weight(1f))
+          IconButton(onClick = onOpenSearch) { Icon(Icons.Default.Search, contentDescription = "Search everything", modifier = Modifier.size(20.dp)) }
           Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.primaryContainer,

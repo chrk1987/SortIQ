@@ -200,6 +200,8 @@ private fun TitleBar(
   if (carMode) CarMode { carMode = false }
   var youTube by remember { mutableStateOf(false) }
   if (youTube) YouTubeLinkDialog { youTube = false }
+  var floating by remember { mutableStateOf(false) }
+  if (floating) FloatingLyricsSheet { floating = false }
   Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
     Text("Audio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
     if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -246,6 +248,10 @@ private fun TitleBar(
         DropdownMenuItem(
           text = { Text("YouTube with lyrics", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.SmartDisplay, null) },
           onClick = { menu = false; youTube = true }
+        )
+        DropdownMenuItem(
+          text = { Text("Floating lyrics", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.PictureInPicture, null) },
+          onClick = { menu = false; floating = true }
         )
         DropdownMenuItem(
           text = { Text("Car mode", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.DirectionsCar, null) },

@@ -188,6 +188,7 @@ class StorageScanner(
     val strayInstallers = if (hasAllFilesAccess()) scanStrayInstallers() else emptyList()
     val chatBackups = if (hasAllFilesAccess()) scanChatBackups() else emptyList()
     val appLeftovers = if (hasAllFilesAccess()) scanAppLeftovers() else emptyList()
+    val chatFiles = if (hasAllFilesAccess()) scanChatFiles(hiddenAppMedia.map { it.id }.toSet()) else emptyList()
 
     val cache = cacheDao.all().associateBy { it.uri }.toMutableMap()
     // Topics the user chose to always keep: never suggested.
@@ -757,6 +758,7 @@ class StorageScanner(
     items += strayInstallers
     items += chatBackups
     items += appLeftovers
+    items += chatFiles
 
     // ---- compression candidates (Optimize tab): sizeable photos/videos that are not already junk
     val junkIds = items.filter { isSafeSuggestion(it) }.map { it.id }.toSet()
@@ -1639,6 +1641,30 @@ class StorageScanner(
   }
 
   companion object {
+    /**
+     * Documents and files received in Telegram (PDFs, zips, documents…), in its old
+     * top-level folder and under Android/media. Photos, videos and installers are covered by the
+     * other checks. Shown with "Telegram, Instagram & Other Apps"; review only, never auto-picked.
+     */
+    @Suppress("DEPRECATION")
+    internal fun scanChatFiles(skipIds: Set<String>, root: java.io.File = Environment.getExternalStorageDirectory()): List<FileItem> = runCatching {
+      val media = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "mp4", "mkv", "mov", "3gp", "webm", "apk", "mp3", "m4a", "ogg", "opus", "flac", "wav", "aac")
+      CHAT_FILE_FOLDERS.map { java.io.File(root, it) }.filter { it.isDirectory }
+        .flatMap { d -> d.walkTopDown().maxDepth(4).onEnter { it == d || !it.name.startsWith('.') }.filter { it.isFile }.toList() }
+        .filter { f -> f.length() >= HIDDEN_MIN_BYTES && f.name != ".nomedia" && f.extension.lowercase() !in media && "file:${f.absolutePath}" !in skipIds }
+        .distinctBy { it.absolutePath }
+        .map { f ->
+          val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
+          FileItem(
+            id = "file:${f.absolutePath}", title = f.name, category = FileCategory.OTHER_APPS_MEDIA,
+            fileSize = Formatters.size(f.length()), fileSizeBytes = f.length(),
+            date = Formatters.date(f.lastModified()), dateMillis = f.lastModified(),
+            groupTag = "Telegram file", filePath = f.absolutePath, uri = Uri.fromFile(f), mimeType = mime,
+            source = FileSource.FILE_SYSTEM, folder = f.parentFile?.name.orEmpty(), storage = "Phone"
+          )
+        }.sortedByDescending { it.fileSizeBytes }
+    }.onFailure { Log.w(TAG, "Chat files scan failed", it) }.getOrDefault(emptyList())
+
     private const val TAG = "StorageScanner"
     private const val PARALLELISM = 4
     const val LARGE_VIDEO_BYTES = 100L * 1024 * 1024
@@ -1666,6 +1692,12 @@ class StorageScanner(
     /** The sharpest of three frames (Laplacian variance at 256 px) below this: blurry all through. Far stricter than photos (150): video frames are softer. */
     private const val BLURRY_VIDEO_SHARPNESS = 40.0
     private const val HIDDEN_MIN_BYTES = 100L * 1024
+    /** Where Telegram keeps received documents and files. */
+    internal val CHAT_FILE_FOLDERS = listOf(
+      "Telegram/Telegram Documents", "Telegram/Telegram Files",
+      "Android/media/org.telegram.messenger/Telegram/Telegram Documents",
+      "Android/media/org.telegram.messenger/Telegram/Telegram Files"
+    )
     private const val GIF_CONVERT_MIN = 1024L * 1024
     private const val THUMB_CACHE_MIN = 1024L * 1024
     private const val TRIM_MIN_VIDEO_MS = 20_000L
