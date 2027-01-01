@@ -48,13 +48,13 @@ fun CleanupHistoryScreen(
   Scaffold(
     topBar = {
       if (LocalCleanUi.current) CleanBackBar("Cleanup history", onBack) {
-        if (history.isNotEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear") }
+        if (history.isNotEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear", maxLines = 1, softWrap = false) }
       } else TopAppBar(
         title = { Text("Cleanup History", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
         },
-        actions = { if (history.isNotEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear") } }
+        actions = { if (history.isNotEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear", maxLines = 1, softWrap = false) } }
       )
     }
   ) { pad ->
@@ -112,8 +112,8 @@ fun CleanupHistoryScreen(
       onDismissRequest = { confirmClear = false },
       title = { Text("Clear cleanup history?") },
       text = { Text("This only removes the log. Nothing else changes.") },
-      confirmButton = { TextButton(onClick = { confirmClear = false; onClear() }) { Text("Clear") } },
-      dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
+      confirmButton = { TextButton(onClick = { confirmClear = false; onClear() }) { Text("Clear", maxLines = 1, softWrap = false) } },
+      dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel", maxLines = 1, softWrap = false) } }
     )
   }
 }

@@ -1425,7 +1425,7 @@ private fun EqualizerPanel(effects: AudioEffects) {
     if (effects.hasLoudness) EffectSlider("Volume boost", Icons.AutoMirrored.Filled.VolumeUp, effects.loudGain, 1500) { x -> change { effects.setLoudness(x) } }
 
     TextButton(onClick = { change { effects.reset() } }, modifier = Modifier.align(Alignment.End)) {
-      Icon(Icons.Default.RestartAlt, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Reset to flat", fontSize = 12.sp)
+      Icon(Icons.Default.RestartAlt, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Reset to flat", fontSize = 12.sp, maxLines = 1, softWrap = false)
     }
   }
 }
@@ -1790,13 +1790,15 @@ internal fun LyricsView(
         }
       }
       if (tools) item {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
-          if (!lyrics.synced) TextButton(onClick = { syncing = true }) { Text("Tap to sync", fontSize = 11.sp) }
-          TextButton(onClick = { pasting = true }) { Text("Edit", fontSize = 11.sp) }
-          TextButton(onClick = { searching = true }) { Text("Wrong lyrics?", fontSize = 11.sp) }
-          if (lyrics.source == "saved lyrics" || lyrics.source.startsWith("online")) {
-            TextButton(onClick = { AudioHub.removeSavedLyrics() }) { Text("Remove", fontSize = 11.sp) }
-          }
+        // One line on every phone: compact links, and the row scrolls sideways if it's still too wide.
+        Row(
+          Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp),
+          horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+        ) {
+          LinkButton(if (lyrics.synced) "Fix timing" else "Tap to sync") { syncing = true }
+          LinkButton("Edit") { pasting = true }
+          LinkButton("Wrong lyrics?") { searching = true }
+          if (lyrics.source == "saved lyrics" || lyrics.source.startsWith("online")) LinkButton("Remove") { AudioHub.removeSavedLyrics() }
         }
       }
       item {
@@ -1966,7 +1968,7 @@ internal fun LyricsView(
       ) {
         Icon(Icons.Default.AvTimer, contentDescription = "Lyrics timing", modifier = Modifier.size(20.dp))
       }
-      if (timing) LyricsTiming(offset, Modifier.align(Alignment.BottomCenter).padding(8.dp)) { timing = false }
+      if (timing) LyricsTiming(offset, Modifier.align(Alignment.BottomCenter).padding(8.dp), onFixLines = { timing = false; syncing = true }) { timing = false }
     }
     }
   }
@@ -2487,7 +2489,7 @@ private fun offsetLabel(ms: Long): String {
 
 /** Nudges this song's synced lyrics when they run ahead of or behind the singing. Kept per song. */
 @Composable
-private fun LyricsTiming(offset: Long, modifier: Modifier, onDone: () -> Unit) {
+private fun LyricsTiming(offset: Long, modifier: Modifier, onFixLines: () -> Unit = {}, onDone: () -> Unit) {
   Surface(
     shape = RoundedCornerShape(16.dp), tonalElevation = 6.dp, shadowElevation = 4.dp,
     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), modifier = modifier
@@ -2504,8 +2506,9 @@ private fun LyricsTiming(offset: Long, modifier: Modifier, onDone: () -> Unit) {
         SmallChip("Sooner", Icons.Default.Add) { AudioHub.nudgeLyrics(250) }
       }
       Row {
-        if (offset != 0L) TextButton(onClick = { AudioHub.setLyricsOffset(0) }) { Text("Reset", fontSize = 11.sp) }
-        TextButton(onClick = onDone) { Text("Done", fontSize = 11.sp) }
+        if (offset != 0L) LinkButton("Reset") { AudioHub.setLyricsOffset(0) }
+        LinkButton("Fix single lines", onClick = onFixLines)
+        LinkButton("Done", onClick = onDone)
       }
     }
   }
@@ -2667,7 +2670,7 @@ private fun SearchLyricsDialog(onDismiss: () -> Unit) {
         }
       }
     },
-    confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    confirmButton = { TextButton(onClick = onDismiss) { Text("Close", maxLines = 1, softWrap = false) } }
   )
 }
 
@@ -2682,7 +2685,18 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
   val haptic = LocalHapticFeedback.current
   val player by AudioHub.controller.collectAsStateWithLifecycle()
   val lines = remember(lyrics) { lyrics.lines.map { it.text.trim() }.filter { it.isNotBlank() } }
-  val stamps = remember { mutableStateListOf<Long>() }
+  // Already timed (but wrongly): start from the current times, with the timing nudge built in, so
+  // only the lines that are off need fixing. Plain lyrics start empty.
+  val resync = lyrics.synced
+  val stamps = remember(lyrics) {
+    mutableStateListOf<Long>().apply {
+      if (lyrics.synced) {
+        val shift = AudioHub.lyricsOffset.value
+        var last = -10L
+        lyrics.lines.filter { it.text.isNotBlank() }.forEach { l -> last = maxOf((l.timeMs - shift).coerceAtLeast(0), last + 10); add(last) }
+      }
+    }
+  }
   val scope = androidx.compose.runtime.rememberCoroutineScope()
   var timing by remember { mutableStateOf<Float?>(null) }
   // The song's singing, every 50 ms: drawn under a line being fine-tuned.
@@ -2714,7 +2728,8 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
     }
   }
   val listState = rememberLazyListState()
-  LaunchedEffect(stamps.size) { listState.animateScrollToItem((stamps.size - 2).coerceAtLeast(0)) }
+  // Follow the line to tap next; when every line already has a time (fixing), stay where you are.
+  LaunchedEffect(stamps.size) { if (stamps.size < lines.size) listState.animateScrollToItem((stamps.size - 2).coerceAtLeast(0)) }
   fun stamp(ms: Long) = String.format(java.util.Locale.US, "%02d:%05.2f", ms / 60_000, (ms % 60_000) / 1000f)
   val done = stamps.size >= lines.size
   FullScreenDialog(onDismissRequest = onDismiss) {
@@ -2722,10 +2737,14 @@ private fun TapToSyncDialog(lyrics: Lyrics, onDismiss: () -> Unit) {
       Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
-          Text("Tap to sync lyrics", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+          Text(if (resync) "Fix the lyrics timing" else "Tap to sync lyrics", fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
           Text(Formatters.duration(position).ifBlank { "0:00" }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(
+        if (resync) Text(
+          "Tap a line to hear it and drag its marker, or hold a line to tap again from there (the lines before it stay). " +
+            "Start over to tap them all again. Save when they're right.",
+          fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        ) else Text(
           "Play the song and tap the big button the moment each line begins. Missed one? Undo goes back a few seconds. " +
             "Or let StorIQ time them for you: if the song opens with music, drag the bar to where the words begin and tap \"Lyrics start here\" first. " +
             "Tap a line to hear it, hold it to tap again from there.",
@@ -2975,9 +2994,9 @@ private fun PasteLyricsDialog(onDismiss: () -> Unit) {
           Toast.makeText(context, "Lyrics saved for this song: they'll show every time it plays", Toast.LENGTH_SHORT).show()
           onDismiss()
         } else Toast.makeText(context, "Nothing to save", Toast.LENGTH_SHORT).show()
-      }) { Text("Save") }
+      }) { Text("Save", maxLines = 1, softWrap = false) }
     },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", maxLines = 1, softWrap = false) } }
   )
 }
 
@@ -3023,9 +3042,19 @@ private fun PartyDialog(onClose: () -> Unit) {
         }
       }
     },
-    confirmButton = { TextButton(onClick = onClose) { Text("Close", fontSize = 13.sp) } },
+    confirmButton = { TextButton(onClick = onClose) { Text("Close", fontSize = 13.sp, maxLines = 1, softWrap = false) } },
     dismissButton = {
-      if (party != null) TextButton(onClick = { com.storiq.app.data.audio.PartyQueue.stop(); onClose() }) { Text("End party", fontSize = 13.sp) }
+      if (party != null) TextButton(onClick = { com.storiq.app.data.audio.PartyQueue.stop(); onClose() }) { Text("End party", fontSize = 13.sp, maxLines = 1, softWrap = false) }
     }
   )
+}
+
+/** A small text link that never wraps: used in rows of links under lyrics and in sheets. */
+@Composable
+internal fun LinkButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+  TextButton(
+    onClick = onClick, enabled = enabled,
+    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+    modifier = Modifier.heightIn(min = 36.dp)
+  ) { Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false) }
 }

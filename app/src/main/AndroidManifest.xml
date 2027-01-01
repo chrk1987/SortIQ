@@ -105,6 +105,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Share a YouTube link to StorIQ: the video in YouTube's own player with its lyrics. -->
+        <activity
+            android:name=".YouTubeLyricsActivity"
+            android:exported="true"
+            android:label="@string/youtube_lyrics_share"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

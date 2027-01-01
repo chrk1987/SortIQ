@@ -876,7 +876,7 @@ private fun VideoPlayer(
                 onClick = { player.seekTo(0); VideoResume.clear(context, resumeKey); showResumed = false },
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 modifier = Modifier.height(32.dp)
-              ) { Text("Start over", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) }
+              ) { Text("Start over", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false) }
             }
           }
         }

@@ -52,7 +52,7 @@ fun ScanProgressModal(
       }
     },
     confirmButton = {
-      TextButton(onClick = onHide) { Text("Run in background") }
+      TextButton(onClick = onHide) { Text("Run in background", maxLines = 1, softWrap = false) }
     }
   )
 }
@@ -152,7 +152,7 @@ fun CleanupConfirmationModal(
     },
     dismissButton = {
       TextButton(onClick = onDismiss) {
-        Text("Cancel")
+        Text("Cancel", maxLines = 1, softWrap = false)
       }
     }
   )

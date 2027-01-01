@@ -136,7 +136,7 @@ fun AppCacheScreen(
             TextButton(onClick = onClearAll, contentPadding = PaddingValues(horizontal = 0.dp)) {
               Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Clear all apps at once", fontWeight = FontWeight.SemiBold)
+              Text("Clear all apps at once", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
           }
         }

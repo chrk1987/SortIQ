@@ -222,7 +222,7 @@ fun RingtoneTrimSheet(file: FileItem, onClose: () -> Unit) {
         if (saving) {
           CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
           Spacer(Modifier.width(8.dp))
-          Text("Cutting…", fontSize = 13.sp)
+          Text("Cutting…", fontSize = 13.sp, maxLines = 1, softWrap = false)
         } else {
           Text("Save & set as ${tone.label.lowercase()}", fontSize = 13.sp)
         }

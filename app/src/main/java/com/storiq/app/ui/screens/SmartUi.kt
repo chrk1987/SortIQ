@@ -111,8 +111,8 @@ fun SmartRecognitionCard(
           else "Deletes the search model (${Formatters.size(f.bytes)}). You can download it again any time."
         )
       },
-      confirmButton = { TextButton(onClick = { onRemove(f); confirmRemove = null }) { Text("Turn off") } },
-      dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Keep") } }
+      confirmButton = { TextButton(onClick = { onRemove(f); confirmRemove = null }) { Text("Turn off", maxLines = 1, softWrap = false) } },
+      dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Keep", maxLines = 1, softWrap = false) } }
     )
   }
 }
@@ -285,9 +285,9 @@ fun PhotoSearchDialog(
             verticalAlignment = Alignment.CenterVertically
           ) {
             Text("${picked.size} selected · ${Formatters.size(picked.sumOf { it.fileSizeBytes })}", fontSize = 12.sp, modifier = Modifier.weight(1f))
-            TextButton(onClick = { selected = emptySet() }) { Text("Clear", fontSize = 12.sp) }
+            TextButton(onClick = { selected = emptySet() }) { Text("Clear", fontSize = 12.sp, maxLines = 1, softWrap = false) }
             Button(onClick = { confirmDelete = true }, contentPadding = PaddingValues(horizontal = 14.dp), modifier = Modifier.height(36.dp)) {
-              Text("Delete", fontSize = 12.sp)
+              Text("Delete", fontSize = 12.sp, maxLines = 1, softWrap = false)
             }
           }
         }
@@ -314,9 +314,9 @@ fun PhotoSearchDialog(
             results = results.filter { it.id !in selected }
             selected = emptySet()
             confirmDelete = false
-          }) { Text("Delete") }
+          }) { Text("Delete", maxLines = 1, softWrap = false) }
         },
-        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel", maxLines = 1, softWrap = false) } }
       )
     }
   }

@@ -365,8 +365,8 @@ private fun AlarmSheet() {
     val state = rememberTimePickerState(initialHour = s.hour, initialMinute = s.minute, is24Hour = android.text.format.DateFormat.is24HourFormat(context))
     AlertDialog(
       onDismissRequest = { picking = false },
-      confirmButton = { TextButton(onClick = { picking = false; save(s.copy(hour = state.hour, minute = state.minute, on = true)) }) { Text("Set") } },
-      dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+      confirmButton = { TextButton(onClick = { picking = false; save(s.copy(hour = state.hour, minute = state.minute, on = true)) }) { Text("Set", maxLines = 1, softWrap = false) } },
+      dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel", maxLines = 1, softWrap = false) } },
       text = { TimePicker(state = state) }
     )
   }

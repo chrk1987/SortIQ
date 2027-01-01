@@ -198,6 +198,8 @@ private fun TitleBar(
   tool?.let { MusicToolSheet(it, allAudio) { tool = null } }
   var carMode by remember { mutableStateOf(false) }
   if (carMode) CarMode { carMode = false }
+  var youTube by remember { mutableStateOf(false) }
+  if (youTube) YouTubeLinkDialog { youTube = false }
   Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
     Text("Audio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
     if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -240,6 +242,10 @@ private fun TitleBar(
         DropdownMenuItem(
           text = { Text("Send songs to a phone", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Send, null) },
           onClick = { menu = false; tool = MusicTool.SEND }
+        )
+        DropdownMenuItem(
+          text = { Text("YouTube with lyrics", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.SmartDisplay, null) },
+          onClick = { menu = false; youTube = true }
         )
         DropdownMenuItem(
           text = { Text("Car mode", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.DirectionsCar, null) },
@@ -321,7 +327,7 @@ private fun SelectionBar(
         shape = RoundedCornerShape(8.dp),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
         modifier = Modifier.height(32.dp).testTag("audio_clean_btn")
-      ) { Text("Clean", fontSize = 12.sp) }
+      ) { Text("Clean", fontSize = 12.sp, maxLines = 1, softWrap = false) }
     }
   }
 }
@@ -359,14 +365,14 @@ private fun PlayButtons(songs: List<FileItem>, onPlayAudio: (List<FileItem>, Int
       FilledTonalButton(
         onClick = { onPlayAudio(songs, 0) },
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)
-      ) { Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Play", fontSize = 12.sp) }
+      ) { Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Play", fontSize = 12.sp, maxLines = 1, softWrap = false) }
       Spacer(Modifier.width(6.dp))
       if (compact) OutlinedIconButton(onClick = { onPlayAudio(songs.shuffled(), 0) }, modifier = Modifier.size(32.dp)) {
         Icon(Icons.Default.Shuffle, "Shuffle", Modifier.size(16.dp))
       } else OutlinedButton(
         onClick = { onPlayAudio(songs.shuffled(), 0) },
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)
-      ) { Icon(Icons.Default.Shuffle, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Shuffle", fontSize = 12.sp) }
+      ) { Icon(Icons.Default.Shuffle, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Shuffle", fontSize = 12.sp, maxLines = 1, softWrap = false) }
     }
 }
 

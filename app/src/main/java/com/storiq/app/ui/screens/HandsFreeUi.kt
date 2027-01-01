@@ -121,7 +121,7 @@ fun HandsFreePanel(onDrive: () -> Unit, onBedside: () -> Unit = {}) {
     Section("Voice commands") {
       Hint("\"next\", \"previous\", \"pause\", \"volume 40\", \"louder\", \"shuffle on\", \"repeat one\", \"play Priyuraali\", \"play Aaha songs\", \"karaoke on\", \"sleep in 30 minutes\", \"what's playing\"")
       OutlinedButton(onClick = voice, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
-        Icon(Icons.Default.Mic, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Try it", fontSize = 12.sp)
+        Icon(Icons.Default.Mic, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Try it", fontSize = 12.sp, maxLines = 1, softWrap = false)
       }
     }
 
@@ -157,7 +157,7 @@ fun HandsFreePanel(onDrive: () -> Unit, onBedside: () -> Unit = {}) {
       Toggle("Say each song's name", "\"Priyuraali, from Aaha\" as a song starts (headphones and car only)", announce) { HandsFree.setAnnounce(context, it) }
       Toggle("Bedtime volume", "Quieter from 10 PM to 6 AM", bedtime) { HandsFree.setBedtime(context, it) }
       OutlinedButton(onClick = onDrive, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
-        Icon(Icons.Default.DirectionsCar, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Driving mode", fontSize = 12.sp)
+        Icon(Icons.Default.DirectionsCar, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Driving mode", fontSize = 12.sp, maxLines = 1, softWrap = false)
       }
     }
   }
@@ -209,7 +209,7 @@ private fun CarSection() {
         }
       }
       if (car != null) TextButton(onClick = { com.storiq.app.data.audio.AudioHub.setCar(context, null, null) }, modifier = Modifier.height(34.dp)) {
-        Text("Turn off", fontSize = 12.sp)
+        Text("Turn off", fontSize = 12.sp, maxLines = 1, softWrap = false)
       }
     }
   }
@@ -238,7 +238,7 @@ private fun ScreenSection(onBedside: () -> Unit) {
     Toggle("Open lyrics by themselves", "When a song with synced lyrics starts", autoLyrics) { ScreenCare.setAutoLyrics(it) }
     Toggle("Bedside clock at night", "Opens when the phone charges after 9 PM with music on", bedsideAuto) { ScreenCare.setBedsideAuto(it) }
     OutlinedButton(onClick = onBedside, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
-      Icon(Icons.Default.Bedtime, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Bedside clock", fontSize = 12.sp)
+      Icon(Icons.Default.Bedtime, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Bedside clock", fontSize = 12.sp, maxLines = 1, softWrap = false)
     }
   }
 }

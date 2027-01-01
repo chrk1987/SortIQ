@@ -331,7 +331,7 @@ fun SettingsScreen(
             "• The optional AI assistant sends only text you type plus anonymous storage totals (counts and sizes, never file names or images) to Google Gemini via Firebase."
         )
       },
-      confirmButton = { TextButton(onClick = { showPrivacyDialog = false }) { Text("Got it") } }
+      confirmButton = { TextButton(onClick = { showPrivacyDialog = false }) { Text("Got it", maxLines = 1, softWrap = false) } }
     )
   }
 
@@ -371,7 +371,7 @@ fun SettingsScreen(
         }
       },
       confirmButton = {
-        TextButton(onClick = { showColorThemeDialog = false }) { Text("Close") }
+        TextButton(onClick = { showColorThemeDialog = false }) { Text("Close", maxLines = 1, softWrap = false) }
       }
     )
   }
@@ -408,7 +408,7 @@ fun SettingsScreen(
         }
       },
       confirmButton = {
-        TextButton(onClick = { showThemeDialog = false }) { Text("Close") }
+        TextButton(onClick = { showThemeDialog = false }) { Text("Close", maxLines = 1, softWrap = false) }
       }
     )
   }
@@ -445,7 +445,7 @@ fun SettingsScreen(
         }
       },
       confirmButton = {
-        TextButton(onClick = { showLangDialog = false }) { Text("Close") }
+        TextButton(onClick = { showLangDialog = false }) { Text("Close", maxLines = 1, softWrap = false) }
       }
     )
   }

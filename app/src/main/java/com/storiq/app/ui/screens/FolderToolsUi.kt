@@ -92,7 +92,7 @@ internal fun GalleryFoldersDialog(onDismiss: () -> Unit) {
         }
       }
     },
-    confirmButton = { TextButton(onClick = onDismiss) { Text("Done", fontSize = 13.sp) } }
+    confirmButton = { TextButton(onClick = onDismiss) { Text("Done", fontSize = 13.sp, maxLines = 1, softWrap = false) } }
   )
 }
 
@@ -121,7 +121,7 @@ internal fun LaptopSheet(onClose: () -> Unit) {
           if (s.downloads + s.uploads > 0) Text("${s.downloads} downloaded · ${s.uploads} uploaded" + (if (s.last.isNotBlank()) " · last: ${s.last}" else ""),
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
           Spacer(Modifier.size(10.dp))
-          OutlinedButton(onClick = onClose, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) { Text("Stop", fontSize = 13.sp) }
+          OutlinedButton(onClick = onClose, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) { Text("Stop", fontSize = 13.sp, maxLines = 1, softWrap = false) }
         }
         noWifi -> Text("Connect to Wi-Fi first (the laptop on the same Wi-Fi), or turn on your hotspot and join it from the laptop.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
         else -> Text("Starting…", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

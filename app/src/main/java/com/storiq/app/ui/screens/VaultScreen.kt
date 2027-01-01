@@ -143,7 +143,7 @@ fun VaultScreen(
       )
       when {
         !allFilesAccess -> CenterNote("The vault needs All files access to move files out of the gallery.") {
-          Button(onClick = onRequestAllFilesAccess, shape = RoundedCornerShape(8.dp)) { Text("Allow access", fontSize = 12.sp) }
+          Button(onClick = onRequestAllFilesAccess, shape = RoundedCornerShape(8.dp)) { Text("Allow access", fontSize = 12.sp, maxLines = 1, softWrap = false) }
         }
         list == null -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
         list.isEmpty() -> CenterNote("Nothing hidden yet. In Photos, select files and tap Hide.") {}

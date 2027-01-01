@@ -434,20 +434,20 @@ fun PhotosScreen(
           val docs = picked.filter { it.isImage && it.category == FileCategory.DOCUMENT_PHOTO }
           if (onMakePdf != null && activeCategory == FileCategory.DOCUMENT_PHOTO && docs.isNotEmpty()) {
             TextButton(onClick = { onMakePdf(docs) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-              Text("PDF", fontSize = 11.sp)
+              Text("PDF", fontSize = 11.sp, maxLines = 1, softWrap = false)
             }
             // Bills from several months: one PDF per month.
             val monthFmt = remember { java.text.SimpleDateFormat("yyyyMM", java.util.Locale.US) }
             if (onMakePdfByMonth != null && docs.map { monthFmt.format(java.util.Date(it.dateMillis)) }.distinct().size > 1) {
               TextButton(onClick = { onMakePdfByMonth(docs) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                Text("By month", fontSize = 11.sp)
+                Text("By month", fontSize = 11.sp, maxLines = 1, softWrap = false)
               }
             }
           }
           val tilted = picked.filter { it.isImage && it.category == FileCategory.TILTED_PHOTO }
           if (onStraighten != null && activeCategory == FileCategory.TILTED_PHOTO && tilted.isNotEmpty()) {
             TextButton(onClick = { onStraighten(tilted) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-              Text("Straighten", fontSize = 11.sp)
+              Text("Straighten", fontSize = 11.sp, maxLines = 1, softWrap = false)
             }
           }
           com.storiq.app.data.PhotoTuning.Check.of(activeCategory)?.let { check ->
@@ -459,11 +459,11 @@ fun PhotosScreen(
           val media = picked.filter { it.isImage || it.isVideo }
           if (onHide != null && media.isNotEmpty()) {
             TextButton(onClick = { onHide(media) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-              Text("Hide", fontSize = 11.sp)
+              Text("Hide", fontSize = 11.sp, maxLines = 1, softWrap = false)
             }
           }
           TextButton(onClick = { sendList = files.filter { it.isSelected } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            Text("Send", fontSize = 11.sp)
+            Text("Send", fontSize = 11.sp, maxLines = 1, softWrap = false)
           }
           Button(
             onClick = onNavigateToCleanup,
@@ -471,7 +471,7 @@ fun PhotosScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             modifier = Modifier.testTag("photos_clean_btn")
           ) {
-            Text("Clean Selected", fontSize = 11.sp)
+            Text("Clean Selected", fontSize = 11.sp, maxLines = 1, softWrap = false)
           }
         }
       }

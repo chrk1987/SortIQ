@@ -106,7 +106,7 @@ internal fun QrScanDialog(title: String, note: String, onResult: (String) -> Uni
           } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
               Text("StorIQ needs the camera to read the code.", fontSize = 13.sp)
-              TextButton(onClick = { ask.launch(Manifest.permission.CAMERA) }) { Text("Allow camera") }
+              TextButton(onClick = { ask.launch(Manifest.permission.CAMERA) }) { Text("Allow camera", maxLines = 1, softWrap = false) }
             }
           }
         }
@@ -117,7 +117,7 @@ internal fun QrScanDialog(title: String, note: String, onResult: (String) -> Uni
             placeholder = { Text("http://192.168.1.5:41234/?k=…", fontSize = 12.sp) },
             textStyle = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
           )
-          TextButton(enabled = typed.isNotBlank(), onClick = { finish(typed.trim()) }) { Text("Go") }
+          TextButton(enabled = typed.isNotBlank(), onClick = { finish(typed.trim()) }) { Text("Go", maxLines = 1, softWrap = false) }
         }
       }
     }

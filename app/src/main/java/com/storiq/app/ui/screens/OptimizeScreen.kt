@@ -63,8 +63,8 @@ fun OptimizeScreen(
         fontSize = 13.sp
       )
     },
-    confirmButton = { TextButton(onClick = { confirmWa = false; onShrinkWhatsApp() }) { Text("Shrink all", fontSize = 13.sp) } },
-    dismissButton = { TextButton(onClick = { confirmWa = false }) { Text("Cancel", fontSize = 13.sp) } }
+    confirmButton = { TextButton(onClick = { confirmWa = false; onShrinkWhatsApp() }) { Text("Shrink all", fontSize = 13.sp, maxLines = 1, softWrap = false) } },
+    dismissButton = { TextButton(onClick = { confirmWa = false }) { Text("Cancel", fontSize = 13.sp, maxLines = 1, softWrap = false) } }
   )
   var tab by rememberSaveable { mutableStateOf(OptimizeTab.PHOTOS) }
   val photos = items.filter { it.isImage && it.mimeType != "image/png" && it.mimeType != "image/gif" }
@@ -274,7 +274,7 @@ fun OptimizeScreen(
                 Text("WhatsApp videos: ${waVideos.size} · ${Formatters.size(waVideos.sumOf { it.fileSizeBytes })}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text("Shrink them all in one go, saves about ${Formatters.size(waVideos.sumOf(estimate))}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
-              TextButton(onClick = { confirmWa = true }) { Text("Shrink all", fontSize = 12.sp) }
+              TextButton(onClick = { confirmWa = true }) { Text("Shrink all", fontSize = 12.sp, maxLines = 1, softWrap = false) }
             }
           }
         }
@@ -324,7 +324,7 @@ fun OptimizeScreen(
             Text("${selected.size} selected", fontWeight = FontWeight.Bold, fontSize = 12.sp)
             Text("Saves about ${Formatters.size(selectedSaving)}", fontSize = 10.sp, lineHeight = 13.sp)
           }
-          Button(onClick = onStart, shape = RoundedCornerShape(8.dp)) { Text("Compress", fontSize = 12.sp) }
+          Button(onClick = onStart, shape = RoundedCornerShape(8.dp)) { Text("Compress", fontSize = 12.sp, maxLines = 1, softWrap = false) }
         }
       }
     }
@@ -341,7 +341,7 @@ fun OptimizeScreen(
             Text("Videos take a while. Keep StorIQ open.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
         },
-        confirmButton = { TextButton(onClick = onCancel) { Text("Stop") } }
+        confirmButton = { TextButton(onClick = onCancel) { Text("Stop", maxLines = 1, softWrap = false) } }
       )
     }
   }
@@ -510,7 +510,7 @@ private fun MotionPhotosCard(hasScanned: Boolean) {
         }
         val list = found
         if (progress != null) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-        else if (list == null) TextButton(onClick = { look() }, enabled = hasScanned) { Text("Find", fontSize = 12.sp) }
+        else if (list == null) TextButton(onClick = { look() }, enabled = hasScanned) { Text("Find", fontSize = 12.sp, maxLines = 1, softWrap = false) }
         else if (list.isNotEmpty()) TextButton(onClick = {
           if (com.storiq.app.data.MotionPhotos.canWrite()) confirm = true
           else runCatching {
@@ -551,8 +551,8 @@ private fun MotionPhotosCard(hasScanned: Boolean) {
             android.widget.Toast.LENGTH_LONG
           ).show()
         }
-      }) { Text("Remove", fontSize = 13.sp) }
+      }) { Text("Remove", fontSize = 13.sp, maxLines = 1, softWrap = false) }
     },
-    dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel", fontSize = 13.sp) } }
+    dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel", fontSize = 13.sp, maxLines = 1, softWrap = false) } }
   )
 }

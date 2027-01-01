@@ -369,7 +369,7 @@ fun AiAssistantScreen(
                           contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                           modifier = Modifier.testTag("review_10gb_btn")
                         ) {
-                          Text("Review & Clean", fontSize = 11.sp)
+                          Text("Review & Clean", fontSize = 11.sp, maxLines = 1, softWrap = false)
                         }
                       }
                     }

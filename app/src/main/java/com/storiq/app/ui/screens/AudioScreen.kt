@@ -151,7 +151,7 @@ fun AudioScreen(
             modifier = Modifier.weight(1f)
           )
           TextButton(onClick = { sendList = selected }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            Text("Send", fontSize = 11.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+            Text("Send", fontSize = 11.sp, color = MaterialTheme.colorScheme.onTertiaryContainer, maxLines = 1, softWrap = false)
           }
           Button(
             onClick = onNavigateToCleanup,
@@ -159,7 +159,7 @@ fun AudioScreen(
             shape = RoundedCornerShape(8.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             modifier = Modifier.testTag("audio_clean_btn")
-          ) { Text("Clean Selected", fontSize = 11.sp) }
+          ) { Text("Clean Selected", fontSize = 11.sp, maxLines = 1, softWrap = false) }
         }
       }
     }

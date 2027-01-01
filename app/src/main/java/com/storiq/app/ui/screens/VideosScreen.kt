@@ -227,16 +227,18 @@ fun VideosScreen(
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onTertiaryContainer
+            color = MaterialTheme.colorScheme.onTertiaryContainer,
+            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp)
           )
           TextButton(onClick = { sendList = files.filter { it.isSelected } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            Text("Send", fontSize = 11.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+            Text("Send", fontSize = 11.sp, color = MaterialTheme.colorScheme.onTertiaryContainer, maxLines = 1, softWrap = false)
           }
           if (activeCategory == FileCategory.TRIM_VIDEO) OutlinedButton(
             onClick = { onTrim(files.filter { it.isSelected && it.category == FileCategory.TRIM_VIDEO }) },
             shape = RoundedCornerShape(8.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-          ) { Text("Trim", fontSize = 11.sp) }
+          ) { Text("Trim", fontSize = 11.sp, maxLines = 1, softWrap = false) }
           Button(
             onClick = onNavigateToCleanup,
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
@@ -244,7 +246,7 @@ fun VideosScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             modifier = Modifier.testTag("videos_clean_btn")
           ) {
-            Text("Clean Selected", fontSize = 11.sp)
+            Text("Clean Selected", fontSize = 11.sp, maxLines = 1, softWrap = false)
           }
         }
       }
@@ -463,7 +465,7 @@ private fun CompressSuggestion(count: Int, bytes: Long, onClose: () -> Unit, onC
         )
       }
       Button(onClick = onCompress, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), shape = RoundedCornerShape(8.dp)) {
-        Text("Compress", fontSize = 11.sp)
+        Text("Compress", fontSize = 11.sp, maxLines = 1, softWrap = false)
       }
       IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
         Icon(Icons.Default.Close, contentDescription = "Hide this suggestion", modifier = Modifier.size(16.dp),

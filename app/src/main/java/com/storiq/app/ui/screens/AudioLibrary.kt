@@ -353,7 +353,7 @@ private fun PlayAllButton(enabled: Boolean, onClick: () -> Unit) {
     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
     modifier = Modifier.height(34.dp)
   ) {
-    Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Play all", fontSize = 12.sp)
+    Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Play all", fontSize = 12.sp, maxLines = 1, softWrap = false)
   }
 }
 
@@ -498,8 +498,8 @@ internal fun GroupCard(
       onDismissRequest = { askRemove = false },
       title = { Text("Wrong photo?", fontSize = 16.sp) },
       text = { Text("Stop showing this photo for $singer. StorIQ won't look for one again.", fontSize = 12.sp) },
-      confirmButton = { TextButton(onClick = { ArtistPhotos.removePhoto(context, group.name); askRemove = false }) { Text("Remove photo", fontSize = 12.sp) } },
-      dismissButton = { TextButton(onClick = { askRemove = false }) { Text("Cancel", fontSize = 12.sp) } }
+      confirmButton = { TextButton(onClick = { ArtistPhotos.removePhoto(context, group.name); askRemove = false }) { Text("Remove photo", fontSize = 12.sp, maxLines = 1, softWrap = false) } },
+      dismissButton = { TextButton(onClick = { askRemove = false }) { Text("Cancel", fontSize = 12.sp, maxLines = 1, softWrap = false) } }
     )
   }
 }
@@ -551,7 +551,7 @@ internal fun ArtistPhotosCard() {
         onClick = { ArtistPhotos.setEnabled(context, true) },
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)
       ) {
-        Icon(Icons.Default.Person, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Show photos", fontSize = 12.sp)
+        Icon(Icons.Default.Person, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Show photos", fontSize = 12.sp, maxLines = 1, softWrap = false)
       }
     }
   }
@@ -562,7 +562,7 @@ internal fun NewPlaylistRow() {
   var creating by remember { mutableStateOf(false) }
   Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     OutlinedButton(onClick = { creating = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)) {
-      Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("New playlist", fontSize = 12.sp)
+      Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("New playlist", fontSize = 12.sp, maxLines = 1, softWrap = false)
     }
     ImportPlaylistButton()
   }
@@ -600,7 +600,7 @@ internal fun ImportPlaylistButton() {
     onClick = { picker.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl", "text/plain", "application/octet-stream")) },
     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)
   ) {
-    Icon(Icons.Default.FileOpen, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Import .m3u", fontSize = 12.sp)
+    Icon(Icons.Default.FileOpen, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Import .m3u", fontSize = 12.sp, maxLines = 1, softWrap = false)
   }
 }
 
@@ -644,8 +644,8 @@ private fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, on
         supportingText = if (error) ({ Text("Use a different name") }) else null
       )
     },
-    confirmButton = { TextButton(onClick = { if (onConfirm(text)) onDismiss() else error = true }, enabled = text.isNotBlank()) { Text("Save") } },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    confirmButton = { TextButton(onClick = { if (onConfirm(text)) onDismiss() else error = true }, enabled = text.isNotBlank()) { Text("Save", maxLines = 1, softWrap = false) } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", maxLines = 1, softWrap = false) } }
   )
 }
 
@@ -682,12 +682,12 @@ private fun EditSongDialog(file: FileItem, onDismiss: () -> Unit) {
         ))
         AudioHub.songDetailsChanged(file.id)
         onDismiss()
-      }) { Text("Save") }
+      }) { Text("Save", maxLines = 1, softWrap = false) }
     },
     dismissButton = {
       Row {
-        if (SongTags.of(file.id) != null) TextButton(onClick = { SongTags.set(file.id, null); AudioHub.songDetailsChanged(file.id); onDismiss() }) { Text("Reset") }
-        TextButton(onClick = onDismiss) { Text("Cancel") }
+        if (SongTags.of(file.id) != null) TextButton(onClick = { SongTags.set(file.id, null); AudioHub.songDetailsChanged(file.id); onDismiss() }) { Text("Reset", maxLines = 1, softWrap = false) }
+        TextButton(onClick = onDismiss) { Text("Cancel", maxLines = 1, softWrap = false) }
       }
     }
   )
@@ -870,10 +870,10 @@ fun SongActions(file: FileItem, playlist: String? = null, compact: Boolean = tru
       },
       confirmButton = {
         TextButton(onClick = { confirmDelete = false; deleter(file) }) {
-          Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+          Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
         }
       },
-      dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+      dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel", maxLines = 1, softWrap = false) } }
     )
   }
 }
@@ -916,9 +916,9 @@ fun AddToPlaylistDialog(ids: List<String>, onDismiss: () -> Unit) {
       TextButton(
         enabled = newName.isNotBlank(),
         onClick = { if (MusicLibrary.createPlaylist(newName, ids)) done(newName.trim()) else Toast.makeText(context, "A playlist with that name exists", Toast.LENGTH_SHORT).show() }
-      ) { Text("Create") }
+      ) { Text("Create", maxLines = 1, softWrap = false) }
     },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Close", maxLines = 1, softWrap = false) } }
   )
 }
 
@@ -979,7 +979,7 @@ internal fun CoverFixCard(allAudio: List<FileItem>, precomputed: List<FileItem>?
           onClick = { store.fixAll(context, list) },
           contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)
         ) {
-          Icon(Icons.Default.ImageSearch, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Find covers", fontSize = 12.sp)
+          Icon(Icons.Default.ImageSearch, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Find covers", fontSize = 12.sp, maxLines = 1, softWrap = false)
         }
       } else Text("Songs still without a cover weren't found online; StorIQ tries them again next week.", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -1041,7 +1041,7 @@ internal fun NameCleanupCard(messy: List<FileItem>, onRenamed: (Map<String, Stri
           contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp), modifier = Modifier.height(34.dp)
         ) {
           if (busy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp) else Icon(Icons.Default.DriveFileRenameOutline, null, Modifier.size(16.dp))
-          Spacer(Modifier.width(6.dp)); Text("Fix file names", fontSize = 12.sp)
+          Spacer(Modifier.width(6.dp)); Text("Fix file names", fontSize = 12.sp, maxLines = 1, softWrap = false)
         }
         Spacer(Modifier.weight(1f))
         if (messy.size > 3) TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "Show less" else "See all ${messy.size}", fontSize = 12.sp) }

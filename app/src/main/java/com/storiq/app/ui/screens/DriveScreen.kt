@@ -175,7 +175,7 @@ fun DriveScreen(
                 Text("${selected.size} selected on Drive", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 Text("Frees ${Formatters.size(selected.sumOf { it.fileSizeBytes })} of quota", fontSize = 10.sp)
               }
-              Button(onClick = { confirm = true }, enabled = !state.busy, shape = RoundedCornerShape(8.dp)) { Text("Clean", fontSize = 12.sp) }
+              Button(onClick = { confirm = true }, enabled = !state.busy, shape = RoundedCornerShape(8.dp)) { Text("Clean", fontSize = 12.sp, maxLines = 1, softWrap = false) }
             }
           }
         }
@@ -196,7 +196,7 @@ fun DriveScreen(
         confirmButton = {
           TextButton(onClick = { vm.toggle(p.id); preview = null }) { Text(if (p.isSelected) "Unselect" else "Select to clean") }
         },
-        dismissButton = { TextButton(onClick = { preview = null }) { Text("Close") } }
+        dismissButton = { TextButton(onClick = { preview = null }) { Text("Close", maxLines = 1, softWrap = false) } }
       )
     }
 
@@ -217,7 +217,7 @@ fun DriveScreen(
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
           ) { Text(if (moveToTrash) "Move to Drive trash" else "Delete permanently") }
         },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel", maxLines = 1, softWrap = false) } }
       )
     }
   }
@@ -251,10 +251,10 @@ private fun QuotaCard(
           )
         }
         if (state.linked) {
-          TextButton(onClick = onUnlink) { Text("Unlink") }
+          TextButton(onClick = onUnlink) { Text("Unlink", maxLines = 1, softWrap = false) }
         } else {
           Button(onClick = onLink, enabled = !state.busy, colors = ButtonDefaults.buttonColors(containerColor = ServiceColors.GoogleDrive)) {
-            Text("Link Drive")
+            Text("Link Drive", maxLines = 1, softWrap = false)
           }
         }
       }
@@ -298,7 +298,7 @@ private fun QuotaCard(
         if (q.trashBytes > 0) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Drive trash holds ${Formatters.size(q.trashBytes)}", fontSize = 11.sp, modifier = Modifier.weight(1f))
-            TextButton(onClick = onEmptyTrash, enabled = !state.busy) { Text("Empty trash", fontSize = 12.sp) }
+            TextButton(onClick = onEmptyTrash, enabled = !state.busy) { Text("Empty trash", fontSize = 12.sp, maxLines = 1, softWrap = false) }
           }
         }
       }

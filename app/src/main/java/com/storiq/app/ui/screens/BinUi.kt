@@ -81,7 +81,7 @@ internal fun RecentlyDeletedDialog(onDismiss: () -> Unit, onChanged: () -> Unit)
         Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
           IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
           Text("Recently deleted", fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-          if (list.isNotEmpty()) TextButton(onClick = { confirmEmpty = true }) { Text("Empty", fontSize = 12.sp) }
+          if (list.isNotEmpty()) TextButton(onClick = { confirmEmpty = true }) { Text("Empty", fontSize = 12.sp, maxLines = 1, softWrap = false) }
         }
         Text(
           "Documents and other files you delete in All files stay here for ${RecycleBin.KEEP_DAYS} days, then go for good. " +
@@ -118,8 +118,8 @@ internal fun RecentlyDeletedDialog(onDismiss: () -> Unit, onChanged: () -> Unit)
         if (picked.isNotEmpty()) Surface(tonalElevation = 6.dp, color = MaterialTheme.colorScheme.primaryContainer) {
           Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).navigationBarsPadding(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("${picked.size} selected · ${Formatters.size(picked.sumOf { it.size })}", fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            TextButton(onClick = { act(false, picked) }) { Text("Delete now", fontSize = 11.sp) }
-            TextButton(onClick = { act(true, picked) }) { Text("Put back", fontSize = 11.sp) }
+            TextButton(onClick = { act(false, picked) }) { Text("Delete now", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+            TextButton(onClick = { act(true, picked) }) { Text("Put back", fontSize = 11.sp, maxLines = 1, softWrap = false) }
           }
         }
       }
@@ -128,8 +128,8 @@ internal fun RecentlyDeletedDialog(onDismiss: () -> Unit, onChanged: () -> Unit)
       onDismissRequest = { confirmEmpty = false },
       title = { Text("Empty the bin?", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
       text = { Text("${list.size} files (${Formatters.size(list.sumOf { it.size })}) are removed for good. This can't be undone.", fontSize = 13.sp) },
-      confirmButton = { TextButton(onClick = { confirmEmpty = false; act(false, list) }) { Text("Empty", fontSize = 13.sp) } },
-      dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("Cancel", fontSize = 13.sp) } }
+      confirmButton = { TextButton(onClick = { confirmEmpty = false; act(false, list) }) { Text("Empty", fontSize = 13.sp, maxLines = 1, softWrap = false) } },
+      dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("Cancel", fontSize = 13.sp, maxLines = 1, softWrap = false) } }
     )
   }
 }

@@ -119,7 +119,7 @@ fun UnusedAppsCard(summary: StorageSummary) {
     when {
       !access -> {
         Note("Allow Usage access to see apps you haven't opened for ${UnusedApps.UNUSED_DAYS / 30} months and how much space they take.")
-        TextButton(onClick = { AppCaches.requestUsageAccess(context) }) { Text("Allow Usage access", fontSize = 13.sp) }
+        TextButton(onClick = { AppCaches.requestUsageAccess(context) }) { Text("Allow Usage access", fontSize = 13.sp, maxLines = 1, softWrap = false) }
       }
       list == null -> Note("Checking apps…")
       list.isEmpty() -> Note("Every app you installed was opened in the last ${UnusedApps.UNUSED_DAYS / 30} months.")
@@ -131,7 +131,7 @@ fun UnusedAppsCard(summary: StorageSummary) {
               Text(a.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
               Text("${Formatters.size(a.bytes)} · ${UnusedApps.describe(a)}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = { UnusedApps.uninstall(context, a.packageName) }) { Text("Uninstall", fontSize = 11.sp) }
+            TextButton(onClick = { UnusedApps.uninstall(context, a.packageName) }) { Text("Uninstall", fontSize = 11.sp, maxLines = 1, softWrap = false) }
           }
         }
         if (list.size > 5) TextButton(onClick = { showAll = !showAll }) {
@@ -159,11 +159,11 @@ fun SpaceMapCard(allFilesAccess: Boolean, onRequestAllFilesAccess: () -> Unit) {
     when {
       !allFilesAccess -> {
         Note("See which folders take the most space. Needs All files access.")
-        TextButton(onClick = onRequestAllFilesAccess) { Text("Allow access", fontSize = 13.sp) }
+        TextButton(onClick = onRequestAllFilesAccess) { Text("Allow access", fontSize = 13.sp, maxLines = 1, softWrap = false) }
       }
       !open -> {
         Note("Boxes sized by how much each folder holds. Tap one to look inside.")
-        TextButton(onClick = { open = true }) { Text("Show the map", fontSize = 13.sp) }
+        TextButton(onClick = { open = true }) { Text("Show the map", fontSize = 13.sp, maxLines = 1, softWrap = false) }
       }
       else -> {
         val here = dir ?: root
@@ -174,7 +174,7 @@ fun SpaceMapCard(allFilesAccess: Boolean, onRequestAllFilesAccess: () -> Unit) {
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
           )
           if (here != root) TextButton(onClick = { dir = here.parentFile?.takeIf { it.absolutePath.startsWith(root.absolutePath) } }) {
-            Text("Up", fontSize = 11.sp)
+            Text("Up", fontSize = 11.sp, maxLines = 1, softWrap = false)
           }
         }
         val list = nodes
@@ -252,7 +252,7 @@ fun SdCardCard(files: List<FileItem>, allFilesAccess: Boolean, onRequestAllFiles
         Note("Moving files to the SD card from StorIQ needs Android 11 or newer. Use the Files app instead.")
       !writable -> {
         Note("An SD card is in. StorIQ needs All files access to move files onto it.")
-        TextButton(onClick = onRequestAllFilesAccess) { Text("Allow access", fontSize = 13.sp) }
+        TextButton(onClick = onRequestAllFilesAccess) { Text("Allow access", fontSize = 13.sp, maxLines = 1, softWrap = false) }
       }
       pick.isEmpty() -> Note("No large videos or year-old photos left on the phone to move.")
       else -> {
@@ -271,7 +271,7 @@ fun SdCardCard(files: List<FileItem>, allFilesAccess: Boolean, onRequestAllFiles
         fontSize = 13.sp
       )
     },
-    confirmButton = { TextButton(onClick = { confirm = false; onMove(pick) }) { Text("Move") } },
-    dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+    confirmButton = { TextButton(onClick = { confirm = false; onMove(pick) }) { Text("Move", maxLines = 1, softWrap = false) } },
+    dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel", maxLines = 1, softWrap = false) } }
   )
 }

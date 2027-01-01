@@ -149,7 +149,7 @@ internal fun SendSongsSheet(allAudio: List<FileItem>) {
             noWifi = st == null
           }
         }
-      ) { Icon(Icons.Default.Download, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Start receiving", fontSize = 13.sp) }
+      ) { Icon(Icons.Default.Download, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Start receiving", fontSize = 13.sp, maxLines = 1, softWrap = false) }
     }
     2 -> {
       Note("Moves all ${songs.size} songs (${Formatters.size(songs.sumOf { it.fileSizeBytes })}) with their lyrics, playlists, favourites and settings to StorIQ on the new phone. Songs it already has are skipped.")
@@ -188,7 +188,7 @@ internal fun SendSongsSheet(allAudio: List<FileItem>) {
           fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)
         )
         if (picked.isNotEmpty()) TextButton(onClick = { picked = emptySet() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), modifier = Modifier.height(32.dp)) {
-          Text("Clear", fontSize = 11.sp)
+          Text("Clear", fontSize = 11.sp, maxLines = 1, softWrap = false)
         }
         if (shown.isNotEmpty()) {
           val allOn = shown.all { it.id in picked }
@@ -393,12 +393,12 @@ internal fun SendFilesSheet(files: List<FileItem>, onClose: () -> Unit) {
       preparing?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp)) }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(enabled = list.isNotEmpty() && preparing == null, shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f), onClick = { ready { quickShare(context, it) } }) {
-          Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Quick Share", fontSize = 12.sp)
+          Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Quick Share", fontSize = 12.sp, maxLines = 1, softWrap = false)
         }
         OutlinedButton(
           enabled = list.isNotEmpty() && preparing == null, shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f),
           onClick = { ready { send -> scope.launch { noWifi = withContext(Dispatchers.IO) { runCatching { SongShare.start(context, send) }.getOrNull() } == null } } }
-        ) { Icon(Icons.Default.Wifi, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Wi-Fi link", fontSize = 12.sp) }
+        ) { Icon(Icons.Default.Wifi, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Wi-Fi link", fontSize = 12.sp, maxLines = 1, softWrap = false) }
       }
     }
   }
@@ -468,9 +468,9 @@ internal fun TransferHistoryDialog(onDismiss: () -> Unit) {
         }
       }
     },
-    confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Close") } },
+    confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Close", maxLines = 1, softWrap = false) } },
     dismissButton = {
-      if (list.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { com.storiq.app.data.audio.TransferLog.clear(context); list = emptyList() }) { Text("Clear") }
+      if (list.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { com.storiq.app.data.audio.TransferLog.clear(context); list = emptyList() }) { Text("Clear", maxLines = 1, softWrap = false) }
     }
   )
 }
@@ -496,7 +496,7 @@ internal fun ListenTogetherSheet(allAudio: List<FileItem>) {
     Button(
       shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth(),
       onClick = { scope.launch { noWifi = withContext(Dispatchers.IO) { runCatching { com.storiq.app.data.audio.ListenTogether.start(context, allAudio) }.getOrNull() } == null } }
-    ) { Icon(Icons.Default.Wifi, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Start", fontSize = 12.sp) }
+    ) { Icon(Icons.Default.Wifi, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Start", fontSize = 12.sp, maxLines = 1, softWrap = false) }
     return
   }
   val qr = remember(s.url) { PartyQueue.qr(s.url) }
@@ -532,7 +532,7 @@ internal fun ListenTogetherSheet(allAudio: List<FileItem>) {
   )
   Spacer(Modifier.size(10.dp))
   OutlinedButton(onClick = { com.storiq.app.data.audio.ListenTogether.stop() }, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-    Text("Stop", fontSize = 13.sp)
+    Text("Stop", fontSize = 13.sp, maxLines = 1, softWrap = false)
   }
 }
 
@@ -584,7 +584,7 @@ internal fun CopyTextDialog(item: FileItem, onDismiss: () -> Unit) {
             Text(item.title, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
           val t = text
-          if (!t.isNullOrBlank()) androidx.compose.material3.TextButton(onClick = { copy(t, "All the text") }) { Text("Copy all", fontSize = 12.sp) }
+          if (!t.isNullOrBlank()) androidx.compose.material3.TextButton(onClick = { copy(t, "All the text") }) { Text("Copy all", fontSize = 12.sp, maxLines = 1, softWrap = false) }
         }
         if (voice) Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           com.storiq.app.data.VoiceText.LANGUAGES.forEach { (label, tag) ->

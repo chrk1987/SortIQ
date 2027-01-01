@@ -53,11 +53,11 @@ fun CrashHistoryScreen(onBack: () -> Unit) {
   Scaffold(
     topBar = {
       if (LocalCleanUi.current) CleanBackBar("Crash history", onBack) {
-        if (!entries.isNullOrEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear") }
+        if (!entries.isNullOrEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear", maxLines = 1, softWrap = false) }
       } else TopAppBar(
         title = { Text("Crash history", fontWeight = FontWeight.Bold) },
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-        actions = { if (!entries.isNullOrEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear") } }
+        actions = { if (!entries.isNullOrEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear", maxLines = 1, softWrap = false) } }
       )
     }
   ) { pad ->
@@ -136,9 +136,9 @@ fun CrashHistoryScreen(onBack: () -> Unit) {
           confirmClear = false
           CrashLog.clear(context)
           reload++
-        }) { Text("Clear") }
+        }) { Text("Clear", maxLines = 1, softWrap = false) }
       },
-      dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
+      dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel", maxLines = 1, softWrap = false) } }
     )
   }
 }

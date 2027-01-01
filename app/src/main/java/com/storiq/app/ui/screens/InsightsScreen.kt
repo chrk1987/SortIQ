@@ -360,7 +360,7 @@ private fun AppGrowthCard(summary: StorageSummary) {
           Text("Allow Usage access so StorIQ can note each app's size once a day and warn you when one grows quickly.",
             fontSize = 11.sp, color = ink, modifier = Modifier.padding(top = 6.dp))
           androidx.compose.material3.TextButton(onClick = { com.storiq.app.data.AppCaches.requestUsageAccess(context) }) {
-            Text("Allow Usage access", fontSize = 13.sp)
+            Text("Allow Usage access", fontSize = 13.sp, maxLines = 1, softWrap = false)
           }
         }
         list == null -> Text("Measuring apps…", fontSize = 11.sp, color = ink, modifier = Modifier.padding(top = 6.dp))

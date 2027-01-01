@@ -226,22 +226,22 @@ fun AllFilesScreen(
           Text("${picked.size} selected · ${Formatters.size(picked.sumOf { it.item.fileSizeBytes })}", fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
           if (picked.all { it.type == AllFiles.Type.PHOTO || it.type == AllFiles.Type.VIDEO }) {
             TextButton(onClick = { onHide(picked.map { it.item }); selected = emptySet() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-              Text("Hide", fontSize = 11.sp)
+              Text("Hide", fontSize = 11.sp, maxLines = 1, softWrap = false)
             }
           }
           TextButton(onClick = { shareFiles(context, picked.map { it.item }) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            Text("Share", fontSize = 11.sp)
+            Text("Share", fontSize = 11.sp, maxLines = 1, softWrap = false)
           }
           picked.singleOrNull()?.item?.takeIf { com.storiq.app.data.TextReader.canRead(it) || com.storiq.app.data.VoiceText.canRead(it) }?.let { one ->
             TextButton(onClick = { textOf = one }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-              Text("Text", fontSize = 11.sp)
+              Text("Text", fontSize = 11.sp, maxLines = 1, softWrap = false)
             }
           }
           TextButton(onClick = { wifiSend = picked.map { it.item } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            Text("Send", fontSize = 11.sp)
+            Text("Send", fontSize = 11.sp, maxLines = 1, softWrap = false)
           }
           Button(onClick = { confirm = true }, shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-            Text("Delete", fontSize = 11.sp)
+            Text("Delete", fontSize = 11.sp, maxLines = 1, softWrap = false)
           }
         }
       }
@@ -290,7 +290,7 @@ fun AllFilesScreen(
       if (!allFilesAccess && (type == AllFiles.Type.DOCUMENT || type == AllFiles.Type.ARCHIVE || type == AllFiles.Type.OTHER)) {
         Row(Modifier.padding(horizontal = 18.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
           Text("Android shows other apps' documents only with All files access.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-          TextButton(onClick = onRequestAllFilesAccess) { Text("Allow", fontSize = 11.sp) }
+          TextButton(onClick = onRequestAllFilesAccess) { Text("Allow", fontSize = 11.sp, maxLines = 1, softWrap = false) }
         }
       }
       // Checks
@@ -331,7 +331,7 @@ fun AllFilesScreen(
           fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)
         )
         // A folder or app picked: send everything in it in one go.
-        if (source != null && shown.isNotEmpty()) TextButton(onClick = { wifiSend = shown.map { it.item } }) { Text("Send all", fontSize = 11.sp) }
+        if (source != null && shown.isNotEmpty()) TextButton(onClick = { wifiSend = shown.map { it.item } }) { Text("Send all", fontSize = 11.sp, maxLines = 1, softWrap = false) }
         if (shown.isNotEmpty()) TextButton(onClick = {
           val ids = shown.map { it.item.id }.toSet()
           selected = if (ids.all { it in selected }) selected - ids else selected + ids
@@ -402,7 +402,7 @@ fun AllFilesScreen(
         fontSize = 13.sp
       )
     },
-    confirmButton = { TextButton(onClick = { confirm = false; onDelete(picked.map { it.item }); selected = emptySet() }) { Text("Delete") } },
-    dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+    confirmButton = { TextButton(onClick = { confirm = false; onDelete(picked.map { it.item }); selected = emptySet() }) { Text("Delete", maxLines = 1, softWrap = false) } },
+    dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel", maxLines = 1, softWrap = false) } }
   )
 }

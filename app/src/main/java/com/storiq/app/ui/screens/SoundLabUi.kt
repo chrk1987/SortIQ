@@ -138,7 +138,7 @@ fun SoundLabPanel(onHearingTest: () -> Unit) {
         FilledTonalIconButton(onClick = { AudioHub.setKey(key + 1) }, enabled = key < 6, modifier = Modifier.size(32.dp)) {
           Icon(Icons.Default.Add, contentDescription = "Raise the key", modifier = Modifier.size(18.dp))
         }
-        if (key != 0) TextButton(onClick = { AudioHub.setKey(0) }) { Text("Reset", fontSize = 11.sp) }
+        if (key != 0) TextButton(onClick = { AudioHub.setKey(0) }) { Text("Reset", fontSize = 11.sp, maxLines = 1, softWrap = false) }
       }
       LabHint("Moves the song up or down to suit your voice, without changing the speed. Each song remembers its key.")
     }
@@ -262,8 +262,8 @@ fun HearingTestDialog(onClose: () -> Unit) {
             )
             if (speaker) Text("Headphones aren't plugged in: the test needs them to test each ear.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-              TextButton(onClick = { finish(save = false) }) { Text("Cancel", fontSize = 12.sp) }
-              Button(onClick = { AudioHub.controller.value?.pause(); step = 0 }, enabled = !speaker, modifier = Modifier.height(36.dp)) { Text("Start", fontSize = 12.sp) }
+              TextButton(onClick = { finish(save = false) }) { Text("Cancel", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+              Button(onClick = { AudioHub.controller.value?.pause(); step = 0 }, enabled = !speaker, modifier = Modifier.height(36.dp)) { Text("Start", fontSize = 12.sp, maxLines = 1, softWrap = false) }
             }
           }
           step in 0..11 -> {
@@ -284,7 +284,7 @@ fun HearingTestDialog(onClose: () -> Unit) {
               Text("I hear it", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
             }
             Text("Tap as soon as you hear a beep, however faint.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = { finish(save = false) }) { Text("Stop the test", fontSize = 11.sp) }
+            TextButton(onClick = { finish(save = false) }) { Text("Stop the test", fontSize = 11.sp, maxLines = 1, softWrap = false) }
           }
           else -> {
             val r = result
@@ -295,8 +295,8 @@ fun HearingTestDialog(onClose: () -> Unit) {
             }
             Text("StorIQ lifts these notes for each ear. Turn it off any time in Sound lab.", fontSize = 11.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-              TextButton(onClick = { finish(save = false) }) { Text("Don't use", fontSize = 12.sp) }
-              Button(onClick = { finish(save = true) }, modifier = Modifier.height(36.dp)) { Text("Use my curve", fontSize = 12.sp) }
+              TextButton(onClick = { finish(save = false) }) { Text("Don't use", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+              Button(onClick = { finish(save = true) }, modifier = Modifier.height(36.dp)) { Text("Use my curve", fontSize = 12.sp, maxLines = 1, softWrap = false) }
             }
           }
         }

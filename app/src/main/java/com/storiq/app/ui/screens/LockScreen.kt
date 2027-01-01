@@ -65,7 +65,7 @@ fun LockScreen(error: String?, onUnlock: () -> Unit) {
         ) {
           Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(6.dp))
-          Text("Unlock", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+          Text("Unlock", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, softWrap = false)
         }
       }
     }

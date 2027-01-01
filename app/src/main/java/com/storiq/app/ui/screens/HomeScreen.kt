@@ -819,7 +819,7 @@ fun HomeScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             shape = RoundedCornerShape(8.dp)
           ) {
-            Text("Review & Clean", fontSize = 12.sp)
+            Text("Review & Clean", fontSize = 12.sp, maxLines = 1, softWrap = false)
           }
         }
       }
@@ -1175,7 +1175,7 @@ private fun PhoneHealthCard(onClearCache: () -> Unit) {
           modifier = Modifier.height(32.dp).testTag("clear_cache_btn"),
           shape = RoundedCornerShape(8.dp)
         ) {
-          Text("Review", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+          Text("Review", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
         }
       }
   }
@@ -1431,7 +1431,7 @@ internal fun SongPickDialog(note: String, onPick: (FileItem?) -> Unit, onDismiss
         }
       }
     },
-    confirmButton = { TextButton(onClick = { onPick(null) }) { Text("No music", fontSize = 13.sp) } },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", fontSize = 13.sp) } }
+    confirmButton = { TextButton(onClick = { onPick(null) }) { Text("No music", fontSize = 13.sp, maxLines = 1, softWrap = false) } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", fontSize = 13.sp, maxLines = 1, softWrap = false) } }
   )
 }

@@ -139,13 +139,13 @@ fun CloudStorageScreen(
                 enabled = largeVideos.isNotEmpty(),
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-              ) { Text("Back up all", fontSize = 12.sp) }
+              ) { Text("Back up all", fontSize = 12.sp, maxLines = 1, softWrap = false) }
               OutlinedButton(
                 onClick = { onOpenCategory(FileCategory.LARGE_VIDEO) },
                 enabled = largeVideos.isNotEmpty(),
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-              ) { Text("Review & delete", fontSize = 12.sp) }
+              ) { Text("Review & delete", fontSize = 12.sp, maxLines = 1, softWrap = false) }
             }
           }
         }
